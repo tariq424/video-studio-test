@@ -19,6 +19,9 @@ LOOKS = {
     "model": "a clean white architect's model: cities, buildings, institutions, courts, policy, calm explanation",
 }
 KINDS = {
+    "room": ('THE PLACE the shot is set in (a temple, a hall, a cave, a courtyard, a desert floor), built from the '
+             'visual idea\'s own words: "floor": stone|marble|sand|wood|tile|dirt|concrete, "pattern": plain|tiles|inlay|circles|grid|planks|mosaic, '
+             '"walls": stone|brick|plaster|wood|none, "columns": none|plain|fluted|twisted|square, "light": torch|candle|day|night'),
     "airliner": "a passenger jet",
     "fragments": 'shards that fly together into a shape: "into": "airliner"|"sphere"|"sheet"|"ring" (or "assemble": false to break apart)',
     "path": 'a line that draws itself with a moving marker: "points": [[x, z, height 0-1], ...] (a route, a descent, a trend)',
@@ -51,7 +54,19 @@ BREAK = re.compile(r"\b(break|breaks|broke|broken|shatter\w*|explod\w*|explosion
 WATER = re.compile(r"\b(ship|ships|vessel|vessels|boat|boats|tanker|freighter|cargo ship|canal|canals|lock|locks|harbou?r|"
                    r"port|river|sea|seas|ocean|oceans|water|waters|ferry|barge|sail\w*|navy|fleet)\b", re.I)
 LOCK = re.compile(r"\b(canal|canals|lock|locks|chamber|chambers|dam|dams)\b", re.I)
-SETTING = ("water", "walls")   # set pieces the studio adds (not the AI's objects)
+SETTING = ("water", "walls", "room")   # set pieces (the stage itself, not props)
+ROOM_OPTS = {"floor": ("stone", "marble", "sand", "wood", "tile", "dirt", "concrete"),
+             "pattern": ("plain", "tiles", "inlay", "circles", "grid", "planks", "mosaic"),
+             "walls": ("stone", "brick", "plaster", "wood", "none"), "columns": ("none", "plain", "fluted", "twisted", "square"),
+             "light": ("torch", "candle", "day", "night")}
+# 2026-12-09 (Taylor s1_4): in a scene set in a place, an abstract prop (a "16" screen, a gauge, a tick) is never invented: it
+# stays only when the visual idea itself names it
+ROOM_ONLY_IF_NAMED = {"screen": r"screen|tv|television|monitor|display", "bars": r"chart|bars?|graph", "gauge": r"gauge|dial|meter",
+                      "clock": r"clock|watch", "rack": r"server|rack|data ?cent", "signal": r"signal|broadcast|alarm|radar",
+                      "question": r"question", "check": r"tick|check", "cross": r"cross", "arrow": r"arrow", "path": r"route|path|line",
+                      "airliner": r"plane|jet|aircraft|airliner", "fragments": r"shatter|break|debris|fragment",
+                      "globe": r"globe|world|earth", "pin": r"map|pin", "phone": r"phone", "rain": r"rain|storm",
+                      "document": r"document|letter|file|paper|scroll"}
 
 COLORS = ["amber", "blue", "teal", "red", "green", "violet", "pink", "gold", "cyan", "grey", "white", "orange", "navy", "ink"]
 MOTIONS = ["rise", "drop", "fly", "grow", "fade"]
@@ -75,7 +90,11 @@ Object kinds:
 {kinds}
 Colors: {", ".join(COLORS)}
 Rules:
-- 2 to 5 objects. Each one is a real thing from the narration or the story facts (its vehicle, its place, its documents, its
+- When the visual idea describes a PLACE (a floor, a room, a temple, a hall, a cave, a street, ruins), the FIRST object is ONE
+  "room" built from the idea's own words (its floor, pattern, walls, columns and light); then 0 to 3 props, and ONLY props the
+  visual idea names (an altar, a statue: draw them with "lathe" / "extrude" / "box"). No screen, number, chart, gauge or
+  symbol in a place unless the visual idea shows one.
+- 2 to 5 objects (a "room" scene may have just the room). Each one is a real thing from the narration or the story facts (its vehicle, its place, its documents, its
   signal, its people as abstract figures). NEVER a stand-in prop that is not in the story (no bottles, beakers, jars, books or
   scales for an event). If the story has an aircraft, show an airliner, not another vehicle.
 - Show what the line SAYS HAPPENS: things assembling ("fragments" into the thing), a route or a fall ("path"), a code on a
@@ -137,6 +156,13 @@ def clean(content, duration, narration="", portrait=False):
                "enter": round(_num(o.get("enter"), 0.2, max(0.4, duration - 1.6), 0.3 + i * 0.7), 2),
                "motion": o.get("motion") if o.get("motion") in MOTIONS else ""}
         k = o["kind"]
+        if k == "room":
+            if any(x["kind"] == "room" for x in out["objects"]): continue   # one place per shot
+            for f_, ok in ROOM_OPTS.items():
+                v = str(o.get(f_) or "").lower()
+                if v in ok: row[f_] = v
+            row.update(at=[0.0, 0.0], label="", enter=0.0, motion="fade")
+            out["objects"].insert(0, row); continue
         if k == "fragments":
             row["into"] = o.get("into") if o.get("into") in ("airliner", "sphere", "sheet", "ring") else "sphere"
             row["assemble"] = o.get("assemble") is not False
@@ -163,6 +189,11 @@ def clean(content, duration, narration="", portrait=False):
             row["profile"] = _pts(o.get("profile"), (2, 2), -100, 100, 24)
             if len(row["profile"]) < 2: continue
         out["objects"].append(row)
+    if any(o["kind"] == "room" for o in out["objects"]):
+        idea = str(narration or "")
+        out["objects"] = [o for o in out["objects"] if o["kind"] not in ROOM_ONLY_IF_NAMED
+                          or re.search(r"\b(" + ROOM_ONLY_IF_NAMED[o["kind"]] + r")", idea, re.I)]
+        out["room"] = True
     if not out["objects"]:
         raise ValueError("no object the scene template can draw")
     _one_label_each(out["objects"], portrait)
@@ -186,6 +217,7 @@ def _one_label_each(objs, portrait):
 def _setting(out, narration):
     """Water under a scene about ships, canals, rivers or the sea, and lock walls when it is about a canal or a lock."""
     kinds = {o["kind"] for o in out["objects"]}
+    if "room" in kinds: return out   # the place already has its own floor
     if WATER.search(str(narration or "")) and "water" not in kinds:
         out["objects"].insert(0, {"kind": "water", "label": "", "color": "", "at": [0.0, 0.0], "size": "m", "enter": 0.0, "motion": "fade"})
         if LOCK.search(str(narration or "")) and "walls" not in kinds:
@@ -227,7 +259,7 @@ def _fill_frame(out, narration, duration, portrait):
       - is one size bigger when it holds three objects or fewer;
       - shows the line's headline figure on a screen when no object prints it."""
     objs = out["objects"]
-    fig = figure_label(narration)
+    fig = None if out.get("room") else figure_label(narration)   # a place shows the place, not a figure on a screen
     digits = lambda t: re.sub(r"[^\d.]", "", str(t or ""))
     shown = any(o["kind"] == "bars" or (o["kind"] == "screen" and fig and digits(fig) and digits(fig) == digits(o.get("text"))) for o in objs)
     for o in objs:   # the AI's "120B" for a $120B line: printed the house way, once

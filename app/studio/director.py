@@ -335,7 +335,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
     flow_pics = {}
     fscenes = [{"id": s_["id"], "prompt": s_["template_prompt"], "narration": s_["vo"]} for s_ in spoken
                if s_.get("template_prompt") and not (s_.get("director") or {}).get("source_allowed")]
-    if cfg.get("legal_sources", True):
+    if cfg.get("legal_sources", True) and not cfg.get("own_source"):
         # owner 2026-12-07 (India Short beat 2): the legal gate keeps only legal_clip_max s of a source shot, and the rest of
         # the beat became a text card. A source beat longer than that gets its Flow picture too (after the others), so the
         # gate has the beat's own picture for the rest; the card stays the very last resort.
@@ -471,7 +471,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
             result = attempt(name)
             attempts.append({"rung": name, "status": result[0], "reason": result[1]})
             return result
-        names = roadmap.legal_head(rung_walk.walk_names(vo))
+        names = roadmap.legal_head(rung_walk.walk_names(vo), job)
         if bid in flow_pics:   # Flow is the primary B-roll: right after the source, before the archives and Grok
             names = [n for n in names if n not in ("flow_batch", "archive")]
             at = names.index("source") + 1 if "source" in names else 0
@@ -858,7 +858,7 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
             if rung:
                 _finish_long(job, visual, bid, rung, log, save, plan); return
             planned.add(bid); pending.append((visual, vo, attempt, chain[k:], ctx)); return
-        names = roadmap.legal_head(rung_walk.walk_names(vo))
+        names = roadmap.legal_head(rung_walk.walk_names(vo), job)
         # owner 2026-12-03: "if none of the rungs fire then don't force it": a still of the source, else an abstract STAGE
         # pattern, before any drawn animation (the drawn floor runs only if both fail; the card stays last)
         tail = names[names.index("static_image") + 1:] if "static_image" in names else names   # a triggered .js rung up front is not the floor

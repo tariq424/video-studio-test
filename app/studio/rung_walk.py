@@ -262,7 +262,8 @@ def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guar
                 from . import render_gate
                 clip = render_gate.path_of(payload)
                 if clip and ctx is not None:
-                    ok, reason = render_gate.check(ctx.get("cfg") or {}, clip, prompt, name, ctx.get("work"), log)
+                    idea = str((ctx.get("visual") or {}).get("prompt") or "") if isinstance(ctx.get("visual"), dict) else ""
+                    ok, reason = render_gate.check(ctx.get("cfg") or {}, clip, prompt, name, ctx.get("work"), log, idea=idea)
                     if not ok:
                         status, why = "failed", reason
                         v = ctx.get("visual")

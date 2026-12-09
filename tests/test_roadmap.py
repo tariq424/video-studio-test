@@ -10,7 +10,7 @@ import pytest
 def _pre_legal(request, monkeypatch):
     """The chains below are the pre-2026-12-07 order; test_legal_chain_* run with legal_sources on."""
     if "legal" not in request.node.name:
-        monkeypatch.setattr(roadmap, "_legal", lambda: False)
+        monkeypatch.setattr(roadmap, "_legal", lambda job=None: False)
 
 
 def test_legal_chain_flow_first_then_archives_source_only_as_evidence_no_snapshot():

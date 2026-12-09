@@ -466,12 +466,40 @@ def matches(item, ask):
     return bool(_words(ask.get("ask", "") + " " + ask.get("generic", "")) & _words(text))
 
 
-def _search_backup(ask):
-    """The archives searched directly (no Gemini): Commons, and NASA for space topics."""
+# owner 2026-12-09: "you CAN use faces if you pull them from free media like DVIDS ... at the plan state and silently dropped if
+# not found" - a beat that needs a person (named, or a kind of person: an officer, a sailor, an official) is also searched on
+# DVIDS (US federal, public domain) directly in the plan, not only through Gemini's links
+PEOPLE = re.compile(r"\b(person|people|man|men|woman|women|officer|officers|soldier|soldiers|sailor|sailors|airman|airmen|marine|"
+                    r"marines|pilot|pilots|crew|troops|general|admiral|commander|official|officials|secretary|president|"
+                    r"minister|leader|leaders|spokes\w*|face|faces|portrait|uniform)\b", re.I)
+
+
+def wants_people(ask):
+    return bool(str(ask.get("person") or "").strip()) or bool(PEOPLE.search(f"{ask.get('ask', '')} {ask.get('generic', '')}"))
+
+
+def _dvids_search(ask, log=print):
+    """DVIDS videos for a people ask, as planner items (public domain). Needs DVIDS_API_KEY; no key or no hit -> []."""
+    try:
+        from . import dvids, extra_footage
+        key = dvids._api_key()
+        if not key: return []
+        q = ask.get("person") or ask.get("generic") or ask.get("ask")
+        return [dict(_item("video", c["file"], c["page"], c["desc"].split(". ")[0], c["author"], "pd", "Public domain (DVIDS)",
+                           "DVIDS", c.get("w"), c.get("h"), c.get("dur"), c.get("desc", "")), people=True)
+                for c in extra_footage.dvids(q, "landscape", log, key)]
+    except Exception:
+        return []
+
+
+def _search_backup(ask, log=print):
+    """The archives searched directly (no Gemini): Commons, NASA for space topics, DVIDS for people."""
     q = ask.get("person") or ask.get("generic") or ask.get("ask")
     got = _commons_search(q, ask["kind"])
     if re.search(r"\b(nasa|rover|mars|moon|apollo|shuttle|space|orbit|rocket|astronaut|iss)\b", ask.get("ask", ""), re.I):
         got += _nasa(q=ask.get("ask"), kind=ask["kind"])
+    if wants_people(ask):
+        got += _dvids_search(ask, log)
     return got
 
 
@@ -500,8 +528,8 @@ def collect(cfg, job, beats, log=print, kind="explainer", facts=None, use_gemini
         for u in links.get(i, [])[:6]:
             tried += 1
             got += [x for x in resolve(u) if matches(x, a)]
-        if len(got) < 2:
-            got += [x for x in _search_backup(a) if matches(x, a)]
+        if len(got) < 2 or (wants_people(a) and not any(x.get("src") == "DVIDS" for x in got)):
+            got += [x for x in _search_backup(a, log) if matches(x, a)]   # nothing found: silently nothing
         keep = []
         for x in got:
             if x["file"] in seen: continue

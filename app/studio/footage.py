@@ -807,7 +807,10 @@ def verify(cfg, c, sheet_path, log, subject=None, ref=None, avoid=None, narratio
         if cfg.get("stock_fail_closed", True): return False, f"vision check unavailable ({str(e)[:60]}); failing closed", c["desc"]
     yes = lambda k, d: str(j.get(k, d)).strip().lower() in ("true", "yes", "1")
     seen = str(j.get("seen") or c["desc"])[:160]
-    if not subject and cfg.get("stock_ban_people", True) and _stock_people_banned(j, mv):
+    # owner 2026-12-09: faces ARE allowed from free media (DVIDS, Commons, NASA ... - public domain / CC); the ban is for
+    # commercial stock strangers. A stranger standing in for a named person is still refused (contra_verdict: stand_in)
+    open_lic = str(c.get("license") or "").lower() in ("pd", "cc0", "by", "by-sa") or str(c.get("src") or "") == "DVIDS"
+    if not subject and not open_lic and cfg.get("stock_ban_people", True) and _stock_people_banned(j, mv):
         return False, "stock footage with people/faces banned", seen
     if v2:
         ok, why = contra_verdict(cfg, j, mv, place, neutral, log, narration=narration or c.get("query", ""), story=story)

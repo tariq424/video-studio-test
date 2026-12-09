@@ -133,7 +133,7 @@ def test_a_rejected_rendition_punts_to_the_next_rung_and_drops_its_picture(tmp_p
     visual = {"id": "s2_0", "picture": "stills/s2_0_pic.jpg"}
     clip = tmp_path / "a.mp4"; clip.write_bytes(b"x")
     ctx = {"cfg": {}, "visual": visual, "work": tmp_path}
-    monkeypatch.setattr(render_gate, "check", lambda cfg, p, vo, name, work=None, log=print:
+    monkeypatch.setattr(render_gate, "check", lambda cfg, p, vo, name, work=None, log=print, idea="":
                         (False, "bad render: zoomed text cut off at the edges") if name == "unreal" else (True, ""))
     def attempt(name):
         if name == "unreal": return "fired", "T_DataWall", {"clip": str(clip), "_ctx": ctx}
@@ -279,3 +279,24 @@ def test_a_named_persons_appearance_reaches_the_prompts():
     facts = {"cast": [{"role": "Donald Trump", "sex": "man", "origin": "American", "look": "",
                        "appearance": "white man in his late 70s, blond swept-back hair, dark suit, long red tie"}]}
     assert "looks like: white man in his late 70s, blond swept-back hair" in story_facts.line_of(story_facts._clean(facts))
+
+
+def test_a_3d_scene_with_no_geometry_broken_geometry_or_not_the_idea_is_rejected(tmp_path, monkeypatch):
+    """2026-12-09 (Taylor s1_4): a melted cut-out pillar and a "16" screen passed as "a stone temple floor". A 3D rendition is
+    asked whether it has real, sensible geometry of the beat's visual idea; the 2-D rungs are not asked."""
+    from studio import footage
+    clip, asked = _clip(tmp_path), []
+    idea = "A stone temple floor with an inlaid pattern, torchlight"
+    for answer, word in (('{"empty": true}', "nothing clear"), ('{"broken": true, "why": "melted pillar"}', "nonsensical"),
+                         ('{"match": 1, "why": "a screen with 16"}', "visual idea")):
+        def vis(c, img, ask, a=answer):
+            asked.append(ask); return a if "3D scene" in ask else '{"mostly_text": false}'
+        monkeypatch.setattr(footage, "_vision", vis)
+        ok, why = render_gate.check({}, clip, "the twisted pillar", "blender", idea=idea)
+        assert not ok and word in why, (answer, why)
+    assert any(idea in a for a in asked)                      # judged against the visual prompt, not the narration
+    monkeypatch.setattr(footage, "_vision", lambda c, img, ask: '{"empty": false, "broken": false, "match": 8}')
+    assert render_gate.check({}, clip, "x", "blender", idea=idea) == (True, "")
+    monkeypatch.setattr(footage, "_vision", lambda c, img, ask: '{"empty": true}' if "3D scene" in ask else '{}')
+    assert render_gate.check({}, clip, "x", "ai_image", idea=idea)[0]    # a flat picture is not asked the 3D question
+    assert not render_gate.check({}, clip, "x", "unreal", idea=idea)[0]

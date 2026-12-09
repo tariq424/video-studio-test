@@ -72,7 +72,7 @@ def test_the_cheap_pass_runs_first_and_only_the_rest_go_to_flow(tmp_path, monkey
     plan = {"sections": [{"visuals": [{"id": i, "prompt": f"p {i}", "director": {"vo": f"vo {i}", "role": "context", "source_allowed": False}}
                                       for i in "abc"]}]}
     from studio import roadmap
-    monkeypatch.setattr(roadmap, "_legal", lambda: False)   # the source-first cheap pass (legal sources: archive leads, see roadmap)
+    monkeypatch.setattr(roadmap, "_legal", lambda job=None: False)   # the source-first cheap pass (legal sources: archive leads, see roadmap)
     director.long_assets(tmp_path, plan, {"roadmap_on": False}, None, lambda m: None, lambda: False)   # the old walk
     first = [n for b, n in calls if b == "a"]
     # owner 2026-11-30: stock is no longer in the cheap pass; it follows the AI picture rungs

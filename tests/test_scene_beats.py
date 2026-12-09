@@ -94,3 +94,33 @@ def test_designed_renders_are_never_cropped_by_punch_ins():
     chart = [b for b in data["beats"][0]["bgs"] if b["src"] == "vid/s2_0.mp4"]
     stock = [b for b in data["beats"][0]["bgs"] if b["src"] == "vid/px1.mp4"]
     assert len(chart) == 1 and "punch" not in chart[0] and len(stock) >= 1
+
+
+def test_a_place_is_built_as_a_room_and_no_invented_screen_or_figure_stands_in_it():
+    """2026-12-09 (Taylor s1_4): "a stone temple floor ... torchlight" came out as a clay sweep, a cut-out pillar and a "16"
+    screen. A place is one room object (floor, pattern, walls, columns, light from the prompt); a screen, number or symbol
+    stays only when the prompt shows one; no figure screen is added; no water under a room."""
+    from studio import scene_beats as sb
+    idea = ("A stone temple floor with an inlaid geometric pattern, concentric circles, torchlight across the stones. "
+            "Sixteen pillars by the sea.")
+    raw = {"look": "clay", "objects": [{"kind": "screen", "text": "16"}, {"kind": "gauge", "value": 0.5},
+                                       {"kind": "room", "floor": "stone", "pattern": "circles", "walls": "stone", "columns": "twisted",
+                                        "light": "torch", "at": [0.7, 0.4], "label": "Temple"},
+                                       {"kind": "room", "floor": "wood"}, {"kind": "lathe", "profile": [[0.3, 0], [0.2, 1]]}]}
+    c = sb.clean(raw, 6, idea)
+    kinds = [o["kind"] for o in c["objects"]]
+    assert kinds == ["room", "lathe"] and c.get("room")
+    r = c["objects"][0]
+    assert (r["floor"], r["pattern"], r["walls"], r["columns"], r["light"]) == ("stone", "circles", "stone", "twisted", "torch")
+    assert r["at"] == [0.0, 0.0] and r["label"] == ""
+    c2 = sb.clean({"objects": [{"kind": "room", "floor": "lava", "light": "laser"}, {"kind": "screen", "text": "ON"}]}, 6,
+                  "A control room with a big screen on the wall")
+    assert [o["kind"] for o in c2["objects"]] == ["room", "screen"] and "floor" not in c2["objects"][0]
+    assert "room" in sb.KINDS and "PLACE" in sb.system(6, False)
+
+
+def test_the_atlas_template_builds_the_room_and_takes_the_look_set_away():
+    from pathlib import Path
+    js = (Path(__file__).resolve().parents[1] / "app" / "studio" / "stage_kit" / "templates" / "scene-atlas.js").read_text(encoding="utf-8")
+    for bit in ("room: (g, o) =>", "const ROOM = OBJ.find", "!bareLook.has(c) && c.isMesh", "PointLight('#ff9a3c'", "'twisted'"):
+        assert bit in js, bit

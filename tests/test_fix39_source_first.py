@@ -90,12 +90,12 @@ def test_the_roadmap_puts_the_source_moment_before_stock(tmp_path, monkeypatch):
     from studio import render
     monkeypatch.setattr(render, "_source_video", lambda job: tmp_path / "s.mp4")
     vis = [{"id": "s0_0", "director": {"vo": "Iran can now strike Germany.", "role": "context", "source_allowed": False}}]
-    monkeypatch.setattr(roadmap, "_legal", lambda: False)
+    monkeypatch.setattr(roadmap, "_legal", lambda job=None: False)
     rm = roadmap.plan(dict(config.DEFAULTS), tmp_path, {"sections": [{"visuals": vis}]}, {}, log=lambda *_: None)
     ch = rm["beats"][0]["chain"]
     assert ch.index("source") < ch.index("stock")   # (STAGE may lead a narrative beat: owner 2026-12-07, Atlas first)
     # legal sources (owner 2026-12-07): another creator's clip is evidence only - not a backup on every beat
-    monkeypatch.setattr(roadmap, "_legal", lambda: True)
+    monkeypatch.setattr(roadmap, "_legal", lambda job=None: True)
     ch = roadmap.plan(dict(config.DEFAULTS), tmp_path, {"sections": [{"visuals": vis}]}, {}, log=lambda *_: None)["beats"][0]["chain"]
     assert "source" not in ch and "snapshot" not in ch and ch[-1] == "card"
 

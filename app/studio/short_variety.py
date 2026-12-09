@@ -40,6 +40,17 @@ def _source(bg):
     return str(bg.get("tag") or "").upper().startswith("SOURCE")
 
 
+OPEN_CREDIT = re.compile(r"DVIDS|Wikimedia|NASA|Library of Congress|Internet Archive|National Archives|Public domain|CC0|CC BY",
+                         re.I)
+
+
+def _open(bg):
+    """owner 2026-12-09: a picture from free media (DVIDS, Commons, NASA...: public domain / CC, credited on screen) may show
+    a face - the face rule is about AI pictures and other people's footage, not the public-domain record."""
+    if _source(bg) or bg.get("quote"): return False
+    return bool(OPEN_CREDIT.search(str(bg.get("side_credit") or bg.get("credit") or "")))
+
+
 def _has_face(path):
     """True when a picture (or a clip's frames) shows a person's face. owner 2026-12-04 (source-first, real people): a named
     person is shown from the source, never as an AI lookalike - 2026-12-06 the first cutaways put the explainer's generated
@@ -83,14 +94,15 @@ def _pool(job, pub):
             if "/xa/" in str(bg["src"]): continue   # a copy this module / the legal gate placed: its original is in the pool
             if CARD.search(Path(bg["src"]).name) or "CARD" in str(bg.get("tag") or "").upper(): continue   # the explainer's own title / end card
             if lookalike._bid(bg["src"]) in drawn: continue   # a Flow picture of a real person (lookalike.py)
-            if bg["src"] not in faced: faced[bg["src"]] = _has_face(ep / bg["src"])
+            if bg["src"] not in faced: faced[bg["src"]] = False if _open(bg) else _has_face(ep / bg["src"])
             if faced[bg["src"]]: continue
             a = float(bg.get("from") or 0); e_ = float(bgs[i + 1].get("from") or b.get("dur") or 0) if i + 1 < len(bgs) else float(b.get("dur") or 0)
             said = [w[0] for w in b.get("words") or [] if a - 1.0 <= float(w[1]) <= e_ + 1.0]
             ws = {_stem(w) for w in _words(said)}
             if ws:
                 out.append({"src": bg["src"], "root": ep, "type": bg["type"], "tag": bg.get("tag") or "ILLUSTRATIVE", "kind": "explainer",
-                            "words": ws, "start": bg.get("start"), "aspect": bg.get("aspect")})
+                            "words": ws, "start": bg.get("start"), "aspect": bg.get("aspect"),
+                            **({"side_credit": bg["side_credit"]} if bg.get("side_credit") else {})})
     return out
 
 
@@ -144,7 +156,7 @@ def cutaways(data, pub, job, log=print, done=None, probe=None):
     from . import lookalike
     drawn = lookalike.flagged(job)
     for b in data.get("beats") or []:   # a cutaway made before the face rule: the beat is cut again from its source shot
-        if any("/xa/" in str(bg.get("src")) and (lookalike._bid(bg["src"]) in drawn or _has_face(pub / bg["src"]))
+        if any("/xa/" in str(bg.get("src")) and (lookalike._bid(bg["src"]) in drawn or (not _open(bg) and _has_face(pub / bg["src"])))
                for bg in b.get("bgs") or []):
             n = _uncut(b)
             done.append((b.get("id"), "source-run", f"{n} cutaway(s) with a face taken out (real people come from the source)"))
@@ -186,6 +198,7 @@ def cutaways(data, pub, job, log=print, done=None, probe=None):
                     out.append(dict(bg, **{"from": round(f, 3), "start": round(st0 + (f - a), 3), "cut": True})); continue
                 src = _place(best, pub); used.add(src)
                 cb = {"type": best["type"], "src": src, "from": round(f, 3), "tag": best["tag"], "cut": True}
+                if best.get("side_credit"): cb["side_credit"] = best["side_credit"]   # a free-licence clip keeps its credit
                 if best["type"] == "video":
                     cb["rate"] = 1.0
                     if best.get("start"): cb["start"] = best["start"]

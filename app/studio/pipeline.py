@@ -756,7 +756,11 @@ class Studio:
             j.save(stage=st); log(f"== {st} ==")
             if not cfg.get("own_source") and _owner_channel(j, cfg):   # a source from the owner's own channel is his video
                 cfg["own_source"] = True; j.save(own_source=True); log("  the source is from your own channel: treated as your own video")
-            if cfg.get("own_source"): _mark_own(j, log)
+            if cfg.get("own_source"):
+                _mark_own(j, log)
+                if cfg.get("legal_sources"):   # owner 2026-12-09: the source rules never apply to his own video - no cap, no PIP
+                    _raw = config._raw(); cfg["legal_sources"] = False
+                    cfg["source_quotes"] = _raw.get("source_quotes", True); cfg["source_clip_secs"] = _raw.get("source_clip_secs", 8)
             if st == "transcript":
                 man = j.dir / "src" / "transcript_manual.txt"
                 if not s.get("url"):

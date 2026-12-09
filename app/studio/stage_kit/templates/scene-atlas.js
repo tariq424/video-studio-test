@@ -79,6 +79,10 @@
       const rnd = K.rng(17);
       const v3 = (a) => new T.Vector3(a[0], a[1], a[2]);
 
+      // 2026-12-09 (Taylor McMahon s1_4, "a stone temple floor ... torchlight"): a scene set IN a place carries one "room" object;
+      // the look's own table / sweep / wall is taken away (its lights stay) and the room's floor, walls and lights replace it
+      const ROOM = OBJ.find((o) => o && o.kind === 'room') || null;
+      const bareLook = new Set(scene.children);
       // ================================================================ THE LOOKS: each one is its reference's rig
       let mat, decorate = () => {};
       if (LOOKNAME === 'glass') {                                   // glass-light.js
@@ -200,6 +204,20 @@
         mat = (color, role) => (role === 'solid' ? new T.MeshStandardMaterial({ color: hex(color, '#e2552b'), roughness: 0.55, emissive: hex(color, '#e2552b'), emissiveIntensity: 0.25 }) : M[(k++) % 4]);
       }
 
+      if (ROOM) {
+        scene.children.filter((c) => !bareLook.has(c) && c.isMesh).forEach((c) => scene.remove(c));
+        if (scene.fog && LOOKNAME !== 'neon') scene.fog = null;
+        const dim = ({ torch: 0.32, candle: 0.25, night: 0.3, day: 1 })[ROOM.light] || 0.32;   // a lamp-lit room: the studio lights fall back
+        scene.children.filter((c) => !bareLook.has(c) && c.isLight).forEach((c) => { c.intensity *= dim; });
+        scene.environmentIntensity = (scene.environmentIntensity == null ? 1 : scene.environmentIntensity) * Math.max(0.35, dim);
+        // the props of a place are made of the place (a pillar in a stone temple is stone), not the look's paper / glass / tubes
+        const STONE = { marble: '#e6e0d4', wood: '#7a5233', sand: '#c9ae82', dirt: '#7a6550', concrete: '#9a9a96' }[ROOM.floor] || '#9a8f7e';
+        const propTex = KA.canvasTex(512, 512, (ctx, w, h) => { const nn = KA.noise(3), im = ctx.createImageData(w, h);
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = 105 + 60 * nn.fbm(x * 0.02, y * 0.02, 0, 4); im.data.set([v, v, v, 255], (y * w + x) * 4); }
+          ctx.putImageData(im, 0, 0); }, { data: true, repeat: [2, 2] });
+        mat = (color, role) => new T.MeshStandardMaterial({ color: role === 'solid' && color ? hex(color, STONE) : STONE, roughness: ROOM.floor === 'marble' ? 0.35 : 0.85, bumpMap: propTex, bumpScale: 0.5 });
+        decorate = () => {};
+      }
       const one = (c) => { const x = mat(c); return Array.isArray(x) ? x[0] : x; };
       const mesh = (geo, color, role) => {
         const mm = mat(color, role), m = new T.Mesh(geo, mm);
@@ -430,6 +448,83 @@
             const trunk = mesh(new T.CylinderGeometry(0.008, 0.012, h * 0.4, 6), '#6b4a2b'); trunk.position.set(x, h * 0.2, z); g.add(trunk);
             const crown = mesh(new T.IcosahedronGeometry(h * 0.42, 0), o.color || 'green'); crown.position.set(x, h * 0.55, z); g.add(crown); }
           return 0.32; },
+        // a place: floor (material + pattern), walls, columns and its own light - built from the prompt's words, never a prop
+        room: (g, o) => {
+          const r = K.rng(31), nz = KA.noise(7), word = (v, ok, d) => (ok.includes(String(v || '').toLowerCase()) ? String(v).toLowerCase() : d);
+          const FLOOR = { stone: ['#8d8576', '#5e574c'], marble: ['#e7e2d8', '#b9b2a5'], sand: ['#cdb48a', '#a98d63'], wood: ['#7a5233', '#4b3020'],
+                          tile: ['#b7a48a', '#7d6c57'], dirt: ['#6e5a45', '#4a3b2c'], concrete: ['#9a9a96', '#6f6f6b'] };
+          const fk = word(o.floor, Object.keys(FLOOR), 'stone'), [c0, c1] = FLOOR[fk];
+          const pat = word(o.pattern, ['plain', 'tiles', 'inlay', 'circles', 'grid', 'planks', 'mosaic'], fk === 'wood' ? 'planks' : 'tiles');
+          const slabs = (n) => KA.canvasTex(1024, 1024, (ctx, w, h) => {     // slabs / planks with grout, worn by noise
+            ctx.fillStyle = c1; ctx.fillRect(0, 0, w, h);
+            const rows = pat === 'planks' ? 8 : n, cols = pat === 'planks' ? 2 : n, cw = w / cols, ch = h / rows;
+            for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+              const off = pat === 'planks' ? (j % 2) * cw / 2 : 0, tone = 0.86 + r() * 0.22;
+              const col = new T.Color(c0).multiplyScalar(tone); ctx.fillStyle = '#' + col.getHexString();
+              ctx.fillRect(i * cw + off + 3, j * ch + 3, cw - 6, ch - 6); if (off) ctx.fillRect(off - cw + 3, j * ch + 3, cw - 6, ch - 6); }
+            const im = ctx.getImageData(0, 0, w, h);
+            for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const k = (y * w + x) * 4, v = 0.82 + 0.36 * nz.fbm(x * 0.012, y * 0.012, 0, 4);
+              im.data[k] *= v; im.data[k + 1] *= v; im.data[k + 2] *= v; }
+            ctx.putImageData(im, 0, 0); }, { repeat: [3, 3] });
+          const floorTex = slabs(pat === 'mosaic' ? 10 : 4);
+          const floor = new T.Mesh(new T.PlaneGeometry(9, 9), new T.MeshStandardMaterial({ map: floorTex, bumpMap: floorTex, bumpScale: 0.6, roughness: fk === 'marble' ? 0.35 : 0.88 }));
+          floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; floor.userData.plate = true; g.add(floor);
+          if (['inlay', 'circles', 'grid', 'mosaic'].includes(pat)) {      // the inlaid figure in the middle of the floor
+            const ink = fk === 'marble' ? '#3b3328' : '#d8c9a8', R0 = 0.95;
+            const tex = KA.canvasTex(2048, 2048, (ctx, w, h) => { ctx.clearRect(0, 0, w, h); ctx.translate(w / 2, h / 2); const s0 = w / 2 * 0.98;
+              ctx.strokeStyle = ink; ctx.lineCap = 'round';
+              const rings = pat === 'grid' ? 0 : 6; for (let k = 1; k <= rings; k++) { ctx.lineWidth = k === rings ? 22 : 10; ctx.beginPath(); ctx.arc(0, 0, s0 * k / rings, 0, Math.PI * 2); ctx.stroke(); }
+              const spokes = pat === 'grid' ? 0 : 12; ctx.lineWidth = 9; for (let k = 0; k < spokes; k++) { const a0 = k * Math.PI * 2 / spokes; ctx.beginPath(); ctx.moveTo(Math.cos(a0) * s0 * 0.17, Math.sin(a0) * s0 * 0.17); ctx.lineTo(Math.cos(a0) * s0, Math.sin(a0) * s0); ctx.stroke(); }
+              ctx.lineWidth = 8; for (let k = 0; k < 2; k++) { ctx.save(); ctx.rotate(k * Math.PI / 4); ctx.strokeRect(-s0 * 0.7, -s0 * 0.7, s0 * 1.4, s0 * 1.4); ctx.restore(); }   // the intersecting squares
+              if (pat === 'grid' || pat === 'mosaic') { ctx.lineWidth = 6; for (let k = -6; k <= 6; k++) { ctx.beginPath(); ctx.moveTo(k * s0 / 6, -s0); ctx.lineTo(k * s0 / 6, s0); ctx.moveTo(-s0, k * s0 / 6); ctx.lineTo(s0, k * s0 / 6); ctx.stroke(); } }
+              ctx.globalCompositeOperation = 'destination-in'; ctx.beginPath(); ctx.arc(0, 0, s0, 0, Math.PI * 2); ctx.fill(); });
+            const inl = new T.Mesh(new T.CircleGeometry(R0, 96), new T.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.5, metalness: fk === 'marble' ? 0.0 : 0.35, depthWrite: false }));
+            inl.rotation.x = -Math.PI / 2; inl.position.set(0, 0.002, 0.05); inl.userData.plate = true; g.add(inl);
+          }
+          const wk = word(o.walls, ['stone', 'brick', 'plaster', 'wood', 'none'], fk === 'sand' ? 'none' : 'stone');
+          if (wk !== 'none') {
+            const WALL = { stone: ['#7d7466', '#4d463c'], brick: ['#8a5a44', '#4a3026'], plaster: ['#d9cfbd', '#a99d88'], wood: ['#6b4a2e', '#3d2a1a'] }[wk];
+            const wt = KA.canvasTex(1024, 1024, (ctx, w, h) => { ctx.fillStyle = WALL[1]; ctx.fillRect(0, 0, w, h);
+              const rows = wk === 'plaster' ? 1 : wk === 'brick' ? 16 : 7, ch = h / rows;
+              for (let j = 0; j < rows; j++) { let x = -(j % 2) * 60 - r() * 40; while (x < w) { const bw = wk === 'brick' ? 120 : 140 + r() * 160;
+                ctx.fillStyle = '#' + new T.Color(WALL[0]).multiplyScalar(0.85 + r() * 0.25).getHexString(); ctx.fillRect(x + 4, j * ch + 4, bw - 8, ch - 8); x += bw; } } }, { repeat: [4, 2] });
+            const wm = new T.MeshStandardMaterial({ map: wt, bumpMap: wt, bumpScale: 1.2, roughness: 0.92 });
+            const back = new T.Mesh(new T.PlaneGeometry(6, 2.2), wm); back.position.set(0, 1.1, -1.7); back.receiveShadow = true; back.userData.plate = true; g.add(back);
+            [-1, 1].forEach((sd) => { const sw = new T.Mesh(new T.PlaneGeometry(4, 2.2), wm); sw.rotation.y = -sd * Math.PI / 2; sw.position.set(sd * 2.4, 1.1, 0.3); sw.receiveShadow = true; sw.userData.plate = true; g.add(sw); });
+          }
+          const ck = word(o.columns, ['none', 'plain', 'fluted', 'twisted', 'square'], wk === 'none' ? 'none' : 'plain');
+          const stoneM = new T.MeshStandardMaterial({ color: fk === 'marble' ? '#ece6da' : WALLTONE(wk), roughness: fk === 'marble' ? 0.4 : 0.85, bumpMap: floorTex, bumpScale: 0.3 });
+          function WALLTONE(k) { return ({ brick: '#9b8f7d', plaster: '#d6ccb9', wood: '#7a5638' })[k] || '#8f8676'; }
+          const colAt = ck === 'none' ? [] : [[-1.15, -1.25], [1.15, -1.25], [-1.15, -0.45], [1.15, -0.45]];
+          colAt.forEach(([x, z]) => { const H = 1.5, rad = 0.075;
+            let geo = ck === 'square' ? new T.BoxGeometry(rad * 2, H, rad * 2, 1, 48, 1) : new T.CylinderGeometry(rad, rad * 1.08, H, 32, 64);
+            const ps = geo.attributes.position;
+            for (let i = 0; i < ps.count; i++) { let px_ = ps.getX(i), py = ps.getY(i), pz_ = ps.getZ(i); const ang = Math.atan2(pz_, px_);
+              if (ck === 'fluted' || ck === 'twisted') { const k = 1 - 0.07 * Math.max(0, Math.cos(ang * 12)); px_ *= k; pz_ *= k; }
+              if (ck === 'twisted') { const tw = (py / H) * Math.PI * 2.5, cs = Math.cos(tw), sn = Math.sin(tw); [px_, pz_] = [px_ * cs - pz_ * sn, px_ * sn + pz_ * cs]; }
+              ps.setXYZ(i, px_, py, pz_); }
+            geo.computeVertexNormals();
+            const shaft = new T.Mesh(geo, stoneM); shaft.position.set(x, H / 2 + 0.06, z); shaft.castShadow = true; shaft.receiveShadow = true; g.add(shaft);
+            [0.03, H + 0.09].forEach((y) => { const cap = new T.Mesh(new T.BoxGeometry(rad * 2.8, 0.06, rad * 2.8), stoneM); cap.position.set(x, y, z); cap.castShadow = true; cap.receiveShadow = true; g.add(cap); });
+          });
+          const lk = word(o.light, ['torch', 'candle', 'day', 'night'], 'torch'), flames = [];
+          if (lk === 'torch' || lk === 'candle') {
+            const spots = wk !== 'none' ? [[-0.75, 0.78, -1.66], [0.75, 0.78, -1.66], [-2.36, 0.78, -0.2], [2.36, 0.78, -0.2]] : [[-0.9, 0.0, -0.6], [0.9, 0.0, -0.6]];
+            spots.forEach(([x, y, z], i) => {
+              const holder = new T.Mesh(new T.CylinderGeometry(0.012, 0.018, 0.16, 10), new T.MeshStandardMaterial({ color: '#2b2118', roughness: 0.7, metalness: 0.4 }));
+              holder.position.set(x, y + (lk === 'candle' ? 0.04 : 0.08), z); holder.castShadow = true; g.add(holder);
+              const fl = new T.Mesh(new T.SphereGeometry(lk === 'candle' ? 0.012 : 0.03, 14, 10), new T.MeshBasicMaterial({ color: new T.Color('#ffb04a').multiplyScalar(6), toneMapped: false }));
+              fl.scale.set(1, 1.9, 1); fl.position.set(x, y + (lk === 'candle' ? 0.1 : 0.19), z); g.add(fl);
+              const pl = new T.PointLight('#ff9a3c', lk === 'candle' ? 30 : 90, 0, 2); pl.position.set(x * U, (y + 0.22) * U, (z + 0.06) * U); pl.castShadow = i < 2;
+              if (pl.castShadow) { pl.shadow.mapSize.setScalar(1024); pl.shadow.bias = -0.002; }
+              scene.add(pl); flames.push([fl, pl, pl.intensity, r() * 10]); });
+          } else {
+            const sun = new T.DirectionalLight(lk === 'night' ? '#8ea6d8' : '#fff1dc', lk === 'night' ? 0.6 : 2.2); sun.position.set(-8, 14, 10); sun.castShadow = true;
+            sun.shadow.mapSize.setScalar(2048); const cm = sun.shadow.camera; cm.left = -14; cm.right = 14; cm.top = 14; cm.bottom = -14; scene.add(sun);
+          }
+          g.userData.tick = (t) => flames.forEach(([fl, pl, base, ph]) => { const f = 0.78 + 0.14 * Math.sin(t * 11 + ph) + 0.08 * Math.sin(t * 23.7 + ph * 2);
+            pl.intensity = base * f; fl.scale.set(1, 1.6 + 0.5 * f, 1); });
+          g.userData.absolute = true; g.userData.setting = true; g.userData.room = true; return 0.02; },
         box: (g, o) => { const b = mesh(new T.BoxGeometry(0.24, 0.24, 0.24), o.color); b.position.y = 0.12; g.add(b); return 0.26; },
         cylinder: (g, o) => { const b = mesh(new T.CylinderGeometry(0.11, 0.11, 0.3, 40), o.color); b.position.y = 0.15; g.add(b); return 0.32; },
         sphere: (g, o) => { const b = mesh(new T.SphereGeometry(0.15, 40, 28), o.color); b.position.y = 0.16; g.add(b); return 0.32; },
@@ -510,7 +605,7 @@
       }
 
       // frame whatever is there: the middle and the spread of the objects decide the camera, for both orientations
-      if (LOOKNAME === 'blueprint' && S.bp) {
+      if (LOOKNAME === 'blueprint' && S.bp && !ROOM) {
         // everything is drawn: screens, documents and shards lose their printed faces and become white linework; a route is a
         // single ink line; plates (the labels) stay
         world.traverse((o) => {
@@ -551,6 +646,7 @@
       // each look's camera habit, from its reference: glass at eye level (the band shines through), paper and clay a little
       // above, blueprint and the white model looking down onto the sheet / board
       const HEIGHT = { glass: [0.42, 0.36], paper: [0.62, 0.5], clay: [0.55, 0.45], neon: [0.48, 0.42], blueprint: [1.0, 0.82], model: [0.85, 0.7] }[LOOKNAME];
+      if (ROOM) { HEIGHT[0] = 0.3; HEIGHT[1] = 0.24; }   // inside a place: a low, standing camera, not one looking down at a table
       items.forEach((it) => { if (!it.g.userData.absolute) it.g.position.copy(it.home); });
 
       const update = (t) => {
@@ -572,7 +668,8 @@
         if (CAM === 'orbit') { const a = K.lerp(-0.3, 0.3, u); x = cx + Math.sin(a) * dist0 * 0.9; z = Math.cos(a) * dist0 * 0.9; }
         else if (CAM === 'crane') { y = K.lerp(yy + 0.9, yy, u); z = dist0 * 0.9; }
         else if (CAM === 'track') { x = cx + K.lerp(-0.35, 0.35, u); z = dist0 * 0.88; }
-        if (LOOKNAME === 'blueprint') {   // looking down onto the sheet, a slow crane in, like reading a drawing on the table
+        if (ROOM && !solid.length) ty = 0.12;
+        if (LOOKNAME === 'blueprint' && !ROOM) {   // looking down onto the sheet, a slow crane in, like reading a drawing on the table
           ty = 0.04; y = K.lerp(dist0 * 1.25, dist0 * 1.05, u); z = K.lerp(dist0 * 0.62, dist0 * 0.5, u) + 0.15; x = cx + drift;
         }
         KA.look(camera, [x * U, y * U, z * U], [cx * U, ty * U, 0.12 * U], fov);

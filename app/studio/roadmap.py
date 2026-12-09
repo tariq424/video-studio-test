@@ -32,7 +32,7 @@ def _uniq(xs):
     return out
 
 
-def chain(vo, src=None, ent=None, person=False, has_source=False):
+def chain(vo, src=None, ent=None, person=False, has_source=False, job=None):
     """-> the rung names to try for one beat, first choice first. src: the planned source clip; ent: its Asset Bible entity;
     person: the line is about a person the source shows (the source rung finds a face-checked clip of them); has_source: the
     job has a source video (its own moment for this line is a backup on every beat)."""
@@ -49,7 +49,7 @@ def chain(vo, src=None, ent=None, person=False, has_source=False):
     # drawn scenes and AI stills on EVERY beat (the director cuts it at the cue where the line's point is discussed)
     src_b = ["source"] if has_source else []
     # owner 2026-12-06: Grok right after the Flow batch ("plenty of media ... better than failed stock video")
-    if _legal():
+    if _legal(job):
         # owner 2026-12-07 (legal sources): another creator's clip is never the first choice. Legal stock / public domain is
         # hunted first; the source moment comes next only as short evidence (legal_gate caps it at 4 s, PIP, muted); else our
         # own content - the source is no longer a backup on every beat, and its snapshot is left out of the tail
@@ -74,15 +74,20 @@ def chain(vo, src=None, ent=None, person=False, has_source=False):
     return atlas_first(static_first(_uniq(names + shared_tail(vo, names)), vo), vo)
 
 
-def legal_head(walk):
+def legal_head(walk, job=None):
     """The director's ladder for a beat: the source moment first (as before), or under legal_sources (owner 2026-12-07) legal
     stock first, then the source only as capped evidence, then the shared ladder."""
-    if not _legal(): return ["source"] + list(walk)
+    if not _legal(job): return ["source"] + list(walk)
     return ["archive", "source"] + [n for n in walk if n not in ("archive", "source")]   # stock stays where the walk put it
 
 
-def _legal():
+def _legal(job=None):
+    """Legal mode for this job. owner 2026-12-09: the source rules never apply to the owner's own video ("This is my own
+    video" checked, or his own channel): no cap, no PIP, no evidence-only - his footage is used freely."""
     try:
+        if job is not None:
+            from . import source_visuals
+            if source_visuals.own(job): return False
         from . import config
         return bool(config.load().get("legal_sources", True))
     except Exception:
@@ -126,7 +131,7 @@ def plan(cfg, job, plan_, bible, log=print):
             prev = last_angle.get(ent["id"])
             angle = angles[(angles.index(prev) + 1) % len(angles)] if prev in angles else angles[0]
             last_angle[ent["id"]] = angle
-        names = chain(vo, src, ent, person, has_source)
+        names = chain(vo, src, ent, person, has_source, job=job)
         b = {"id": v["id"], "vo": vo[:160], "role": d.get("role"), "chain": names, "first": names[0]}
         if ent: b["bible"] = {"entity": ent["id"], "angle": angle}
         if src:

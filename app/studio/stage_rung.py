@@ -279,6 +279,10 @@ def render(cfg, prompt, narration, out_mp4, width=1920, height=1080, duration=6.
             # renders on the atlas runtime (templates/scene-atlas.js); the STAGE-runtime scene-beat.js stays as the fallback
             content.update(name=slug, duration=duration, width=int(width), height=int(height))
             skinned = None
+            if any(o.get("kind") == "room" for o in content.get("objects") or []) and (plate or backdrop):
+                # 2026-12-09 (Taylor s1_4): a cut-out pillar on a mesh stood where the temple floor should have been. A scene set
+                # in a place is that place: no Asset Bible skin, photo board or backdrop plate pasted over it
+                log(f"  {slot}: the scene is a place (room): no Asset Bible cut-out or backdrop over it"); plate = backdrop = None
             if plate and (plate_kind or "character") == "character" and not cfg.get("stage_people_cutouts", False):
                 # owner 2026-12-04: "he seems like a flat cutout zooming in like a poster ... look at the elbow, it seems cut out":
                 # a person is never cut out onto a STAGE scene (board or skin); people beats show a real clip of them instead
@@ -565,8 +569,9 @@ def render_sequence(cfg, parts, out_mp4, width=1920, height=1080, look=None, tit
             if title or kicker: c.update(title=title, kicker=kicker)
             if i: c["steady"] = True   # the label stays put across sentences (no fade-in flash at each one)
             objs = list(c.get("objects") or [])
-            if photo: c["photo"] = photo; objs = [{"kind": "photo", "at": [-0.75, -0.3], "motion": "rise"}] + objs[:6]
-            if back: c["backdrop"] = back; objs = [{"kind": "backdrop", "at": [0, -1], "motion": "fade"}] + objs[:7]
+            in_room = any(o.get("kind") == "room" for o in objs)   # a place is never covered by a board or a plate
+            if photo and not in_room: c["photo"] = photo; objs = [{"kind": "photo", "at": [-0.75, -0.3], "motion": "rise"}] + objs[:6]
+            if back and not in_room: c["backdrop"] = back; objs = [{"kind": "backdrop", "at": [0, -1], "motion": "fade"}] + objs[:7]
             c["objects"] = objs
             src.append("window.STAGE_CONTENT = " + json.dumps(c, ensure_ascii=False) + ";\n" + tpl)
             seq.append({"start": round(a, 3), "end": round(b, 3)})
@@ -658,7 +663,7 @@ def skin_for(skins, text, prev=None):
 def with_skin(scene, skin):
     """A scene whose drawn stand-ins give way to the skin (centre, large); at most two simple props stay, unlabelled, aside."""
     c = json.loads(json.dumps(scene))
-    setting = [o for o in c.get("objects") or [] if o.get("kind") in ("water", "walls")]   # the stage itself, not props
+    setting = [o for o in c.get("objects") or [] if o.get("kind") in ("water", "walls", "room")]   # the stage itself, not props
     keep = [o for o in c.get("objects") or [] if o.get("kind") in KEEP_WITH_SKIN][:2]
     for i, o in enumerate(keep):
         o["label"] = ""

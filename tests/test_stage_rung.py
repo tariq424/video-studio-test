@@ -113,3 +113,11 @@ def test_a_flight_descent_gets_the_published_profile_chart():
     assert p["spans"][0]["label"] == "-14,300 FT IN 37 S"
     assert flight_path.profile_for("A cooking video about bread") is None
     assert (sr.KIT / "templates" / "profile-beat.js").exists()
+
+
+def test_a_room_scene_keeps_its_room_when_a_skin_takes_the_stage():
+    from studio import stage_rung
+    c = stage_rung.with_skin({"objects": [{"kind": "room", "at": [0, 0]}, {"kind": "lathe", "at": [0, 0]}]}, {"name": "subject"})
+    assert [o["kind"] for o in c["objects"]][:2] == ["room", "skin"]
+    src = (stage_rung.KIT.parent / "stage_rung.py").read_text(encoding="utf-8")
+    assert "the scene is a place (room): no Asset Bible cut-out" in src and "in_room" in src

@@ -21,14 +21,18 @@ def _no_real_atlas(monkeypatch, request):
     if not any(w in request.node.name for w in ("atlas_stills", "gentle_moves", "rigid_render")):
         monkeypatch.setattr(legal_gate, "_framed", lambda *a, **k: (lambda cb, *x, **y: cb))
     # a stub model that cannot answer made the real client retry with 10-60 s sleeps: tests never sleep there
+    # 2026-12-09: six test files import the code as `app.studio` (a second copy of every module); a real DeepSeek call from
+    # that copy hung the suite for 25 min. Both copies are made hermetic.
     try:
         import types, time as _t
         from studio import llm as _llm
+        mods = [_llm] + ([sys.modules["app.studio.llm"]] if "app.studio.llm" in sys.modules else [])
         _ns = {k: getattr(_t, k) for k in dir(_t) if not k.startswith("_")}; _ns["sleep"] = lambda *_: None
-        monkeypatch.setattr(_llm, "time", types.SimpleNamespace(**_ns))
-        if not any(w in str(request.node.fspath) for w in ("faster_broll", "llm_web_model", "out_of_credit", "template_prompts")):
-            def _no_model(*a, **k): raise ConnectionError("no real model calls in tests")
-            monkeypatch.setattr(_llm.LLM, "_chat", _no_model)   # a test's own stub of LLM / chat still wins
+        for m in mods:
+            monkeypatch.setattr(m, "time", types.SimpleNamespace(**_ns))
+            if not any(w in str(request.node.fspath) for w in ("faster_broll", "llm_web_model", "out_of_credit", "template_prompts")):
+                def _no_model(*a, **k): raise ConnectionError("no real model calls in tests")
+                monkeypatch.setattr(m.LLM, "_chat", _no_model)   # a test's own stub of LLM / chat still wins
     except Exception:
         pass
     # round 2 (open media) in the plan asks a model and the archives: only its own tests run it for real

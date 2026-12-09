@@ -50,6 +50,21 @@ _JUDGED = {}
 # graphic rungs draw designed cards with headlines on purpose: only a cut-off text fragment is a fault there
 GRAPHIC = {"motion", "hyperframes", "threejs", "blender", "physics"}
 
+# 2026-12-09 (Taylor s1_4: a melted cut-out pillar and an invented "16" screen passed as "a stone temple floor"): a 3D rendition
+# is also asked whether its geometry is there at all, whether it makes sense, and whether it shows the visual idea
+THREE_D = {"blender", "physics", "physics_react", "threejs", "studio3d", "unreal", "marble"}
+ASK_3D = """You check one frame of a rendered 3D scene before it is used in a video.
+It was meant to show: "{idea}"
+Answer with JSON only:
+{{"empty": true if there is no clear subject or place to see (a bare floor or backdrop, objects too small, dark or invisible),
+ "broken": true if the geometry is nonsensical: melted or warped shapes, things floating in mid-air for no reason, objects
+  sunk into or cutting through each other, a flat cut-out picture pasted into the 3D scene, a random screen or number that
+  has nothing to do with the scene,
+ "match": 0-10, how much of the MAIN subject or place it was meant to show is there (0 = none of it, 10 = all of it).
+  Judge only the main thing (a floor, a room, a ship, a building); lighting, camera angle, photorealism and small details do
+  not count, and a stylised or simplified version counts as there,
+ "why": "a few words"}}"""
+
 
 def _ffmpeg():
     try:
@@ -99,8 +114,8 @@ def _yes(v):
     return str(v).strip().lower() in ("true", "yes", "1")
 
 
-def check(cfg, path, vo, name="", work=None, log=print):
-    """-> (ok, why). `path` = the rendition (mp4 or still)."""
+def check(cfg, path, vo, name="", work=None, log=print, idea=""):
+    """-> (ok, why). `path` = the rendition (mp4 or still); `idea` = the beat's visual prompt (3D scenes are checked against it)."""
     cfg = cfg or {}
     if not cfg.get("render_gate_on", True) or name not in RENDERED:
         return True, ""
@@ -150,12 +165,36 @@ def check(cfg, path, vo, name="", work=None, log=print):
         return False, f"bad render: mostly big text, no scene ({why})"
     if _yes(j.get("collage")):
         return False, f"bad render: a collage of several pictures ({why})"
+    if name in THREE_D and cfg.get("render_gate_3d", True):
+        bad = scene_3d(c, frames, idea or vo, log)
+        if bad:
+            return False, bad
     seen = re.sub(r"\s+", " ", str(j.get("seen") or "")).strip()[:300]
     if facts and seen and name not in GRAPHIC:
         bad = contradiction(cfg, facts, seen, vo, log)
         if bad:
             return False, f"contradicts the story facts ({bad}; shows: {seen[:90]})"
     return True, ""
+
+
+def scene_3d(cfg, frames, idea, log=print):
+    """The 3D check: the middle frame (and the late one, when there is one) must show real, sensible geometry of the idea.
+    -> the reason it fails, or "" (also when the vision model can't tell)."""
+    from . import footage
+    from .llm import parse_json
+    q = ASK_3D.format(idea=re.sub(r"\s+", " ", str(idea or ""))[:400].replace('"', "'"))
+    for f in [frames[0]] + ([frames[2]] if len(frames) > 2 else []):
+        try:
+            j = parse_json(footage._vision(cfg, str(f), q)) or {}
+        except Exception as e:
+            log(f"  render gate: 3D check unavailable ({str(e)[:80]}); rendition kept"); return ""
+        why = re.sub(r"\s+", " ", str(j.get("why") or "")).strip()[:80]
+        if _yes(j.get("empty")): return f"bad 3D render: nothing clear to see ({why})"
+        if _yes(j.get("broken")): return f"bad 3D render: nonsensical geometry ({why})"
+        try: m = float(j.get("match"))
+        except (TypeError, ValueError): m = 10.0
+        if m < 4: return f"bad 3D render: doesn't show the visual idea ({m:.0f}/10: {why})"
+    return ""
 
 
 def contradiction(cfg, facts, seen, vo="", log=print):

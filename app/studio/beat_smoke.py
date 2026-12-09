@@ -432,6 +432,14 @@ def guard(data, pub, log=print):
             short_variety.cutaways(data, pub, job, log, done, probe=lambda s: _probe(pub / s)[2])
         except Exception as e_:
             log(f"  short variety: skipped ({type(e_).__name__}: {str(e_)[:100]})")
+        try:   # 2026-12-09 (Taylor McMahon Short: 108 s of JRE in a 171 s Short): a cutaway with a face is taken out by
+            # short_variety._uncut, which also took out the legal gate's fills - the source ran whole again. The gate has the
+            # last word: any other creator's shot still over the cap is cut back to evidence here.
+            from . import legal_gate, config as _c
+            again = legal_gate.enforce(data, pub, job, _c.load(), log, done, probe=lambda s: _probe(pub / s)[2])
+            if again: log(f"  legal gate (last word): {again:.0f}s of another creator's footage cut back after the cutaways")
+        except Exception as e_:
+            log(f"  legal gate (last word): skipped ({type(e_).__name__}: {str(e_)[:100]})")
     if job is not None:   # owner 2026-12-07: every shot's source and license archived next to the job
         try:
             from . import legal_gate

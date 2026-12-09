@@ -232,7 +232,7 @@ DEFAULTS = {
     "open_sources_max_asks": 24,   # targeted asks per video
     "postmortem_on": True,      # owner 2026-12-07: failed rungs are logged; when idle, postmortem.py builds the live RUNG_GUIDELINES.md
     "postmortem_demote": True,  # rungs failing most of the time in recent jobs move down the ladder (postmortem.apply)
-    "dvids_on": False,     # owner 2026-12-04: DVIDS wired, OFF until DVIDS_API_KEY is in the .env and this is switched on
+    "dvids_on": True,      # owner 2026-12-09: DVIDS on (its key is in the .env); public-domain faces allowed - no key: it returns nothing
     "physics_react_on": True,   # owner 2026-12-04: real Rapier physics clips, just below STAGE; only for lines with literal physics
     "threejs_on": True,   # owner, 2026-11-21: our own Three.js 3D diorama rung, just before the card in both ladders (60 s cap)
     "hyperframes_on": True,   # owner, 2026-11-18: HyperFrames motion graphic rung (local render only), after motion, before the card

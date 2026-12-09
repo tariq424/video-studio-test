@@ -24,9 +24,9 @@ def test_grok_is_on_the_shared_ladder_before_stock_and_has_a_handler():
 
 
 def test_explainer_chain_is_the_shared_ladder_after_its_plan(monkeypatch):
-    monkeypatch.setattr(roadmap, "_legal", lambda: True)   # legal sources (owner 2026-12-07): the source snapshot is left out
+    monkeypatch.setattr(roadmap, "_legal", lambda job=None: True)   # legal sources (owner 2026-12-07): the source snapshot is left out
     assert "snapshot" not in roadmap.chain("A quiet street at night after the storm.", has_source=True)
-    monkeypatch.setattr(roadmap, "_legal", lambda: False)
+    monkeypatch.setattr(roadmap, "_legal", lambda job=None: False)
     ch = roadmap.chain("A quiet street at night after the storm.", has_source=True)
     for n in ("flow_batch", "grok", "meta_chain", "ai_image", "chatgpt_chain", "stock", "video", "static_image", "snapshot", "card"):
         assert n in ch, n

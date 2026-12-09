@@ -203,7 +203,9 @@ def _card_over_picture(job, pub, v, s, log):
     still = next((m for m in (slot_media(job, x) for x in s.get("visuals", [])
                               if x is not v and not x.get("g") and not x.get("source_visual")) if m), None)
     snap = job / "build" / "director" / str(v.get("id")) / "backup_snapshot.jpg"
-    if not still and snap.is_file() and not config.load().get("legal_sources", True): still = snap
+    if not still and snap.is_file():
+        from . import roadmap
+        if not roadmap._legal(job): still = snap
     frame = cards.frame_of(still) if still else None
     if not frame: return None
     try:
