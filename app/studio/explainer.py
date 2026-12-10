@@ -722,6 +722,9 @@ def piece_flags(flags, cfg, k_now):
     per = max(0.5, short.frame_cache_gb(cfg) / max(1, k_now))
     key = "--offthreadvideo-cache-size-in-bytes="
     out = [a for a in flags if not a.startswith(key)]
+    # job 20261210_010852: the explainer's pieces ran with Remotion's 30 s default (only the Short's browser flags carried
+    # 2 min); under load a clip frame took longer and the whole piece died, three times over. Every piece gets 2 min.
+    if not any(a.startswith("--timeout=") for a in out): out.append(f"--timeout={int(cfg.get('remotion_timeout_ms', 120000))}")
     return out + [f"{key}{int(per * 2**30)}"]
 
 

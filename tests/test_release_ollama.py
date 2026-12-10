@@ -31,3 +31,9 @@ def test_the_render_paths_release_first():
     src = (ROOT / "app" / "studio" / "explainer.py").read_text(encoding="utf-8")
     body = src[src.index("def _render_chunked"):]
     assert body.index("release_ollama") < body.index("remotion")
+
+
+def test_every_piece_gets_the_two_minute_timeout():
+    from studio import explainer
+    assert "--timeout=120000" in explainer.piece_flags(["--concurrency=4"], {}, 3)
+    assert explainer.piece_flags(["--timeout=5000"], {}, 3).count("--timeout=5000") == 1   # an explicit one is kept
