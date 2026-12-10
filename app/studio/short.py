@@ -500,9 +500,15 @@ def do_stock(job, plan, cfg, log, stop):
     # stock rung (director: on demand); only the end card's background is fetched here (it is not walked).
     on_demand = cfg.get("short_stock_on_demand", True)
     if on_demand: log("Stock footage: on demand - spoken beats are searched only if their rung walk reaches stock")
+    from . import media_plan
     for s in plan["sections"]:
         if s["id"] in own: continue
         if on_demand and not s.get("cta"): continue
+        mp = None if s.get("cta") else media_plan.use(job, "short", s["id"])
+        if mp is not None and mp.get("use") != "stock":   # owner 2026-12-10: only the beats the plan judged stock
+            continue
+        if mp and mp.get("query"):
+            s = dict(s, queries=[mp["query"]] + [q for q in (s.get("queries") or []) if q != mp["query"]])
         if s.get("cta"):
             # neutral: no city or landmark (a London skyline closed a Cyprus story); the clip check rejects any recognisable place
             slots.append({"id": s["id"], "text": "calm, neutral background for the closing end card", "queries": ["night sky stars timelapse", "soft clouds sky timelapse", "abstract bokeh lights"], "cta": True})

@@ -106,6 +106,18 @@ _slocks, _slocks_lk = {}, threading.Lock()
 def _state_lock(d):
     with _slocks_lk: return _slocks.setdefault(str(d), threading.RLock())
 
+def _plan_long_stock(j, mode, cfg, log, stop):
+    """owner 2026-12-10 ("everything must be done in the planned stage"): the explainer's stock is searched here too, beside the
+    Short's (the planned stock beats only); its walk later only picks. Never fails the Short."""
+    if "broll" not in stages_for(mode) or cfg.get("short_stock_on_demand", False): return
+    try:
+        from . import director
+        director.stock_prefetch(cfg, j.dir, j.plan(), None, log, stop)
+    except Exception as e:
+        if str(e) == "cancelled": raise
+        log(f"  explainer stock in the plan skipped ({str(e)[:120]}); its walk searches nothing and goes down the rungs")
+
+
 def _backup(j, log):
     """owner, 2026-11-09: every finished video goes to his Google Photos (F: is a USB drive), and his own footage's day is
     indexed into the media database - in the background, never holding up or failing the job (cloud_backup)."""
@@ -768,6 +780,11 @@ class Studio:
                 # owner 2026-12-10 ("your first job is planning ... that applies to stock video too"): the plan is done -
                 # every beat's stock request goes to Muse in ONE batch now, in the background; the build uses what is back
                 j.save(stock_plan_sent=True)
+                try:   # owner 2026-12-10: the plan judges every beat first (stock / animate / source / AI); only stock beats go out
+                    from . import media_plan
+                    media_plan.plan(cfg, j.dir, log)
+                except Exception as e_:
+                    log(f"Media plan not made ({str(e_)[:100]}); the older ladder order applies")
                 try:
                     from . import stock_exchange
                     threading.Thread(target=stock_exchange.send_plan, args=(cfg, j.dir, log), daemon=True).start()
@@ -849,7 +866,7 @@ class Studio:
                         # footage (network + DeepSeek + a little GPU) and narration (GPU) run side by side
                         errs = []
                         def _stock():
-                            try: short.do_stock(j.dir, sp, cfg, log, stop)
+                            try: short.do_stock(j.dir, sp, cfg, log, stop); _plan_long_stock(j, mode, cfg, log, stop)
                             except Exception as e: errs.append(e)
                         th = threading.Thread(target=_stock, daemon=True); th.start()
                         log("Footage and narration run in parallel")
@@ -857,7 +874,7 @@ class Studio:
                         finally: th.join()   # never leave footage running into a retry
                         d = j.state.get("done", []); d.append("short_voice"); j.save(done=d)
                         if errs: raise errs[0]
-                    else: short.do_stock(j.dir, sp, cfg, log, stop)
+                    else: short.do_stock(j.dir, sp, cfg, log, stop); _plan_long_stock(j, mode, cfg, log, stop)
                 elif st == "short_voice": _need_tts(wg, cfg); short.do_voice(j.dir, sp, cfg, wg, log, stop)
                 elif st == "short_fallback":
                     from . import talkinghead

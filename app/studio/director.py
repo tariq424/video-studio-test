@@ -25,7 +25,9 @@ def _stock(cfg, job, work, bid, vo, visual, log, stop, archive_only=False):
         if not open_sources.stock_candidates(job, bid):
             return "skipped", "no planned archive clip for this beat", None
     d = work / ("archive" if archive_only else "stock")
-    found = footage.fill(cfg, [{"id": bid, "text": vo, "queries": [visual.get("prompt") or vo],
+    from . import media_plan
+    q = (media_plan.use(job, "long", bid) or {}).get("query")   # the plan's stock search term first, then the shot prompt
+    found = footage.fill(cfg, [{"id": bid, "text": vo, "queries": ([q] if q else []) + [visual.get("prompt") or vo],
                                 "subject": visual.get("subject"), "avoid": [], "archive_only": archive_only}],
                          "landscape", {bid: 1}, d, log, stop, want_long_side=1920, max_secs=6.0,
                          state_file=d / "footage.json")   # owner 2026-11-29: no filler clips; a weak
@@ -97,8 +99,12 @@ def stock_prefetch(cfg, job, plan, rm, log, stop):
             if bid in done or v.get("edit_bgs") or v.get("edit_clip"): continue
             if stop(): raise RuntimeError("cancelled")
             vo = (v.get("director") or {}).get("vo") or v.get("vo") or ""
-            chain = rung_walk.stock_early(chains.get(bid) or ["stock"], vo)
-            if "stock" not in chain:
+            from . import media_plan
+            e = media_plan.use(job, "long", bid)
+            if e is not None:   # owner 2026-12-10: only the beats the plan judged stock (never animate / AI / source)
+                if e.get("use") != "stock":
+                    done[bid] = f"planned as {e.get('use')}"; continue
+            elif "stock" not in rung_walk.stock_early(chains.get(bid) or ["stock"], vo):
                 done[bid] = "no stock in its chain"; continue
             if time.time() - t0 > cap:
                 done[bid] = "past the plan's stock time cap"; continue
@@ -574,7 +580,8 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
             at = names.index("source") + 1 if "source" in names else 0
             names[at:at] = ["flow_batch", "archive"]
         names = rung_walk.atlas_first(names, vo)   # owner 2026-12-07: narrative beat -> Atlas scene first, then Flow; card last
-        names = rung_walk.stock_early(names, vo)    # owner 2026-12-10: real stock footage before the made pictures
+        from . import media_plan   # owner 2026-12-10: the plan's judgement (stock on top / animate / AI), else stock early
+        names = media_plan.order(names, vo, media_plan.use(job, "short", bid))
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,
                                guard=rung_guard.for_job(job))
@@ -1118,7 +1125,8 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                     return rung_walk.picture_attempt(ctx, pic, "Flow batch picture")
                 return attempt(name)
             first = (["asset_bible"] if bible.get("entities") else []) + ["flow_batch"]
-            walk = rung_walk.stock_early(rest if bid in planned else first + rest, vo)   # owner 2026-12-10: stock before Flow
+            from . import media_plan   # owner 2026-12-10: the plan's judgement (stock on top / animate / AI), else stock early
+            walk = media_plan.order(rest if bid in planned else first + rest, vo, media_plan.use(job, "long", bid))
             rung = rung_walk.climb(bid, vo, vo, budgeted(bid, limited(second)), log, stop, names=walk, guard=rung_guard.for_job(job))
             _finish_long(job, visual, bid, rung, log, save, plan)
         _run_beats(cfg, log, [(it, None) for it in pending], lambda it, _: beat2(it), abort, kind="pass2")

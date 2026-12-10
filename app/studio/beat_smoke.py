@@ -32,6 +32,8 @@ CATALOG = {
     "black-hole": ("2026-11/12: a missing or failed picture renders as black mid-beat", "scan: 0.2 s+ of black inside a beat"),
     "empty-beat": ("2026-12-10 owner, Joe Kent Short 2:15: 'black screen showing source fired' - the legal gate left 0 s of "
                    "evidence and the face rule took out its fills: 18 s with no picture", "guard: legal_gate.fill_empty; scan: a beat with no shot"),
+    "same-picture": ("2026-12-10 Nvidia Short b8 / b10: one Grok harbor picture on two beats (the script repeated the shot "
+                     "prompt)", "guard: media_plan.dedupe_shots in the plan; scan: one non-source picture file on two beats"),
     "blueprint": ("2026-12-04 Iran, 2026-12-05 AI reckoning: flat blueprint STAGE scenes, no shade, passed as fine",
                   "guarded where scenes are made (scene_beats.LOOKS has no blueprint; tests/test_fix39_source_first.py)"),
     "chart-illustrative": ("2026-12-05 'why did chart fail?': a chart marked illustrative was thrown away whole, even the numbers "
@@ -541,6 +543,14 @@ def scan(mp4, data, log=print, only=None, report=True):
     for b in data.get("beats") or []:   # 2026-12-10 (empty-beat): a beat with no shot has nothing for measure() to look at
         if b.get("id") != "end" and float(b.get("dur") or 0) > 0.3 and not b.get("bgs") and (not only or b.get("id") in only):
             bad.setdefault(b.get("id"), []).append(("empty-beat", f"no picture for {float(b.get('dur') or 0):.1f}s"))
+    first_of = {}   # 2026-12-10 (same-picture): one made picture on two beats
+    for b in data.get("beats") or []:
+        for bg in b.get("bgs") or []:
+            src = str(bg.get("src") or "")
+            if not src or str(bg.get("tag") or "").upper().startswith(("SOURCE", "YOUR")): continue
+            if src in first_of and first_of[src] != b.get("id") and (not only or b.get("id") in only):
+                bad.setdefault(b.get("id"), []).append(("same-picture", f"{Path(src).name} is already on {first_of[src]}"))
+            first_of.setdefault(src, b.get("id"))
     for bid, i, bg, a, e in shots:
         for cid, detail in measure(diffs, lumas, a - a0, min(e - a0, len(diffs)), bg):
             bad.setdefault(bid, []).append((cid, f"shot {i}: {detail}"))

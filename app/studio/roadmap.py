@@ -132,6 +132,8 @@ def plan(cfg, job, plan_, bible, log=print):
             angle = angles[(angles.index(prev) + 1) % len(angles)] if prev in angles else angles[0]
             last_angle[ent["id"]] = angle
         names = chain(vo, src, ent, person, has_source, job=job)
+        from . import media_plan   # owner 2026-12-10: the plan's judgement - stock on top, or animate / AI without stock
+        names = media_plan.order(names, vo, media_plan.use(job, "long", v["id"]))
         b = {"id": v["id"], "vo": vo[:160], "role": d.get("role"), "chain": names, "first": names[0]}
         if ent: b["bible"] = {"entity": ent["id"], "angle": angle}
         if src:

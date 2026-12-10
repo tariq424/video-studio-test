@@ -66,4 +66,11 @@ def _no_real_atlas(monkeypatch, request):
             monkeypatch.setattr(_sx, "ready", lambda *a, **k: None)
         except Exception:
             pass
+    # 2026-12-10: the media plan (routing + one model call) runs in the plan stage; only its own tests run it
+    if "media_plan" not in str(request.node.fspath):
+        try:
+            from studio import media_plan as _mp
+            monkeypatch.setattr(_mp, "plan", lambda *a, **k: {})
+        except Exception:
+            pass
     yield

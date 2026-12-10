@@ -7,7 +7,7 @@ Flow per slot (a Short beat or a long-video visual):
                darkness/blur and whether it shows what was asked; first clips that pass are used
   4. fetch   - only the needed seconds are cut from the source at high quality and normalised
 Keys come from the project .env (PEXELS_API_KEY, PIXABAY_API_KEY); NASA needs none. Keys are never logged."""
-import base64, io, json, math, re, time, subprocess
+import base64, io, json, math, re, time, subprocess, urllib.parse
 from pathlib import Path
 import requests
 from . import config, media
@@ -340,11 +340,35 @@ def _frames_from_video(url, out_dir, tag):
     """4 frames from a (small) preview video; returns image paths and duration."""
     p = out_dir / f"{tag}_prev.mp4"
     if not (p.exists() and p.stat().st_size > 10000):
-        r = requests.get(url, headers=UA, timeout=120); r.raise_for_status(); p.write_bytes(r.content)
+        r = _polite_get(url, timeout=120); p.write_bytes(r.content)
     d = media.dur(p); ims = []
     for i, f in enumerate((0.15, 0.4, 0.65, 0.9)):
         o = out_dir / f"{tag}_{i}.jpg"; media.ff("-ss", f"{d * f:.2f}", "-i", p, "-frames:v", 1, "-vf", "scale=-2:640", o); ims.append(o)
     return ims, d
+
+_COOL = {}   # host -> time until which it asked us to wait (HTTP 429), and the last request time per host
+_LAST = {}
+
+
+def _polite_get(url, timeout=30):
+    """A preview download that respects the site's rate limit (2026-12-10 Nvidia job: Wikimedia answered 429 to a burst of
+    previews, and every later one failed too): requests to one host are spaced 1 s apart; after a 429 that host is left
+    alone for its Retry-After (else 2 min) and its previews are skipped meanwhile - never retried in a burst."""
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if _COOL.get(host, 0) > time.time():
+        raise RuntimeError(f"{host} asked us to wait (rate limit); skipped")
+    gap = 1.0 - (time.time() - _LAST.get(host, 0))
+    if gap > 0: time.sleep(gap)
+    _LAST[host] = time.time()
+    r = requests.get(url, headers=UA, timeout=timeout)
+    if r.status_code == 429:
+        try: wait = float(r.headers.get("Retry-After") or 120)
+        except ValueError: wait = 120.0
+        _COOL[host] = time.time() + min(max(wait, 30.0), 900.0)
+        raise RuntimeError(f"{host} rate limit (429); its previews wait {min(max(wait, 30.0), 900.0):.0f}s")
+    r.raise_for_status()
+    return r
+
 
 def sheet(c, out_dir):
     """4-frame contact sheet for a candidate (Pexels: preview pictures; others: frames of the small preview video)."""
@@ -355,7 +379,7 @@ def sheet(c, out_dir):
     if c.get("pics"):
         idx = [round(i * (len(c["pics"]) - 1) / 3) for i in range(4)]
         for i in idx:
-            r = requests.get(c["pics"][i], headers=UA, timeout=30); r.raise_for_status(); ims.append(Image.open(io.BytesIO(r.content)).convert("RGB"))
+            r = _polite_get(c["pics"][i]); ims.append(Image.open(io.BytesIO(r.content)).convert("RGB"))
     else:
         paths, d = _frames_from_video(c["preview"], out_dir, c["id"])
         if not c.get("dur"): c["dur"] = round(d, 1)

@@ -135,29 +135,18 @@ def _entry(job, kind, bid, shot, vo, queries, fallback):
 
 
 def plan_requests(job):
-    """owner 2026-12-10 ("your first job is planning ... that applies to stock video too"): every picture beat of the plan -
-    the Short's and the explainer's - except source moments and figures beats. -> [request]"""
+    """owner 2026-12-10 ("don't blindly ask for stock ... physics, a germ spread, charts, graphics which can be animated don't
+    go to koda"): the beats the media plan judged STOCK, with its search term. No media plan: every picture beat except source
+    moments and figures (the older rule). -> [request]"""
+    from . import media_plan
     job = Path(job); out = []
-    try:
-        sp = json.loads((job / "short" / "plan.json").read_text(encoding="utf-8"))
-        for s in sp.get("sections") or []:
-            if s.get("cta") or s.get("source_visual"): continue
-            e = _entry(job, "short", s.get("id"), s.get("template_prompt") or s.get("still_prompt") or "", s.get("vo") or "",
-                       list(s.get("queries") or []), "planned")
-            if e: out.append(e)
-    except (OSError, ValueError):
-        pass
-    try:
-        lp = json.loads((job / "plan.json").read_text(encoding="utf-8"))
-        for s in lp.get("sections") or []:
-            for v in s.get("visuals") or []:
-                d = v.get("director") or {}
-                if d.get("source_allowed") and v.get("source_visual"): continue   # the source moment itself
-                e = _entry(job, "long", v.get("id"), v.get("template_prompt") or v.get("prompt") or "", d.get("vo") or v.get("vo") or "",
-                           [], "planned")
-                if e: out.append(e)
-    except (OSError, ValueError):
-        pass
+    planned = (job / "build" / media_plan.FILE).is_file()
+    for b in media_plan.beats_of(job):
+        if b["source"]: continue
+        e = media_plan.use(job, b["kind"], b["id"]) if planned else None
+        if planned and (not e or e.get("use") != "stock"): continue
+        r = _entry(job, b["kind"], b["id"], b["shot"], b["vo"], ([e["query"]] if e and e.get("query") else []) + b["queries"], "planned")
+        if r: out.append(r)
     return out
 
 
