@@ -33,6 +33,7 @@ LICENCE = ("any licence that allows commercial use: free stock licence, public d
 MIN_H = 240
 # a beat whose final picture is already real footage needs nothing
 REAL = {"source", "snapshot", "stock", "archive", "user", "own", "supplied", "stock_exchange"}
+FAILED = {"card", "pattern", "motion", "hold", "text_card", "fallback_card", "blur_card"}   # the local picture failed
 STYLE = re.compile(r"\b(16:9|9:16|photorealistic|cinematic( lighting)?|shallow depth of field|bokeh|4k|8k|hdr|high detail|"
                    r"no readable text|no people|no text|film grain|soft (gray |grey )?daylight|dramatic lighting)\b", re.I)
 _lock = threading.RLock()
@@ -110,8 +111,10 @@ def _rid(job, kind, bid):
     return f"{Path(job).name}_{'short_' if kind == 'short' else ''}{bid}"
 
 
-def _entry(job, kind, bid, shot, vo, queries, fallback):
-    """One beat's request, or None (no picture to find, a figures beat, or a stranger standing in for a named person)."""
+def _entry(job, kind, bid, shot, vo, queries, fallback, person=""):
+    """One beat's request, or None (no picture to find, a figures beat, or a stranger standing in for a named person).
+    person: owner 2026-12-10 - a known person, asked for by name in context: free / public-domain footage of THEM, used
+    unmodified (never upscaled or cropped), the face must be on screen."""
     if not (shot or vo): return None
     try:
         from . import atlas_beats
@@ -120,18 +123,25 @@ def _entry(job, kind, bid, shot, vo, queries, fallback):
         pass
     job = Path(job); short = kind == "short"
     query = compact(queries[0] if queries else shot) or compact(vo)
-    try:   # stand-in protection: a person-only query while the line names someone is never asked for
-        from . import footage
-        if not footage.queries_for_stock([query], vo): return None
-    except Exception:
-        pass
-    return {"request_id": _rid(job, kind, bid), "beat": bid, "kind": "short" if short else "explainer", "query": query,
+    if not person:
+        try:   # stand-in protection: a person-only query while the line names someone is never asked for
+            from . import footage
+            if not footage.queries_for_stock([query], vo): return None
+        except Exception:
+            pass
+    e = {"request_id": _rid(job, kind, bid), "beat": bid, "kind": "short" if short else "explainer", "query": query,
             "shot": _tidy(STYLE.sub("", shot))[:300],
             "orient": "portrait" if short else "landscape", "min_secs": 5, "min_height": MIN_H,
             "prefer_height": 1080, "low_res_ok": True, "licence": LICENCE,
             "ask": f"Find a free stock video of {query} that allows commercial use.", "people_allowed": True,
             "fallback_used": str(fallback or "none"),
             "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_stock.mp4")}
+    if person:
+        e.update(person=person, must_show=person, unmodified=True, people_allowed=True,
+                 ask=(f"Find a free video of {person} - {query} - that allows commercial use (public domain, CC0 or CC BY; "
+                      f"government / press-pool public-domain footage is ideal). It must show {person} themself in this "
+                      f"context, never a lookalike or an actor. It will be used unmodified, with credit."))
+    return e
 
 
 def _filled_in_plan(job):
@@ -161,7 +171,8 @@ def plan_requests(job):
         if b["source"] or (b["kind"], b["id"]) in filled: continue
         e = media_plan.use(job, b["kind"], b["id"]) if planned else None
         if planned and (not e or e.get("use") != "stock"): continue
-        r = _entry(job, b["kind"], b["id"], b["shot"], b["vo"], ([e["query"]] if e and e.get("query") else []) + b["queries"], "planned")
+        r = _entry(job, b["kind"], b["id"], b["shot"], b["vo"], ([e["query"]] if e and e.get("query") else []) + b["queries"],
+                   "planned", person=(e or {}).get("person", ""))
         if r: out.append(r)
     return out
 
@@ -185,30 +196,31 @@ def send_plan(cfg, job, log=print):
 
 
 def note(job, kind, bid, rung, log=print, cfg=None):
-    """A beat finished on `rung`. Not real footage: its stock need is kept for the job's batch (when none went in the plan).
-    Real footage on a beat already asked for: that request is closed - a later clip from Muse would replace nothing. Never raises."""
+    """A beat finished on `rung`. Real footage: its open request closes (a later clip would replace nothing). A local
+    picture that failed (the beat ended on a card / pattern / drawn motion fallback): owner 2026-12-10 ("if local render is
+    not possible or fails then give it to Koda") - a request for the job's late batch (never for a planned animation).
+    Never raises."""
     try:
         if cfg is None:
             from . import config
             cfg = config.load()
         if not on(cfg): return False
-        job = Path(job); rid = _rid(job, kind, bid)
+        job = Path(job); rid = _rid(job, kind, bid); r = str(rung or "")
         with _lock:
-            led = _read(job)
-            if led.get("sent"):
-                e = led["requests"].get(rid)
-                if e and not e.get("closed") and str(rung or "") in REAL:
-                    e["closed"] = {"status": "filled_in_build", "rung": rung, "at": time.time()}; _write(job, led)
-                return False   # the job's one batch already went: nothing is added after it
-        if str(rung or "") in REAL: return False
+            led = _read(job); e = led["requests"].get(rid)
+            if e and not e.get("closed") and r in REAL:
+                e["closed"] = {"status": "filled_in_build", "rung": rung, "at": time.time()}; _write(job, led)
+            if r not in FAILED or e: return False
+        from . import media_plan
+        if (media_plan.use(job, kind, bid) or {}).get("use") == "animate": return False
         shot, vo, queries = _beat_info(job, kind, bid)
         entry = _entry(job, kind, bid, shot, vo, queries, rung)
         if not entry: return False
         with _lock:
             led = _read(job)
-            if led.get("sent"): return False
+            if rid in led["requests"]: return False
             led["requests"][rid] = entry; _write(job, led)
-        log(f"  stock request noted for {bid} ('{entry['query']}', fallback {rung}) - sent to Muse with the job's batch")
+        log(f"  {bid}: the local picture failed ({rung}) - asked of Muse in the job's late batch ('{entry['query']}')")
         return True
     except Exception as e:
         log(f"  stock request for {bid} not noted ({type(e).__name__}: {str(e)[:100]})")
@@ -274,13 +286,19 @@ def _pick(reqs, cap):
     for r in reqs:
         k = re.sub(r"\W+", " ", str(r.get("query") or "").lower()).strip()
         (dup if k and k in seen else uniq).append(r); seen.add(k)
-    short = [r for r in uniq if r.get("kind") == "short"][:cap]
-    longs = [r for r in uniq if r.get("kind") != "short"]
+    per, person = {}, []   # known people first (only Muse can find them), at most 2 requests per person
+    for r in uniq:
+        if r.get("person") and per.get(r["person"], 0) < 2 and len(person) < cap:
+            person.append(r); per[r["person"]] = per.get(r["person"], 0) + 1
+    rest = [r for r in uniq if not r.get("person")]
+    cap -= len(person)
+    short = [r for r in rest if r.get("kind") == "short"][:cap]
+    longs = [r for r in rest if r.get("kind") != "short"]
     room = cap - len(short)
     if room <= 0: take = []
     elif len(longs) <= room: take = longs
     else: take = [longs[round(i * (len(longs) - 1) / max(room - 1, 1))] for i in range(room)] if room > 1 else [longs[len(longs) // 2]]
-    asked = short + [r for r in longs if any(r is t for t in take)]
+    asked = person + short + [r for r in longs if any(r is t for t in take)]
     return asked, [r for r in reqs if not any(r is a for a in asked)]
 
 
@@ -292,12 +310,13 @@ def send(cfg, job, log=print):
         job = Path(job)
         with _lock:
             led = _read(job)
-            if led.get("sent") or not led.get("requests"): return None
+            if not led.get("requests"): return None
             rp = repo(cfg)
             if not (rp / ".git").exists():
                 log(f"Stock requests: the exchange repo is not at {rp}; {len(led['requests'])} request(s) kept for later"); return None
-            open_ = [e for e in led["requests"].values() if not e.get("closed")]
-            asked, left = _pick(open_, int(cfg.get("koda_max_per_job", 12)))
+            open_ = [e for e in led["requests"].values() if not e.get("closed") and not e.get("batch")]
+            already = sum(1 for e in led["requests"].values() if e.get("batch"))
+            asked, left = _pick(open_, max(0, int(cfg.get("koda_max_per_job", 12)) - already))   # one cap for all batches
             for e in left: e["closed"] = {"status": "not_asked", "why": "over the per-job cap; its beat goes down the rungs",
                                           "at": time.time()}
             if not asked: _write(job, led); return None
@@ -310,13 +329,14 @@ def send(cfg, job, log=print):
                          "requests": asked[n:n + size]}
                 out = rp / "stock_requests" / f"{bid}.json"; out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_text(json.dumps(batch, indent=1), encoding="utf-8")
+                for e in asked[n:n + size]: e["batch"] = bid
                 _git(rp, "add", str(out.relative_to(rp)).replace("\\", "/")); files.append(out)
             c = _git(rp, "commit", "-m", f"stock requests {job.name}: {len(asked)} beat(s) in {len(files)} batch(es)")
             p = _git(rp, "push")
             if p.returncode != 0:
                 _git(rp, "pull", "--rebase", "--autostash"); p = _git(rp, "push")
-            led["sent"] = {"batch_id": files[0].stem, "batches": [f.stem for f in files], "at": time.time(), "file": str(files[0]),
-                           "pushed": p.returncode == 0}
+            led["sent"] = {"batch_id": files[0].stem, "batches": (led.get("sent") or {}).get("batches", []) + [f.stem for f in files],
+                           "at": time.time(), "file": str(files[0]), "pushed": p.returncode == 0}
             _write(job, led)
         log(f"Stock requests: {len(asked)} beat(s) to Muse in {len(files)} batch(es)"
             + (f"; {len(left)} more left to the rungs (cap)" if left else "")
@@ -362,7 +382,25 @@ def verify(entry, res):
         if not media.ok(p): return False, "the clip does not decode"
     except Exception:
         pass
+    if entry.get("person") and not _shows_face(p):   # a known person's clip must show a person's face (who: Muse's report)
+        return False, f"no face on screen; asked for {entry['person']}"
     return True, "verified"
+
+
+def _shows_face(p, at=(0.2, 0.5, 0.8)):
+    """A face in any of three frames. True when the face model is missing (never refuse on a missing tool)."""
+    try:
+        from . import faces, media
+        if not (faces.MODELS / "face_detection_yunet_2023mar.onnx").is_file(): return True
+        d = media.dur(p) or 0
+        tmp = Path(p).with_suffix(".facecheck.jpg")
+        for f in at:
+            media.ff("-ss", f"{d * f:.2f}", "-i", p, "-frames:v", 1, tmp, timeout=60)
+            if tmp.is_file() and faces.has_face(tmp): tmp.unlink(missing_ok=True); return True
+        tmp.unlink(missing_ok=True)
+        return False
+    except Exception:
+        return True
 
 
 def _tag(res):
@@ -392,7 +430,7 @@ def _fit(cfg, job, k, entry, secs, log, licence=""):
     w, h, _ = grok_rung._dims(src)
     keep = max(6.0, float(secs or 8) + 2.0)   # never Real-ESRGAN on a whole 8-minute archive clip
     work = Path(job) / "assets" / f"{src.stem}_fit"
-    if w and not may_modify(licence):
+    if w and (entry.get("unmodified") or not may_modify(licence)):   # a known person's clip: never changed
         work.mkdir(parents=True, exist_ok=True)
         out = _framed(src, work / "framed.mp4", W, H, keep)
         if out:

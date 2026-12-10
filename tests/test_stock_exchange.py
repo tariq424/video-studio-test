@@ -42,13 +42,14 @@ def _job(tmp_path, name="20261210_120000"):
 
 def test_note_only_unfilled_beats_and_no_stand_in(tmp_path, exch):
     cfg, _, _ = exch; job = _job(tmp_path)
-    assert sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    assert sx.note(job, "long", "s1_4", "card", cfg=cfg)
+    assert not sx.note(job, "long", "s1_5", "flow_batch", cfg=cfg)      # a local picture that worked: Koda is not asked
     assert not sx.note(job, "long", "s2_1", "stock", cfg=cfg)           # stock already filled it
-    assert not sx.note(job, "long", "s3_2", "flow_batch", cfg=cfg)      # a stranger would stand in for a named person
+    assert not sx.note(job, "long", "s3_2", "card", cfg=cfg)      # a stranger would stand in for a named person
     led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
     e = led["requests"][f"{job.name}_s1_4"]
     assert e["query"].startswith("A tired woman holds her head") and "photorealistic" not in e["query"]
-    assert e["people_allowed"] is True and e["fallback_used"] == "flow_batch" and e["orient"] == "landscape"
+    assert e["people_allowed"] is True and e["fallback_used"] == "card" and e["orient"] == "landscape"
     assert e["target_path"] == str(job / "assets" / "s1_4_stock.mp4")
     assert list(led["requests"]) == [f"{job.name}_s1_4"]
 
@@ -57,7 +58,7 @@ def test_provenance_hook_notes(tmp_path, exch, monkeypatch):
     cfg, _, _ = exch; job = _job(tmp_path)
     from studio import config
     monkeypatch.setattr(config, "load", lambda: cfg)
-    director.provenance(job, "long", "s1_4", "context", "flow_batch", ["x.jpg"], lambda m: None)
+    director.provenance(job, "long", "s1_4", "context", "card", ["x.jpg"], lambda m: None)
     director.provenance(job, "long", "s2_1", "context", "stock", ["y.mp4"], lambda m: None)
     led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
     assert list(led["requests"]) == [f"{job.name}_s1_4"]
@@ -65,11 +66,11 @@ def test_provenance_hook_notes(tmp_path, exch, monkeypatch):
 
 def test_one_batch_per_job_pushed(tmp_path, exch):
     cfg, rp, bare = exch; job = _job(tmp_path)
-    sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    sx.note(job, "long", "s1_4", "card", cfg=cfg)
     out = sx.send(cfg, job, log=lambda m: None)
     assert out and out.parent.name == "stock_requests"
-    assert sx.send(cfg, job, log=lambda m: None) is None                 # never a second batch
-    assert not sx.note(job, "long", "s2_1", "flow_batch", cfg=cfg)      # nothing added after it went
+    assert sx.send(cfg, job, log=lambda m: None) is None                 # nothing new: no second batch
+    # owner 2026-12-10: a beat whose local picture fails later still reaches Muse, in the job's late batch (same cap)
     b = json.loads(out.read_text(encoding="utf-8"))
     assert b["schema"] == sx.BATCH and b["job_id"] == job.name and len(b["requests"]) == 1
     # pushed: the remote has exactly one request file
@@ -77,6 +78,9 @@ def test_one_batch_per_job_pushed(tmp_path, exch):
                            capture_output=True, text=True).stdout.split()
     assert [f for f in files if f.startswith("stock_requests/")] == [f"stock_requests/{out.name}"]
     assert json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["sent"]["pushed"] is True
+    assert sx.note(job, "long", "s2_1", "card", cfg=cfg)
+    late = sx.send(cfg, job, log=lambda m: None)
+    assert late and [r["beat"] for r in json.loads(late.read_text(encoding="utf-8"))["requests"]] == ["s2_1"]
 
 
 def test_no_requests_no_batch(tmp_path, exch):
@@ -97,7 +101,7 @@ def _deliver(rp, entry, status="delivered", body=b"\x00fakevideo" * 100, sha=Non
 
 def _sent_job(tmp_path, cfg, beats=("s1_4",)):
     job = _job(tmp_path)
-    for b in beats: sx.note(job, "long", b, "flow_batch", cfg=cfg)
+    for b in beats: sx.note(job, "long", b, "card", cfg=cfg)
     sx.send(cfg, job, log=lambda m: None)
     return job, json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"]
 
@@ -141,7 +145,7 @@ def test_bad_file_and_not_found_keep_fallback(tmp_path, exch, monkeypatch):
     c = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][e["request_id"]]["closed"]
     assert c["spliced"] is False and "sha256" in c["error"]
 
-    job2 = _job(tmp_path, "20261210_130000"); sx.note(job2, "long", "s1_4", "atlas", cfg=cfg); sx.send(cfg, job2, log=lambda m: None)
+    job2 = _job(tmp_path, "20261210_130000"); sx.note(job2, "long", "s1_4", "card", cfg=cfg); sx.send(cfg, job2, log=lambda m: None)
     e2 = json.loads((job2 / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][f"{job2.name}_s1_4"]
     _deliver(rp, e2, status="not_found")
     assert sx.poll(cfg, job2.parent, log=lambda m: None) == 0
@@ -150,7 +154,7 @@ def test_bad_file_and_not_found_keep_fallback(tmp_path, exch, monkeypatch):
 
 def test_missing_repo_never_raises(tmp_path):
     cfg = {"stock_exchange": True, "claude_exchange_dir": str(tmp_path / "nope")}
-    job = _job(tmp_path); sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    job = _job(tmp_path); sx.note(job, "long", "s1_4", "card", cfg=cfg)
     assert sx.send(cfg, job, log=lambda m: None) is None
     assert not json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8")).get("sent")
 
@@ -164,7 +168,7 @@ def test_stock_faces_are_open():
 def test_low_res_is_asked_for_and_upscaled_not_refused(tmp_path, exch, monkeypatch):
     """owner 2026-12-10: never demand 1080p; a 480p archive clip beats a fallback picture - Real-ESRGAN, whole over a blur."""
     cfg, _, _ = exch; job = _job(tmp_path)
-    sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    sx.note(job, "long", "s1_4", "card", cfg=cfg)
     e = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][f"{job.name}_s1_4"]
     assert e["min_height"] <= 480 and e["low_res_ok"] is True and e["prefer_height"] == 1080
     assert "sites" not in e and e["ask"] == f"Find a free stock video of {e['query']} that allows commercial use."
@@ -187,7 +191,7 @@ def test_upscale_only_when_the_licence_allows_changes(tmp_path, exch, monkeypatc
                     ("CC0 1.0", True), ("CC BY-SA 4.0", False), ("CC BY-ND 3.0", False), ("", False), ("CC BY-NC 2.0", False)]:
         assert sx.may_modify(lic) is ok, lic
     cfg, _, _ = exch; job = _job(tmp_path)
-    sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    sx.note(job, "long", "s1_4", "card", cfg=cfg)
     e = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][f"{job.name}_s1_4"]
     from studio import grok_rung, media
     Path(e["target_path"]).write_bytes(b"x")
@@ -220,7 +224,7 @@ def test_plan_batch_has_every_picture_beat_once(tmp_path, exch):
     assert f"{job.name}_s3_2" not in ids                     # stand-in for a named person
     assert f"{job.name}_s4_1" not in ids                     # figures beat
     assert sx.send_plan(cfg, job, log=lambda m: None) is None and sx.send(cfg, job, log=lambda m: None) is None
-    assert not sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    assert not sx.note(job, "long", "s1_4", "card", cfg=cfg)
     # a beat the build filled with real footage: its request closes, a late clip would replace nothing
     sx.note(job, "long", "s2_1", "stock", cfg=cfg)
     led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
@@ -277,3 +281,20 @@ def test_muse_gets_a_capped_count_in_small_batches(tmp_path, monkeypatch):
     led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
     assert sum(1 for e in led["requests"].values() if (e.get("closed") or {}).get("status") == "not_asked") == 28
     assert sum(1 for a in git if a[0] == "push") == 1
+
+
+def test_a_known_persons_clip_is_never_changed_and_must_show_a_face(tmp_path, monkeypatch):
+    from studio import grok_rung
+    src = tmp_path / "s1_stock.mp4"; src.write_bytes(b"x")
+    entry = {"beat": "s1", "target_path": str(src), "person": "Jimmy Carter", "unmodified": True}
+    monkeypatch.setattr(grok_rung, "_dims", lambda p: (654, 480, 10))
+    framed = []
+    monkeypatch.setattr(sx, "_framed", lambda s_, out, W, H, keep: framed.append(out) or out)
+    monkeypatch.setattr(grok_rung, "upscale", lambda *a, **k: pytest.fail("a known person's clip was upscaled"))
+    sx._fit({}, tmp_path, "long", entry, 6, lambda m: None, licence="Public domain")   # PD would allow it; the person rule wins
+    assert framed
+    monkeypatch.setattr(sx, "_shows_face", lambda p: False)
+    from studio import media
+    monkeypatch.setattr(media, "ok", lambda p, *a: True)
+    ok, why = sx.verify(entry, {"schema": sx.RESULT, "status": "delivered", "target_path": str(src), "licence": "Public domain"})
+    assert not ok and "no face" in why

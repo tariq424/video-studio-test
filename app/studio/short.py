@@ -503,10 +503,10 @@ def do_stock(job, plan, cfg, log, stop):
     from . import media_plan
     for s in plan["sections"]:
         if s["id"] in own: continue
-        if on_demand and not s.get("cta"): continue
+        if (on_demand or not cfg.get("own_stock_search", False)) and not s.get("cta"): continue   # owner 2026-12-10: Muse finds stock
         mp = None if s.get("cta") else media_plan.use(job, "short", s["id"])
-        if mp is not None and mp.get("use") != "stock":   # owner 2026-12-10: only the beats the plan judged stock
-            continue
+        if mp is not None and (mp.get("use") != "stock" or mp.get("person")):   # owner 2026-12-10: only the beats the plan
+            continue   # judged stock; a known person is asked of Muse by name (free libraries don't have them)
         if mp and mp.get("query"):
             s = dict(s, queries=[mp["query"]] + [q for q in (s.get("queries") or []) if q != mp["query"]])
         if s.get("cta"):

@@ -14,7 +14,7 @@ def test_rules_send_animatable_beats_away_from_stock():
     assert mp.rule("Nvidia's share of the market rose 40 percent") == "animate"            # chart
     assert mp.rule("A container ship waits in a harbor at night") == "ai"              # Flow batch does scenery
     assert mp.rule("Crowds of protesters march on the capitol") == "stock"               # real people, news
-    assert mp.rule("Traders shout on the trading floor", named=True) == "ai"
+    assert mp.rule("Traders shout on the trading floor", named=True) == "stock"         # a known person: real free footage
     assert mp.rule("A man coughs into his elbow on a crowded train") == "stock"         # owner's example: a person coughing
 
 
@@ -211,3 +211,38 @@ def test_a_hung_helper_task_is_ended_then_started(tmp_path, monkeypatch):
     sx.check_helper({"koda_helper_heartbeat": str(tmp_path / "none.txt")}, tmp_path, log=lambda m: None)
     assert ran[-2:] == [["schtasks", "/End"], ["schtasks", "/Run"]]
 
+
+
+def test_a_known_person_beat_asks_muse_for_real_unmodified_footage(tmp_path, monkeypatch):
+    class FakeLLM:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def chat_json(self, system, user, max_tokens=0, check=None):
+            return {"beats": [{"id": "l:s1", "use": "stock", "query": "chip ceo on stage", "person": "Jensen Huang"},
+                              {"id": "l:s2", "use": "animate", "person": "Jensen Huang"},
+                              {"id": "l:s3", "use": "ai", "person": "The Wall"}]}
+    import studio.llm
+    monkeypatch.setattr(studio.llm, "LLM", FakeLLM)
+    beats = [{"id": "s1", "kind": "long", "vo": "Jensen Huang walked back on stage in Taipei", "shot": "", "queries": [], "source": False},
+             {"id": "s2", "kind": "long", "vo": "Jensen Huang lost 189 million dollars in stock", "shot": "", "queries": [], "source": False},
+             {"id": "s3", "kind": "long", "vo": "The Wall Street Journal countered a week later", "shot": "", "queries": [], "source": False}]
+    j = mp.judge({}, beats, lambda m: None)
+    assert j[("long", "s1")]["use"] == "stock" and j[("long", "s1")]["person"] == "Jensen Huang"
+    assert j[("long", "s1")]["query"].startswith("Jensen Huang")
+    assert j[("long", "s2")]["use"] == "animate" and "person" not in j[("long", "s2")]     # figures still animate
+    assert j[("long", "s3")]["use"] == "ai" and "person" not in j[("long", "s3")]          # "The Wall" is no person
+    assert not mp.real_name("Even China", "Even China called it") and not mp.real_name("When Huang", "When Huang left")
+    assert mp.real_name("Raphael Warnock", "Senator Raphael Warnock argues")
+    e = sx._entry(tmp_path / "j", "long", "s1", "", beats[0]["vo"], [j[("long", "s1")]["query"]], "planned", person="Jensen Huang")
+    assert e and e["unmodified"] and e["must_show"] == "Jensen Huang" and "never a lookalike" in e["ask"]
+    asked, left = sx._pick([{"request_id": f"r{i}", "kind": "short", "query": f"q{i}"} for i in range(12)] + [e], 12)
+    assert asked[0] is e and len(asked) == 12                                                  # known people first
+
+
+def test_known_people_are_real_names_and_the_source_host_is_not_asked_for(tmp_path):
+    beats = [{"id": "s1", "kind": "long", "vo": "Senator Raphael Warnock says the Export Control Reform Act was bent", "source": False},
+             {"id": "s2", "kind": "long", "vo": "Host Cyrus Janssen calls it propaganda on his show", "source": False},
+             {"id": "s3", "kind": "long", "vo": "Congressman Meeks spoke first", "source": False}]
+    names = mp.cast_names(tmp_path, beats)
+    assert names == ["Raphael Warnock"]

@@ -44,8 +44,10 @@ generated picture. For every beat choose ONE use:
 - "animate": the point is a process, a quantity or a movement an animation explains better than footage: figures, charts,
   comparisons, maps, routes, timelines, trajectories (a plane suddenly dropping), physics (forces, collisions, falling),
   spread or growth (a germ spreading, a market spreading), a mechanism (how a chip or a weapon works).
-Never "stock" for a beat that needs a NAMED person (stock would put a stranger in their place) - pick "ai".
-Reply with ONLY JSON: {"beats": [{"id": "...", "use": "stock|animate|ai", "query": "...", "why": "a few words"}]}"""
+A beat whose picture should SHOW a known real person (they act or speak in this line; not a figures beat, not a line that
+merely mentions them): "stock" with "person": their full name and a query of the name plus the context ("Jensen Huang
+speaking at a keynote") - real free / public-domain footage of them, never a drawn lookalike. Otherwise "person": "".
+Reply with ONLY JSON: {"beats": [{"id": "...", "use": "stock|animate|ai", "query": "...", "person": "", "why": "a few words"}]}"""
 
 
 def hard(vo, shot=""):
@@ -82,7 +84,48 @@ def rule(vo, shot="", named=False):
     """The answer without the model: animate on the hard signals; stock only for real people / news / hard-to-generate
     motion with no named person; everything else is a Flow-batch picture (ai)."""
     if hard(vo, shot): return "animate"
-    return "stock" if not named and STOCK_WORDS.search(f"{vo or ''} {shot or ''}") else "ai"
+    if named: return "stock"   # owner 2026-12-10: a known person shown -> real free footage of them (a person request)
+    return "stock" if STOCK_WORDS.search(f"{vo or ''} {shot or ''}") else "ai"
+
+
+_NOT_NAME = re.compile(r"^(the|a|an|but|and|or|so|if|when|then|even|our|his|her|their|this|that|these|those|host|mr|mrs|ms|"
+                       r"after|before|while|since|now|here|there|why|how|what|who|in|on|at|of|for|by|with|from)$", re.I)
+_ORG_WORD = re.compile(r"\b(united|states|times|journal|street|ministry|house|union|nations|government|bank|inc|corp|"
+                       r"october|november|december|january|february|march|april|june|july|august|september|dutch|chinese|"
+                       r"american|european|financial|wall|congress|senate|white|county|city|university|act|control|controls|"
+                       r"reform|export|bill|law|committee|agency|department|administration|council|court|party|news|post|"
+                       r"media)\b", re.I)
+
+
+_TITLE = re.compile(r"^(?:(?:former|then|us|u\.s\.|vice|deputy)\s+)*(?:president|senator|sen|congressman|congresswoman|"
+                    r"representative|rep|governor|gov|secretary|minister|ceo|chairman|chair|founder|dr|prof|professor|judge|"
+                    r"justice|general|gen|ambassador|mr|mrs|ms|host)\b\.?\s*", re.I)
+
+
+def strip_title(name):
+    """'Senator Raphael Warnock' -> 'Raphael Warnock'; 'Congressman Meeks' -> 'Meeks' (then too short to be a name)."""
+    n = (name or "").replace(".", " ").strip()
+    while True:
+        m = _TITLE.match(n)
+        if not m or not m.group(0): return " ".join(n.split())
+        n = n[m.end():]
+
+
+def real_name(name, vo=""):
+    """A person's name, not a capitalised phrase: 2-4 capitalised words, no sentence-opening word ("The Wall", "Even
+    China", "When Huang"), no institution / month / nationality, and the surname is in the line."""
+    w = strip_title(name).split()
+    if not 2 <= len(w) <= 4 or not all(x[:1].isupper() for x in w): return False
+    if _NOT_NAME.match(w[0]) or any(_ORG_WORD.search(x) for x in w): return False
+    return not vo or w[-1].lower() in vo.lower()
+
+
+def _names(vo):
+    try:
+        from . import footage
+        return list(dict.fromkeys(footage._people_from_prose(vo or "")))
+    except Exception:
+        return []
 
 
 def _named(vo):
@@ -148,14 +191,24 @@ def judge(cfg, beats, log=print):
         use, by = (str(m.get("use")), "model") if m else (rule(b["vo"], b["shot"], _named(b["vo"])), "rules")
         if hard(b["vo"], b["shot"]) and use != "animate":
             use, by = "animate", "rules (figures / physics / process)"   # the hard signals always win
-        if use == "stock" and _named(b["vo"]) and not m:
-            use = "ai"
+        # owner 2026-12-10: "for known persons especially use stock requests ... we DO want real person provided it is in
+        # context, uses free media and we don't modify it" - a named person's beat asks for real free footage of them
+        # the model says whether the beat SHOWS a known person (a name merely mentioned is not enough); rules only without it
+        person = str(m.get("person") or "").strip() if m else next(iter(_names(b["vo"])), "")
+        if not real_name(person, b["vo"]): person = ""
+        if person and use != "animate":
+            use = "stock"
+        else:
+            person = ""
         q = stock_exchange.compact(str(m.get("query") or "")) if use == "stock" else ""
         if use == "stock" and not q:
             q = stock_exchange.compact(b["queries"][0] if b["queries"] else b["shot"]) or stock_exchange.compact(b["vo"])
-        if use == "stock" and not needs_real(f"{q} {b['shot']}"):   # a place / object: the Flow batch makes it
+        if person and person.split()[-1].lower() not in q.lower():
+            q = f"{person} {stock_exchange.compact(b['vo'])}".strip()   # the person in the line's own context
+        if use == "stock" and not person and not needs_real(f"{q} {b['shot']}"):   # a place / object: the Flow batch makes it
             use, q, by = "ai", "", by + "; no people / news / hard motion -> Flow"
         out[key] = {"use": use, "query": q, "why": str(m.get("why") or "")[:120], "by": by}
+        if person: out[key]["person"] = person
     return out
 
 
@@ -216,6 +269,67 @@ def route(cfg, job, log=print):
             log(f"  media plan: {kind} routing not done ({str(e)[:100]}); beats judged without it")
 
 
+PEOPLE_SYSTEM = """A narrated video wants REAL free / public-domain footage of the known people it is about (never drawn
+lookalikes). For each beat below decide whether its picture should SHOW one of the listed people: yes when that person acts,
+speaks, is quoted or is the subject of this line; no when they are only mentioned in passing or the line is about something
+else. For a yes give "person" (exactly as listed) and "query": the name plus the context of this line ("Jensen Huang
+speaking at a keynote", "Donald Trump at a White House press event"). Reply with ONLY JSON:
+{"beats": [{"id": "...", "person": "" , "query": ""}]}"""
+
+
+def cast_names(job, beats):
+    """The known people of the story: the fact sheet's named cast, plus full names the lines use (checked as names)."""
+    names = []
+    try:
+        facts = json.loads((Path(job) / "story_facts.json").read_text(encoding="utf-8"))
+        for c in facts.get("cast") or []:
+            a = str(c.get("appearance") or "")
+            if ":" in a and "host" not in str(c.get("role") or "").lower(): names.append(strip_title(a.split(":", 1)[0]))
+    except (OSError, ValueError):
+        pass
+    for b in beats:
+        names += [strip_title(n) for n in _names(b["vo"]) if real_name(n, b["vo"])]
+    # the source's own speaker ("Host Cyrus Janssen", "on his show"): the source video IS their real footage
+    allvo = " ".join(b["vo"] for b in beats).lower()
+    hosts = {n for n in names if re.search(rf"\bhost\s+{re.escape(n.lower())}|{re.escape(n.split()[-1].lower())}'s (?:show|channel|video)", allvo)}
+    return [n for n in dict.fromkeys(strip_title(x) for x in names) if real_name(n) and n not in hosts]
+
+
+def people_pass(cfg, job, beats, j, log=print):
+    """owner 2026-12-10 ("for known persons especially use stock requests ... we DO want real person provided it is in
+    context, uses free media and we don't modify it"): the one-call judge follows each beat's (people-free) shot prompt, so
+    a second, small call looks only at the beats that mention a known person. Changes j in place. Never raises."""
+    try:
+        names = cast_names(job, beats)
+        if not names or not (cfg or {}).get("media_plan_model", True): return
+        surn = {n: n.split()[-1].lower() for n in names}
+        cand = [b for b in beats if not b["source"] and (j.get((b["kind"], b["id"])) or {}).get("use") != "animate"
+                and any(re.search(rf"\b{re.escape(sn)}", b["vo"].lower()) for sn in surn.values())]
+        if not cand: return
+        user = ("People: " + "; ".join(names) + "\nBeats:\n" +
+                "\n".join(f'{b["kind"][0]}:{b["id"]} | {b["vo"][:260]}' for b in cand))
+        from .llm import LLM
+        with LLM(cfg, log) as llm:
+            ans = llm.chat_json(PEOPLE_SYSTEM, user, max_tokens=min(4000, 60 * len(cand) + 300))
+        n = 0
+        for x in ans.get("beats") or []:
+            k = str(x.get("id") or ""); who = str(x.get("person") or "").strip()
+            who = strip_title(who)
+            if ":" not in k or who not in names: continue
+            kk, bid = k.split(":", 1); key = ("short" if kk.strip().lower().startswith("s") else "long", bid.strip())
+            b = next((b for b in cand if (b["kind"], b["id"]) == key), None)
+            if not b or surn[who] not in b["vo"].lower(): continue
+            from . import stock_exchange
+            q = stock_exchange.compact(str(x.get("query") or "")) or who
+            if surn[who] not in q.lower(): q = f"{who} {q}"
+            j[key] = dict(j.get(key) or {}, use="stock", person=who, query=q, by="people pass")
+            n += 1
+        log(f"  media plan: {n} beat(s) show a known person - real free footage asked by name ({', '.join(names)[:120]})")
+    except Exception as e:
+        if str(e) in ("stopped", "cancelled"): raise
+        log(f"  media plan: people pass skipped ({' '.join(str(e).split())[:100]})")
+
+
 def plan(cfg, job, log=print):
     """Judge every beat once and write build/media_plan.json. -> {"long": {...}, "short": {...}} (kept on a resume)."""
     job = Path(job); p = job / "build" / FILE
@@ -229,6 +343,7 @@ def plan(cfg, job, log=print):
     beats = beats_of(job)
     if not beats: return {}
     j = judge(cfg, beats, log)
+    people_pass(cfg, job, beats, j, log)
     mp = {"long": {}, "short": {}}
     for (kind, bid), e in j.items(): mp[kind][bid] = e
     p.parent.mkdir(parents=True, exist_ok=True)

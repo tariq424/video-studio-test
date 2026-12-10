@@ -126,6 +126,7 @@ DEFAULTS = {
     "seam_variety": True,
     "stock_exchange": True,   # owner 2026-12-10: beats stock could not fill go to Muse in one batch per job (claude-exchange)
     "claude_exchange_dir": "F:/code/claude-exchange",
+    "own_stock_search": False,   # owner 2026-12-10: "i don't see why we do our own stock search at all" - Koda finds stock
     "koda_max_per_job": 12,   # owner 2026-12-10: "dont send zillions of stock requests to koda"
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures

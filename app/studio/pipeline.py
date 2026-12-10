@@ -119,7 +119,7 @@ def _send_plan_batch(j, cfg, log):
 def _plan_long_stock(j, mode, cfg, log, stop):
     """owner 2026-12-10 ("everything must be done in the planned stage"): the explainer's stock is searched here too, beside the
     Short's (the planned stock beats only); its walk later only picks. Never fails the Short."""
-    if "broll" in stages_for(mode) and not cfg.get("short_stock_on_demand", False):
+    if "broll" in stages_for(mode) and not cfg.get("short_stock_on_demand", False) and cfg.get("own_stock_search", False):
         try:
             from . import director
             director.stock_prefetch(cfg, j.dir, j.plan(), None, log, stop)

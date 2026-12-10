@@ -104,6 +104,8 @@ def stock_prefetch(cfg, job, plan, rm, log, stop):
             if e is not None:   # owner 2026-12-10: only the beats the plan judged stock (never animate / AI / source)
                 if e.get("use") != "stock":
                     done[bid] = f"planned as {e.get('use')}"; continue
+                if e.get("person"):   # a known person: free stock libraries don't have them - asked of Muse by name
+                    done[bid] = "a known person: asked of Muse"; continue
             elif "stock" not in rung_walk.stock_early(chains.get(bid) or ["stock"], vo):
                 done[bid] = "no stock in its chain"; continue
             if time.time() - t0 > cap:
@@ -548,6 +550,8 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
                 if kx:
                     selected["stock"] = [kx]
                     return "fired", f"Muse's stock clip ({kx['src']})", None
+            if name == "stock" and not cfg.get("own_stock_search", False):   # owner 2026-12-10: Muse finds stock, not us
+                return "skipped", "Muse's clip is not here yet (no stock search of our own)", None
             if name in ("stock", "archive"):   # archive: only the planner's public-domain / CC clips (ids "os...")
                 valid = [c for c in picks.get(bid, []) if media.ok(sd / "stock" / "clips" / f"{c['id']}.mp4", 0.3)
                          and (name == "stock" or str(c.get("id", "")).startswith("os"))]
@@ -764,7 +768,7 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
     from . import open_fill
     open_fill.prefetch(cfg, job, [(v["id"], (v.get("director") or {}).get("vo") or v.get("vo") or "")
                                   for s_ in plan.get("sections", []) for v in s_.get("visuals", [])], "explainer", log)
-    if not cfg.get("short_stock_on_demand", False):   # owner 2026-12-10: stock searched here, in the plan - never mid-walk
+    if not cfg.get("short_stock_on_demand", False) and cfg.get("own_stock_search", False):   # stock searched in the plan
         try: stock_prefetch(cfg, job, plan, rm, log, stop)
         except Exception as e:
             if str(e) == "cancelled": raise
@@ -948,6 +952,8 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
             if name == "stock":
                 kx = _muse_clip(cfg, job, "long", bid, visual, log)   # Muse's pick for this beat, when it is already here
                 if kx: return kx
+                if not cfg.get("own_stock_search", False):   # owner 2026-12-10: no stock search of our own - Muse finds stock
+                    return "skipped", "Muse's clip is not here yet (no stock search of our own)", None
                 pre = _read(job / "build" / PREFETCH, {}).get("beats")
                 if pre is not None and pre.get(bid) != "planned as ai":   # owner 2026-12-10: searched in the plan; the walk only picks
                     if pre.get(bid) != "found":

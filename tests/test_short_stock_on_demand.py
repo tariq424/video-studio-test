@@ -19,4 +19,7 @@ def test_do_stock_searches_only_the_end_card(tmp_path, monkeypatch):
     assert seen == ["b2"]
     seen.clear()
     short.do_stock(tmp_path, plan, {"wpm": 150, "short_stock_on_demand": False}, print, lambda: False)
+    assert seen == ["b2"]   # owner 2026-12-10: no stock search of our own (Muse finds stock)
+    seen.clear()
+    short.do_stock(tmp_path, plan, {"wpm": 150, "short_stock_on_demand": False, "own_stock_search": True}, print, lambda: False)
     assert seen == ["b0", "b1", "b2"]   # the old up-front search is still there behind the setting
