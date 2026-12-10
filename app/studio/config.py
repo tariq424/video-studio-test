@@ -284,6 +284,17 @@ def _raw():
         except Exception: pass
     return {}
 
+def _replace_retry(tmp, path, tries=8, wait=0.05):
+    """os.replace with a short, bounded retry: on Windows the replace fails with 'access denied' while any other
+    handle (a parallel beat, the GUI, an antivirus scan) has the target open for a moment. ~6 s at most, then raise."""
+    import os, time
+    for i in range(tries):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError as e:
+            if getattr(e, "winerror", None) not in (5, 32) or i == tries - 1: raise   # only Windows' "held open"
+            time.sleep(wait * (2 ** i) if wait * (2 ** i) < 2 else 2)
+
 def _atomic_write(path, text):
     import os, tempfile
     path = Path(path)
@@ -294,7 +305,7 @@ def _atomic_write(path, text):
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace_retry(tmp, path)
     except Exception:
         try: os.unlink(tmp)
         except OSError: pass

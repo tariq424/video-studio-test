@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json, re, time
 import shutil
+import threading
 from pathlib import Path
 
 from . import rung_guard, config, media, source_visuals
@@ -51,6 +52,12 @@ def _read(path, default):
 
 def _save(path, value):
     config._atomic_write(path, json.dumps(value, indent=2))
+
+
+# 2026-12-09 (job 20261209_164758 crashed twice in b-roll): parallel beats did an unlocked read-add-save of the same
+# provenance.json / plan - Windows refused the replace while another thread had the file open, and two saves at once
+# could drop each other's record. One lock serializes every parallel beat's finishing writes.
+_WRITE_LOCK = threading.RLock()
 
 
 def _word_edge(vo, i, back):
@@ -256,9 +263,10 @@ def route_plan(job, plan, cfg, log, stop=lambda: False, kind="short", split=Fals
 def provenance(job, kind, bid, role, rung, assets, log):
     path = Path(job) / ("short" if kind == "short" else "build") / "provenance.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    records = _read(path, {})
-    records[bid] = {"role": role, "rung": rung, "assets": assets}
-    _save(path, records)
+    with _WRITE_LOCK:
+        records = _read(path, {})
+        records[bid] = {"role": role, "rung": rung, "assets": assets}
+        _save(path, records)
     log(f"PROVENANCE {kind} {bid}: role={role}; rung={rung}; assets={json.dumps(assets)}")
 
 
@@ -530,9 +538,10 @@ def kept_from_last_run(job, visual):
 
 def _finish_long(job, visual, bid, rung, log, save, plan):
     assets = _long_assets_of(job, visual)
-    visual["director_rung"] = rung
-    provenance(job, "long", bid, visual["director"]["role"], rung, assets, log)
-    if save: save(plan)
+    with _WRITE_LOCK:
+        visual["director_rung"] = rung
+        provenance(job, "long", bid, visual["director"]["role"], rung, assets, log)
+        if save: save(plan)
 
 
 def _cast_names(job, bible=None, in_source=lambda e: False):
