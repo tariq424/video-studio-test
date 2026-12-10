@@ -159,3 +159,23 @@ def test_stock_faces_are_open():
     from studio import short_variety as sv
     assert sv._open({"tag": "STOCK · Pexels", "src": "x.mp4"})
     assert not sv._open({"tag": "GENERATED · FLOW", "src": "x.jpg"})
+
+
+def test_low_res_is_asked_for_and_upscaled_not_refused(tmp_path, exch, monkeypatch):
+    """owner 2026-12-10: never demand 1080p; a 480p archive clip beats a fallback picture - Real-ESRGAN, whole over a blur."""
+    cfg, _, _ = exch; job = _job(tmp_path)
+    sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    e = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][f"{job.name}_s1_4"]
+    assert e["min_height"] <= 480 and e["low_res_ok"] is True and e["prefer_height"] == 1080
+    assert "sites" not in e and e["ask"] == f"Find a free stock video of {e['query']} that allows commercial use."
+    from studio import grok_rung, media
+    src = Path(e["target_path"]); src.write_bytes(b"x")
+    seen = {}
+    monkeypatch.setattr(grok_rung, "_dims", lambda p: (654, 480, 30.0))
+    monkeypatch.setattr(media, "ff", lambda *a, **k: Path(a[-1]).write_bytes(b"cut"))
+    monkeypatch.setattr(grok_rung, "upscale", lambda c, p, w, l, W, H, job=None: seen.setdefault("up", (W, H)) and Path(p).with_name("up.mp4"))
+    monkeypatch.setattr(grok_rung, "fit_frame", lambda s, o, l, W, H: seen.setdefault("fit", Path(s).name) and Path(o))
+    out = sx._fit(cfg, job, "long", e, 7.5, lambda m: None)
+    assert out.name == "fit.mp4" and seen == {"up": (1920, 1080), "fit": "up.mp4"}
+    monkeypatch.setattr(grok_rung, "_dims", lambda p: (1920, 1080, 30.0))
+    assert sx._fit(cfg, job, "long", e, 7.5, lambda m: None) == src      # full size: used as it is

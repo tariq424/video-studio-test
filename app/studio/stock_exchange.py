@@ -11,7 +11,7 @@ adds it to that beat in the beat editor's workspace and re-splices ONLY that bea
 edit drops Unlisted as every edit does. not_found / error close the request: the fallback stays in the video.
 
 The repo is PUBLIC: a request carries only the search term, the job / beat ids and the shot's needs - never a channel name,
-a person's name or other personal details. Free stock only (Pexels, Pixabay, Mixkit, Coverr with a commercial licence).
+a person's name or other personal details. Open search: any site; the licence must allow commercial use.
 Faces in licensed free stock are fine (people_allowed); a stock person is never presented as the named person (stand-in)."""
 import hashlib
 import json
@@ -24,7 +24,12 @@ from pathlib import Path
 BATCH = "stock-request-batch/1"
 RESULT = "stock-result/1"
 LEDGER = "stock_exchange.json"     # <job>/build/stock_exchange.json
-LICENCE = "free commercial use, no attribution required (Pexels / Pixabay / Mixkit / Coverr commercial licence or CC0)"
+# owner 2026-12-10: an OPEN search - no list of sites ("If the best result is on Pexels, great. If it's on Archive.org, DVIDS,
+# or a random open-source site, that is also fine"): any free / public-domain / Creative Commons clip whose licence allows commercial use
+LICENCE = "any licence that allows commercial use: free stock licence, public domain, CC0 or CC BY (credit given)"
+# owner 2026-12-10: "do not demand 1080p ... a lower-res video is always better than a fallback image or a card" -
+# any height from MIN_H is taken; smaller than the frame -> Real-ESRGAN (else Lanczos), shown whole over a blurred fill
+MIN_H = 240
 # a beat whose final picture is already real footage needs nothing
 REAL = {"source", "snapshot", "stock", "archive", "user", "own", "supplied", "stock_exchange"}
 STYLE = re.compile(r"\b(16:9|9:16|photorealistic|cinematic( lighting)?|shallow depth of field|bokeh|4k|8k|hdr|high detail|"
@@ -125,8 +130,9 @@ def note(job, kind, bid, rung, log=print, cfg=None):
             pass
         entry = {"request_id": rid, "beat": bid, "kind": "short" if short else "explainer", "query": query,
                  "shot": _tidy(STYLE.sub("", shot))[:300],
-                 "orient": "portrait" if short else "landscape", "min_secs": 5, "min_height": 1080 if not short else 1920,
-                 "licence": LICENCE, "people_allowed": True, "fallback_used": str(rung or "none"),
+                 "orient": "portrait" if short else "landscape", "min_secs": 5, "min_height": MIN_H,
+                 "prefer_height": 1080, "low_res_ok": True, "licence": LICENCE,
+                 "ask": f"Find a free stock video of {query} that allows commercial use.", "people_allowed": True, "fallback_used": str(rung or "none"),
                  "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_stock.mp4")}
         with _lock:
             led = _read(job)
@@ -206,6 +212,28 @@ def _tag(res):
     return f"STOCK · {src}"[:40]
 
 
+def _fit(cfg, job, k, entry, secs, log):
+    """A delivered clip smaller than the frame: the beat's stretch of it, Real-ESRGAN (Lanczos when that can't run),
+    whole over a blurred fill - never a crop of an archival 4:3 picture. A full-size clip is used as it is."""
+    from . import grok_rung, media
+    src = Path(entry["target_path"])
+    W, H = (1080, 1920) if k == "short" else (1920, 1080)
+    w, h, _ = grok_rung._dims(src)
+    if not w or (w >= W and h >= H) or (k == "short" and h >= H) or (k != "short" and w >= W):
+        return src
+    work = Path(job) / "assets" / f"{src.stem}_fit"; work.mkdir(parents=True, exist_ok=True)
+    cut = work / "cut.mp4"
+    keep = max(6.0, float(secs or 8) + 2.0)   # never Real-ESRGAN on a whole 8-minute archive clip
+    media.ff("-i", src, "-t", f"{keep:.2f}", "-an", "-c:v", "libx264", "-crf", 16, "-pix_fmt", "yuv420p", cut, timeout=300)
+    up = grok_rung.upscale(cfg, cut, work, log, W=W, H=H, job=job) or cut
+    out = work / "fit.mp4"
+    if grok_rung.fit_frame(up, out, log, W=W, H=H):
+        log(f"  stock exchange {entry['beat']}: {w}x{h} clip {'Real-ESRGAN upscaled' if up != cut else 'Lanczos upscaled'}"
+            f" to {W}x{H}, whole over a blurred fill")
+        return out
+    return src
+
+
 def apply_one(cfg, job, entry, res, log=print):
     """Add the delivered clip to its beat and re-splice ONLY that beat. -> True when spliced."""
     from . import edit, review, gpu_lock
@@ -217,9 +245,10 @@ def apply_one(cfg, job, entry, res, log=print):
         ek = edit.kind(job)
         if (ek == "short") != (k == "short"): raise RuntimeError(f"this job has no {entry['kind']} to edit")
         ws = edit.workspace(job, ek)
+        rv = edit.open_beat(job, entry["beat"], cfg, log)
+        src = _fit(cfg, job, k, entry, (((rv or {}).get("beats") or {}).get(entry["beat"]) or {}).get("secs"), log)
         with gpu_lock.holder(desc=f"stock-exchange:{job.name}:{entry['beat']}"):
-            edit.open_beat(job, entry["beat"], cfg, log)
-            cid = review.supply(ws, entry["beat"], entry["target_path"], _tag(res), cfg, log)
+            cid = review.supply(ws, entry["beat"], str(src), _tag(res), cfg, log)
             edit.apply(job, entry["beat"], [cid], "auto", cfg, log)
     finally:
         Job(job).save(edit_target=before or "short")
