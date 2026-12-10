@@ -39,7 +39,7 @@ def _check(j):
     if bad: raise ValueError(f"unknown prop kinds {bad}; use only {KINDS}")
 
 
-def spec_for(cfg, vo, secs, log=print, llm=None, key="t3d"):
+def spec_for(cfg, vo, secs, log=print, llm=None, key="t3d", brief=""):
     """-> (spec | None, why). The script model turns the line into a scene from the fixed prop library."""
     own = llm is None
     if own:
@@ -47,7 +47,8 @@ def spec_for(cfg, vo, secs, log=print, llm=None, key="t3d"):
         llm = LLM(cfg, log, lambda: False).__enter__()
     try:
         j = llm.trace(f"threejs {key}").chat_json("You design simple, honest 3D explainer scenes. Reply with JSON only.",
-                                                  PROMPT.format(kinds=", ".join(KINDS), secs=secs, vo=vo.replace('"', "'")[:600]),
+                                                  PROMPT.format(kinds=", ".join(KINDS), secs=secs, vo=vo.replace('"', "'")[:600])
+                                                  + (f"\nThe Director's build list for this beat (follow it): {brief[:600]}" if brief else ""),
                                                   max_tokens=800, check=_check)
     except RuntimeError as e:
         if str(e) == "stopped": raise
@@ -90,10 +91,13 @@ def render(spec, secs, w, h, out, log=print, style="diorama"):
     return out, f"3D diorama, {st['version']}, rendered in {time.time() - t0:.0f} s"
 
 
-def make(cfg, vo, secs, w, h, work, log=print, llm=None, key="t3d"):
+def make(cfg, vo, secs, w, h, work, log=print, llm=None, key="t3d", brief=""):
     if not cfg.get("threejs_on", True): return None, "skipped (threejs_on off)"
     if not (vo or "").strip(): return None, "no narration for the span"
-    spec, why = spec_for(cfg, vo, secs, log, llm, key)
+    if brief:   # 2026-12-09: a rewritten brief is a new scene - never the cached render of the old one
+        import hashlib
+        key = f"{key}_{hashlib.sha1(brief.encode('utf-8')).hexdigest()[:6]}"
+    spec, why = spec_for(cfg, vo, secs, log, llm, key, brief)
     if not spec: return None, why
     d = Path(work) / "threejs"; d.mkdir(parents=True, exist_ok=True)
     clip, why = render(spec, secs, w, h, d / f"{key}.mp4", log)

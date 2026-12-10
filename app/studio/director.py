@@ -285,10 +285,18 @@ def template_clip(ctx, name):
     if name == "blender" and cfg.get("stage_on", True):
         # owner, 2026-11-28: the Blender rung makes a scene for THIS beat with the STAGE kit (a style card + a three.js scene
         # written for it), not a static template. The template stays only as the fallback when the kit can't run.
-        from . import stage_rung
-        sdest = Path(ctx["work"]) / f"stage_{key}.mp4"
-        # owner 2026-12-07: the DeepSeek visual prompt (written at the end of the script chat) is what Atlas builds
-        clip = stage_rung.render(cfg, ctx.get("stage_prompt") or prompt, ctx.get("section_vo") or prompt, sdest, width, height,
+        from . import stage_rung, engine_prompt
+        # owner 2026-12-07: the DeepSeek visual prompt (written at the end of the script chat) is what Atlas builds -
+        # owner 2026-12-09: rewritten first by the Director into a literal build list STAGE can make (engine_prompt); after a
+        # rejected render the check's reason goes into the rewrite (rung_walk.climb retries once)
+        idea = ctx.get("stage_prompt") or prompt
+        brief = engine_prompt.rewrite(cfg, "stage", idea, ctx.get("section_vo") or prompt, ctx.get("engine_feedback") or "", ctx["log"])
+        if brief:
+            ctx["log"](f"  {ctx['slot_id']}: Director's STAGE brief{' (after the check)' if ctx.get('engine_feedback') else ''}: "
+                       + " / ".join(x.strip() for x in brief.splitlines() if x.strip())[:220])
+        bkey = hashlib.sha256((brief or "").encode("utf-8")).hexdigest()[:6] if brief else ""
+        sdest = Path(ctx["work"]) / f"stage_{key}{'_' + bkey if bkey else ''}.mp4"
+        clip = stage_rung.render(cfg, (brief + "\n(Original idea: " + idea + ")") if brief else idea, ctx.get("section_vo") or prompt, sdest, width, height,
                                  ctx.get("duration", 6.0), ctx["log"], ctx["slot_id"], ctx["work"],
                                  plate=ctx.get("seed"), plate_kind=ctx.get("seed_kind"),
                                  backdrop=ctx.get("backdrop"))   # the beat's Asset Bible pictures

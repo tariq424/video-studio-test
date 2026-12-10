@@ -132,7 +132,7 @@ def _pts(v, dims, lo, hi, n):
     return out
 
 
-def clean(content, duration, narration="", portrait=False):
+def clean(content, duration, narration="", portrait=False, idea=None):
     """Repair the AI's scene into one the template can always draw. Raises only when there is nothing to show."""
     c = content if isinstance(content, dict) else {}
     from .atlas_beats import spelled_as_digits
@@ -190,10 +190,17 @@ def clean(content, duration, narration="", portrait=False):
             if len(row["profile"]) < 2: continue
         out["objects"].append(row)
     if any(o["kind"] == "room" for o in out["objects"]):
-        idea = str(narration or "")
-        out["objects"] = [o for o in out["objects"] if o["kind"] not in ROOM_ONLY_IF_NAMED
-                          or re.search(r"\b(" + ROOM_ONLY_IF_NAMED[o["kind"]] + r")", idea, re.I)]
-        out["room"] = True
+        # 2026-12-09 (job 20261209_164758 b8): "a film production monitor ... in a dim editing room" got a room, the monitor
+        # (a screen with no words) was dropped, and a bare neon floor rendered. The room is built only when the shot IS the
+        # place (its subject: "a stone temple floor"); a place named only as the setting gets the props, no room.
+        from . import engine_prompt
+        if not engine_prompt.place_is_subject(idea if idea is not None else narration):
+            out["objects"] = [o for o in out["objects"] if o["kind"] != "room"]
+        else:
+            text = str(narration or "")
+            out["objects"] = [o for o in out["objects"] if o["kind"] not in ROOM_ONLY_IF_NAMED
+                              or re.search(r"\b(" + ROOM_ONLY_IF_NAMED[o["kind"]] + r")", text, re.I)]
+            out["room"] = True
     if not out["objects"]:
         raise ValueError("no object the scene template can draw")
     _one_label_each(out["objects"], portrait)

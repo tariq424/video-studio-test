@@ -252,7 +252,8 @@ def render(cfg, prompt, narration, out_mp4, width=1920, height=1080, duration=6.
                 try:
                     with LLM(cfg, log) as llm:
                         raw = parse_json(llm.chat(scene_beats.system(duration, portrait, scene_beats.last_look(jobkey)), user, max_tokens=1600))
-                    content = scene_beats.clean(raw, duration, prompt + " " + narration, portrait)
+                    content = scene_beats.clean(raw, duration, prompt + " " + narration, portrait,
+                                                idea=(re.search(r"\(Original idea: (.*)\)\s*$", prompt, re.S) or [None, prompt])[1])
                     if cfg.get("stage_look") in scene_beats.LOOKS: content["look"] = cfg["stage_look"]
                     scene_beats.remember(jobkey, content["look"]); tpl = "scene-beat"
                     log(f"  {slot}: STAGE scene in the {content['look']} look: " + ", ".join(

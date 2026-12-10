@@ -64,7 +64,7 @@ def _check(j):
         raise ValueError(f"look must be one of {list(LOOKS)}")
 
 
-def plan(cfg, vo, log=print, llm=None, key="physics"):
+def plan(cfg, vo, log=print, llm=None, key="physics", brief=""):
     """-> ({scene, look, seed} | None, why). The word gate, then the script model's literal-or-figurative check."""
     if not triggered(vo):
         return None, f"{NOT_HERE} (no physical event named)"
@@ -78,7 +78,8 @@ def plan(cfg, vo, log=print, llm=None, key="physics"):
             "You decide whether a narration line shows real physics. Reply with JSON only.",
             PROMPT.format(vo=vo.replace('"', "'")[:600], scenes="\n".join(f"  {k}: {v}" for k, v in SCENES.items()),
                           looks="\n".join(f"  {k}: {v}" for k, v in LOOK_WORDS.items() if k in LOOKS),
-                          names="|".join(SCENES), looknames="|".join(LOOKS)),
+                          names="|".join(SCENES), looknames="|".join(LOOKS))
+            + (f"\nThe Director's build list for this beat (use it to pick the scene): {brief[:500]}" if brief else ""),
             max_tokens=300, check=_check)
     except RuntimeError as e:
         if str(e) == "stopped": raise
@@ -134,13 +135,15 @@ def render(spec, secs, w, h, out, log=print, picture=None):
     return out, f"physics {spec['scene']} ({spec['look']} look{', the beat picture' if props.get('picture') else ''}), rendered in {time.time() - t0:.0f} s"
 
 
-def make(cfg, vo, secs, w, h, work, log=print, llm=None, key="physics", picture=None):
+def make(cfg, vo, secs, w, h, work, log=print, llm=None, key="physics", picture=None, brief=""):
     """The rung: -> (clip | None, why). Off with physics_react_on: false."""
     if not cfg.get("physics_react_on", True):
         return None, "skipped (physics_react_on off)"
     if not (vo or "").strip():
         return None, "no narration for the span"
-    spec, why = plan(cfg, vo, log, llm, key)
+    if brief:
+        key = f"{key}_{hashlib.sha1(brief.encode('utf-8')).hexdigest()[:6]}"
+    spec, why = plan(cfg, vo, log, llm, key, brief)
     if not spec:
         return None, why
     d = Path(work) / "physics_react"; d.mkdir(parents=True, exist_ok=True)

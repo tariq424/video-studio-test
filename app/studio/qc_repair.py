@@ -558,7 +558,8 @@ def _rung_threejs(ctx):
     """owner, 2026-11-21: our own Three.js 3D styles (Diorama first), rendered locally by Remotion - the last try before the card.
     60 s cap; the why says succeeded / failed to render / timed out. Off with threejs_on: false."""
     from . import threejs_beat
-    clip, why = threejs_beat.make(ctx["cfg"], ctx["vo"], ctx["need"] if ctx["need"] > 0 else 6.0, ctx["W"], ctx["H"], ctx["work"], ctx["log"], key=f"t3d_{ctx['key']}")
+    clip, why = threejs_beat.make(ctx["cfg"], ctx["vo"], ctx["need"] if ctx["need"] > 0 else 6.0, ctx["W"], ctx["H"], ctx["work"], ctx["log"], key=f"t3d_{ctx['key']}",
+                                   brief=ctx.get("brief") or "")
     return _checked(ctx, clip, why) if clip else (None, None, why)
 
 
@@ -567,7 +568,7 @@ def _rung_physics_react(ctx):
     if not ctx["vo"]: return None, None, "no narration for the span"
     from . import physics_react, rung_walk
     clip, why = physics_react.make(ctx["cfg"], ctx["vo"], ctx["need"] if ctx["need"] > 0 else 6.0, ctx["W"], ctx["H"], ctx["work"],
-                                   ctx["log"], key=f"phys_{ctx['key']}", picture=rung_walk.physics_picture(ctx))
+                                   ctx["log"], key=f"phys_{ctx['key']}", picture=rung_walk.physics_picture(ctx), brief=ctx.get("brief") or "")
     return _checked(ctx, clip, why) if clip else (None, None, why)
 
 

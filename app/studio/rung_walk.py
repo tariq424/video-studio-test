@@ -229,6 +229,9 @@ def slot_illustration(ctx):
     return opts[0] if opts else None
 
 
+REBRIEF = {"blender", "threejs", "physics_react"}   # the 3D rungs the Director writes an engine brief for (engine_prompt)
+
+
 def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guard=None):
     """Try each rung. After one fires, the rest are logged skipped by name. -> the name that fired, or None.
     `guard` (rung_guard.for_job(job)): a passing failure is retried once; a rung that keeps failing is off for the job."""
@@ -243,33 +246,44 @@ def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guar
             continue
 
         def one(name=name):
-            try:
-                status, why, payload = attempt(name)
-            except Exception as e:
-                if str(e) == "cancelled" or type(e).__name__ == "Paused":
-                    raise
-                status, why, payload = "failed", f"{type(e).__name__}: {str(e)[:120]}", None
-            if status not in ("failed", "skipped", "fired"):
-                status, why = "failed", why or "no result"
-            if status == "fired" and name in ("illustration", "motion", "threejs"):
-                ok, reason = picture_matches(prompt, payload if payload is not None else {"how": why})
-                if not ok:
-                    status, why = "failed", reason
-            ctx = payload.pop("_ctx", None) if isinstance(payload, dict) else None
-            if status == "fired":
-                # owner 2026-11-30: a rendition is looked at before it counts (text blow-ups, collages, broken files,
-                # pictures that contradict the story); a bad one is thrown away and the next rung takes over
-                from . import render_gate
-                clip = render_gate.path_of(payload)
-                if clip and ctx is not None:
-                    idea = str((ctx.get("visual") or {}).get("prompt") or "") if isinstance(ctx.get("visual"), dict) else ""
-                    ok, reason = render_gate.check(ctx.get("cfg") or {}, clip, prompt, name, ctx.get("work"), log, idea=idea)
+            for go in (1, 2):
+                try:
+                    status, why, payload = attempt(name)
+                except Exception as e:
+                    if str(e) == "cancelled" or type(e).__name__ == "Paused":
+                        raise
+                    status, why, payload = "failed", f"{type(e).__name__}: {str(e)[:120]}", None
+                if status not in ("failed", "skipped", "fired"):
+                    status, why = "failed", why or "no result"
+                if status == "fired" and name in ("illustration", "motion", "threejs"):
+                    ok, reason = picture_matches(prompt, payload if payload is not None else {"how": why})
                     if not ok:
                         status, why = "failed", reason
-                        v = ctx.get("visual")
-                        if v is not None:
-                            v.pop("picture", None)
-            return status, why, payload
+                ctx = payload.pop("_ctx", None) if isinstance(payload, dict) else None
+                if status == "fired":
+                    # owner 2026-11-30: a rendition is looked at before it counts (text blow-ups, collages, broken files,
+                    # pictures that contradict the story); a bad one is thrown away and the next rung takes over
+                    from . import render_gate
+                    clip = render_gate.path_of(payload)
+                    if clip and ctx is not None:
+                        idea = str((ctx.get("visual") or {}).get("prompt") or "") if isinstance(ctx.get("visual"), dict) else ""
+                        ok, reason = render_gate.check(ctx.get("cfg") or {}, clip, prompt, name, ctx.get("work"), log, idea=idea)
+                        if not ok:
+                            status, why = "failed", reason
+                            v = ctx.get("visual")
+                            if v is not None:
+                                v.pop("picture", None)
+                            # owner 2026-12-09: a rejected 3D render is not the end of the engine for this beat - the
+                            # Director rewrites the brief with the check's reason and renders ONCE more; only a second
+                            # rejection drops to the next rung
+                            if go == 1 and name in REBRIEF and str(reason).startswith("bad 3D render") \
+                                    and (ctx.get("cfg") or {}).get("engine_brief_on", True) and not stop():
+                                ctx["engine_feedback"] = str(reason)[:240]
+                                log(f"  {slot_id}: {name}: {str(reason)[:120]} -> the Director rewrites the brief and renders once more")
+                                continue
+                if ctx is not None:
+                    ctx.pop("engine_feedback", None)
+                return status, why, payload
         res, off = rung_guard.run(guard, name, one, lambda r: r[0], lambda r: r[1], log, f"  {slot_id}: ", stop)
         if off:
             log(fmt(slot_id, name, "skipped", off))
@@ -392,8 +406,25 @@ def _qc_handler(name, ctx):
     fn = dict(qc_repair.RUNGS).get(name)
     if fn is None:
         return "failed", f"{name} is not on the shared ladder", None
-    clip, img, why = fn(_repair_ctx(ctx))
+    rctx = _repair_ctx(ctx)
+    if name in ("threejs", "physics_react"):
+        rctx["brief"] = engine_brief(ctx, name)
+    clip, img, why = fn(rctx)
     return _fire_picture(ctx, name, clip, img, why)
+
+
+def engine_brief(ctx, engine):
+    """The Director's build list for a 3D engine (engine_prompt), from the beat's visual prompt and, after a rejected render,
+    the 3D check's reason. -> "" when none (the engine gets the original prompt)."""
+    from . import engine_prompt
+    v = ctx.get("visual") if isinstance(ctx.get("visual"), dict) else {}
+    idea = v.get("template_prompt") or v.get("prompt") or ctx.get("stage_prompt") or ctx.get("prompt") or ""
+    brief = engine_prompt.rewrite(ctx.get("cfg") or {}, engine, idea, ctx.get("prompt") or "", ctx.get("engine_feedback") or "",
+                                  ctx.get("log") or print)
+    if brief:
+        (ctx.get("log") or print)(f"  {ctx.get('slot_id')}: Director's {engine} brief{' (after the check)' if ctx.get('engine_feedback') else ''}: "
+                                  + " / ".join(x.strip() for x in brief.splitlines() if x.strip())[:220])
+    return brief
 
 
 def picture_attempt(ctx, img, label, name="flow_batch"):
@@ -472,7 +503,8 @@ def physics_attempt(ctx):
     cfg = ctx.get("cfg") or {}
     clip, why = physics_react.make(cfg, ctx.get("prompt") or "", float(ctx.get("duration") or 6.0), ctx.get("width", 1920),
                                    ctx.get("height", 1080), ctx["work"], ctx.get("log") or print,
-                                   key=f"phys_{ctx.get('slot_id') or 'slot'}", picture=physics_picture(ctx))
+                                   key=f"phys_{ctx.get('slot_id') or 'slot'}", picture=physics_picture(ctx),
+                                   brief=engine_brief(ctx, "physics_react") if physics_react.triggered(ctx.get("prompt") or "") else "")
     if not clip:
         return ("skipped" if not_here(why) or OFF_REASON.search(str(why)) else "failed"), why, None
     _apply_motion(ctx, clip, "GENERATED · PHYSICS")
