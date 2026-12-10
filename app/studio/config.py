@@ -126,6 +126,8 @@ DEFAULTS = {
     "seam_variety": True,
     "stock_exchange": True,   # owner 2026-12-10: beats stock could not fill go to Muse in one batch per job (claude-exchange)
     "claude_exchange_dir": "F:/code/claude-exchange",
+    "koda_max_per_job": 12,   # owner 2026-12-10: "dont send zillions of stock requests to koda"
+    "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures
     "web_stock": True,   # owner 2026-12-10: stock clips found by a private-window search engine query (web_stock.py), then the APIs             # owner 2026-12-10: beat changes zoom / whip / rotate / flash / slide in over the old shot
     "camera_energy": 1.6,             # owner 2026-12-10 "just slow pan zoom": rigid still moves travel this much faster / further

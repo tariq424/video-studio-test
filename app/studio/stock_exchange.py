@@ -267,8 +267,26 @@ def _git(rp, *args, timeout=90):
     return subprocess.run(["git", "-C", str(rp), *args], capture_output=True, text=True, timeout=timeout)
 
 
+def _pick(reqs, cap):
+    """owner 2026-12-10 ("dont send zillions of stock requests to koda"): at most `cap` requests - the Short's beats first,
+    then the explainer's spread evenly over the video; one search term is asked once. -> (asked, left out)"""
+    seen, uniq, dup = set(), [], []
+    for r in reqs:
+        k = re.sub(r"\W+", " ", str(r.get("query") or "").lower()).strip()
+        (dup if k and k in seen else uniq).append(r); seen.add(k)
+    short = [r for r in uniq if r.get("kind") == "short"][:cap]
+    longs = [r for r in uniq if r.get("kind") != "short"]
+    room = cap - len(short)
+    if room <= 0: take = []
+    elif len(longs) <= room: take = longs
+    else: take = [longs[round(i * (len(longs) - 1) / max(room - 1, 1))] for i in range(room)] if room > 1 else [longs[len(longs) // 2]]
+    asked = short + [r for r in longs if any(r is t for t in take)]
+    return asked, [r for r in reqs if not any(r is a for a in asked)]
+
+
 def send(cfg, job, log=print):
-    """The job's ONE batch request: written to stock_requests/ and pushed. -> the batch file, or None. Never raises."""
+    """The job's batch request(s): at most koda_max_per_job requests, split into files of koda_batch_size, written to
+    stock_requests/ and pushed in one push. -> the first batch file, or None. Never raises."""
     try:
         if not on(cfg): return None
         job = Path(job)
@@ -278,22 +296,32 @@ def send(cfg, job, log=print):
             rp = repo(cfg)
             if not (rp / ".git").exists():
                 log(f"Stock requests: the exchange repo is not at {rp}; {len(led['requests'])} request(s) kept for later"); return None
-            bid = f"{job.name}_{time.strftime('%H%M%S')}"
-            batch = {"schema": BATCH, "batch_id": bid, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "job_id": job.name,
-                     "requests": list(led["requests"].values())}
-            _git(rp, "pull", "--rebase", "--autostash")
-            out = rp / "stock_requests" / f"{bid}.json"; out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(batch, indent=1), encoding="utf-8")
-            _git(rp, "add", str(out.relative_to(rp)).replace("\\", "/"))
-            c = _git(rp, "commit", "-m", f"stock request batch {bid} ({len(batch['requests'])} beat(s))")
+            open_ = [e for e in led["requests"].values() if not e.get("closed")]
+            asked, left = _pick(open_, int(cfg.get("koda_max_per_job", 12)))
+            for e in left: e["closed"] = {"status": "not_asked", "why": "over the per-job cap; its beat goes down the rungs",
+                                          "at": time.time()}
+            if not asked: _write(job, led); return None
+            size = max(1, int(cfg.get("koda_batch_size", 6)))
+            stamp = time.strftime('%H%M%S'); _git(rp, "pull", "--rebase", "--autostash")
+            files = []
+            for n in range(0, len(asked), size):
+                bid = f"{job.name}_{stamp}" + (f"_{n // size + 1}" if len(asked) > size else "")
+                batch = {"schema": BATCH, "batch_id": bid, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "job_id": job.name,
+                         "requests": asked[n:n + size]}
+                out = rp / "stock_requests" / f"{bid}.json"; out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(json.dumps(batch, indent=1), encoding="utf-8")
+                _git(rp, "add", str(out.relative_to(rp)).replace("\\", "/")); files.append(out)
+            c = _git(rp, "commit", "-m", f"stock requests {job.name}: {len(asked)} beat(s) in {len(files)} batch(es)")
             p = _git(rp, "push")
             if p.returncode != 0:
                 _git(rp, "pull", "--rebase", "--autostash"); p = _git(rp, "push")
-            led["sent"] = {"batch_id": bid, "at": time.time(), "file": str(out), "pushed": p.returncode == 0}
+            led["sent"] = {"batch_id": files[0].stem, "batches": [f.stem for f in files], "at": time.time(), "file": str(files[0]),
+                           "pushed": p.returncode == 0}
             _write(job, led)
-        log(f"Stock requests: batch {bid} with {len(batch['requests'])} beat(s) to Muse"
+        log(f"Stock requests: {len(asked)} beat(s) to Muse in {len(files)} batch(es)"
+            + (f"; {len(left)} more left to the rungs (cap)" if left else "")
             + ("" if p.returncode == 0 else f" - committed, push failed ({(p.stderr or c.stderr)[:120]}); the next pull/push carries it"))
-        return out
+        return files[0]
     except Exception as e:
         log(f"Stock requests: batch not sent ({type(e).__name__}: {str(e)[:120]})")
         return None

@@ -12,8 +12,25 @@ def test_rules_send_animatable_beats_away_from_stock():
     assert mp.rule("The plane suddenly dropped 3,000 feet over the Gulf") == "animate"     # trajectory / figures
     assert mp.rule("The germ spreads from one cell to the next") == "animate"              # spread
     assert mp.rule("Nvidia's share of the market rose 40 percent") == "animate"            # chart
-    assert mp.rule("A container ship waits in a harbor at night") == "stock"
-    assert mp.rule("A container ship waits in a harbor", named=True) == "ai"
+    assert mp.rule("A container ship waits in a harbor at night") == "ai"              # Flow batch does scenery
+    assert mp.rule("Crowds of protesters march on the capitol") == "stock"               # real people, news
+    assert mp.rule("Traders shout on the trading floor", named=True) == "ai"
+    assert mp.rule("A man coughs into his elbow on a crowded train") == "stock"         # owner's example: a person coughing
+
+
+def test_model_stock_pick_without_people_or_news_goes_to_flow(monkeypatch):
+    class FakeLLM:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def chat_json(self, system, user, max_tokens=0, check=None):
+            return {"beats": [{"id": "l:p1", "use": "stock", "query": "container port cranes fog"},
+                              {"id": "l:p2", "use": "stock", "query": "man coughing on a train"}]}
+    import studio.llm
+    monkeypatch.setattr(studio.llm, "LLM", FakeLLM)
+    j = mp.judge({}, [{"id": i, "kind": "long", "vo": "x", "shot": "", "queries": [], "source": False} for i in ("p1", "p2")],
+                 lambda m: None)
+    assert j[("long", "p1")]["use"] == "ai" and j[("long", "p2")]["use"] == "stock"
 
 
 def test_order_puts_stock_on_top_or_removes_it():
@@ -21,7 +38,8 @@ def test_order_puts_stock_on_top_or_removes_it():
     assert mp.order(chain, "x", {"use": "stock"})[0] == "stock"
     a = mp.order(["flow_batch", "ai_image", "stock", "blender", "physics_react", "card"], "x", {"use": "animate"})
     assert "stock" not in a and a.index("blender") < a.index("flow_batch") and a.index("physics_react") < a.index("ai_image")
-    assert "stock" not in mp.order(chain, "x", {"use": "ai"})
+    ai = mp.order(chain, "x", {"use": "ai"})   # Flow / AI pictures first, stock as their backup, before motion and card
+    assert ai.index("flow_batch") < ai.index("grok") < ai.index("stock") < ai.index("motion")
     s = mp.order(chain, "x", {"use": "source"})
     assert s[:2] == ["source", "stock"]
 
@@ -37,13 +55,13 @@ def test_judge_model_answer_but_hard_signals_win(monkeypatch):
         def __exit__(self, *a): return False
         def chat_json(self, system, user, max_tokens=0, check=None):
             assert "l:s1" in user and "s:b1" in user and "b2" not in user
-            return {"beats": [{"id": "l:s1", "use": "stock", "query": "container port at night, 4k"},
+            return {"beats": [{"id": "l:s1", "use": "stock", "query": "dock workers at night, 4k"},
                               {"id": "l:s2", "use": "stock", "query": "stock market"},
                               {"id": "s:b1", "use": "ai", "why": "specific"}]}
     import studio.llm
     monkeypatch.setattr(studio.llm, "LLM", FakeLLM)
     j = mp.judge({}, beats, lambda m: None)
-    assert j[("long", "s1")]["use"] == "stock" and j[("long", "s1")]["query"] == "container port at night"
+    assert j[("long", "s1")]["use"] == "stock" and j[("long", "s1")]["query"] == "dock workers at night"
     assert j[("long", "s2")]["use"] == "animate"          # figures always animate, whatever the model said
     assert j[("short", "b1")]["use"] == "ai" and j[("short", "b2")]["use"] == "source"
 
@@ -192,3 +210,4 @@ def test_a_hung_helper_task_is_ended_then_started(tmp_path, monkeypatch):
     sx._helper.update(t=0.0, woke=0.0)
     sx.check_helper({"koda_helper_heartbeat": str(tmp_path / "none.txt")}, tmp_path, log=lambda m: None)
     assert ran[-2:] == [["schtasks", "/End"], ["schtasks", "/Run"]]
+

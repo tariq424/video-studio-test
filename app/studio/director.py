@@ -554,8 +554,9 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
                 if valid:
                     selected["stock"] = valid
                     return "fired", f"{len(valid)} checked stock clips", None
-                if cfg.get("short_stock_on_demand", True):   # owner 2026-12-07 eve: searched only now, when the walk asks
-                    return _short_stock_now(name)
+                from . import media_plan as _mpl
+                if cfg.get("short_stock_on_demand", True) or (name == "stock" and (_mpl.use(job, "short", bid) or {}).get("use") == "ai"):
+                    return _short_stock_now(name)   # on demand; or a Flow-planned beat whose picture rungs failed (owner 2026-12-10)
             if name == "blender" and cfg.get("blender_on", True):
                 clip, why = template_clip(ctx, name)
                 if clip and media.ok(clip):
@@ -948,10 +949,12 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                 kx = _muse_clip(cfg, job, "long", bid, visual, log)   # Muse's pick for this beat, when it is already here
                 if kx: return kx
                 pre = _read(job / "build" / PREFETCH, {}).get("beats")
-                if pre is not None:   # owner 2026-12-10: searched in the plan; the walk only picks what it found
+                if pre is not None and pre.get(bid) != "planned as ai":   # owner 2026-12-10: searched in the plan; the walk only picks
                     if pre.get(bid) != "found":
                         return "skipped", f"stock searched in the plan: {pre.get(bid) or 'not searched'}", None
                     return _stock(cfg, job, work, bid, vo, visual, log, stop)
+                # owner 2026-12-10 ("a data center humming or a person typing ... stock if animation failed"): a beat planned
+                # for the Flow batch reaches stock only after its picture rungs failed - one search of our own, in the budget
                 # 2026-12-06 Weinstein job: stock took 25.5 min for 9 clips (40 beats tried; people banned, too dark,
                 # blurry). A per-job budget and a hit-rate stop: once it is spent, beats go straight to the rungs below.
                 sb = _STOCK.setdefault(str(job), {"secs": 0.0, "tries": 0, "hits": 0})

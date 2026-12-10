@@ -30,17 +30,21 @@ AI_RUNGS = ("asset_bible", "flow_batch", "ai_image", "grok", "meta_chain", "chat
             "marble", "local_i2v_own_frame", "wangp")
 ANIM_RUNGS = ("physics_react", "blender", "threejs", "motion", "hyperframes", "studio3d", "physics", "unreal")
 
-SYSTEM = """You plan the pictures of a narrated video, beat by beat, BEFORE anything is rendered. For every beat choose ONE use:
-- "stock": a real-world scene a FREE stock-video library (Pexels, Pixabay, Archive.org, public-domain footage) very likely
-  has: places, cities, buildings from outside, nature, weather, offices, devices, screens, hands, crowds, traffic, ships,
-  factories, everyday actions by unnamed people. Give "query": 3-8 plain words a person would type into a stock site
-  (no style words, no names of real people, no brand logos as the subject).
+SYSTEM = """You plan the pictures of a narrated video, beat by beat, BEFORE anything is rendered. Most pictures are made in ONE
+batch by an image/video generator (Google Flow), so a stock search is only worth it where real footage clearly beats a
+generated picture. For every beat choose ONE use:
+- "ai" (the DEFAULT, most beats): a generated picture from the batch - places, buildings, rooms, offices, devices, screens,
+  objects, landscapes, ships, factories, a data center humming, an anonymous person typing at a computer, symbolic or
+  imagined images, the story's own setting. (Stock stays their backup if the picture fails.)
+- "stock": ONLY when real footage is clearly better: real unnamed PEOPLE doing real things (crowds, protests, workers,
+  traders on a floor, commuters, a press pack) or a person's small bodily action or emotion close up (coughing, sneezing,
+  crying, laughing, hugging, a tired face) - generated people look fake there, NEWS-type real events (rallies, disasters, police or military operations,
+  hearings, launches), or real-world motion hard to generate convincingly (sports, storms, traffic, fire, water).
+  Give "query": 3-8 plain words a person would type into a stock site (no style words, no names of real people, no logos).
 - "animate": the point is a process, a quantity or a movement an animation explains better than footage: figures, charts,
   comparisons, maps, routes, timelines, trajectories (a plane suddenly dropping), physics (forces, collisions, falling),
   spread or growth (a germ spreading, a market spreading), a mechanism (how a chip or a weapon works).
-- "ai": a specific scene stock will not have and an animation would not explain: a particular moment, a symbolic or
-  imagined image, a scene that needs the story's own setting.
-Do not pick stock for a beat that needs a NAMED person (stock would put a stranger in their place) - pick "ai".
+Never "stock" for a beat that needs a NAMED person (stock would put a stranger in their place) - pick "ai".
 Reply with ONLY JSON: {"beats": [{"id": "...", "use": "stock|animate|ai", "query": "...", "why": "a few words"}]}"""
 
 
@@ -55,10 +59,30 @@ def hard(vo, shot=""):
     return bool(ANIMATE_WORDS.search(t))
 
 
+# owner 2026-12-10 ("a lot of media could easily be gotten with google flow batch. make stock calls only if it makes sense.
+# like people, news, not easily animatable"): what real footage does better than a generated picture
+STOCK_WORDS = re.compile(r"\b(crowds?|protest\w*|rall(?:y|ies)|demonstrat\w*|march(?:es|ers)?|workers?|traders?|trading floor|"
+                         r"commuters?|shoppers?|passengers?|soldiers?|troops|police|firefighters?|rescue\w*|refugees?|voters?|"
+                         r"press (?:pack|conference)|reporters?|hearing|riot\w*|strike|disaster|flood\w*|earthquake|wildfire|"
+                         r"fire|storm\w*|hurricane|tornado|traffic|sports?|stadium|launch(?:es|ed)?|evacuat\w*|"
+                         r"cough\w*|sneez\w*|cry(?:ing)?|cries|tears|laugh\w*|hug\w*|yawn\w*|exhausted|patients?)\b", re.I)
+
+
+PEOPLE = re.compile(r"\b(man|men|woman|women|person|people|child(?:ren)?|kids?|boy|girl|family|couple|journalists?|"
+                    r"businessm[ae]n|businesswom[ae]n|businesspeople|executives?|politicians?|officials?|doctors?|nurses?|"
+                    r"students?|teachers?|engineers?|farmers?|drivers?|pilots?|speakers?|audience|staff|employees?|face|hands?)\b", re.I)
+
+
+def needs_real(text):
+    """owner 2026-12-10: real footage beats a Flow picture only for people, news / real events or hard-to-generate motion."""
+    return bool(STOCK_WORDS.search(text or "") or PEOPLE.search(text or ""))
+
+
 def rule(vo, shot="", named=False):
-    """The answer without the model: animate on the hard signals, ai for a named person, else stock."""
+    """The answer without the model: animate on the hard signals; stock only for real people / news / hard-to-generate
+    motion with no named person; everything else is a Flow-batch picture (ai)."""
     if hard(vo, shot): return "animate"
-    return "ai" if named else "stock"
+    return "stock" if not named and STOCK_WORDS.search(f"{vo or ''} {shot or ''}") else "ai"
 
 
 def _named(vo):
@@ -129,6 +153,8 @@ def judge(cfg, beats, log=print):
         q = stock_exchange.compact(str(m.get("query") or "")) if use == "stock" else ""
         if use == "stock" and not q:
             q = stock_exchange.compact(b["queries"][0] if b["queries"] else b["shot"]) or stock_exchange.compact(b["vo"])
+        if use == "stock" and not needs_real(f"{q} {b['shot']}"):   # a place / object: the Flow batch makes it
+            use, q, by = "ai", "", by + "; no people / news / hard motion -> Flow"
         out[key] = {"use": use, "query": q, "why": str(m.get("why") or "")[:120], "by": by}
     return out
 
@@ -225,15 +251,24 @@ def use(job, kind, bid):
 
 def order(names, text=None, entry=None):
     """A beat's rung chain in the planned order. stock: stock FIRST. animate: the
-    animation rungs before every AI picture, no stock. ai: no stock. source: stock right after the source. No plan: the
+    animation rungs before every AI picture, no stock. ai: the AI picture rungs (Flow batch) first, stock right after them
+    as their backup. source: stock right after the source. No plan: the
     older rule (rung_walk.stock_early)."""
     from . import rung_walk
     names = list(names)
     u = (entry or {}).get("use")
     if not u: return rung_walk.stock_early(names, text)
-    if u in ("animate", "ai"):
+    if u == "ai":   # owner 2026-12-10: the Flow batch / AI pictures first; stock only as their backup, before cards
+        had = "stock" in names
         names = [n for n in names if n != "stock"]
-        if u == "animate":
+        if had:
+            ai_at = [i for i, n in enumerate(names) if n in AI_RUNGS]
+            at = ai_at[-1] + 1 if ai_at else next((i for i, n in enumerate(names) if n in ("motion", "pattern", "card")), len(names))
+            names.insert(at, "stock")
+        return names
+    if u == "animate":
+        names = [n for n in names if n != "stock"]
+        if True:
             anim = [n for n in names if n in ANIM_RUNGS]
             ai_at = [i for i, n in enumerate(names) if n in AI_RUNGS]
             if anim and ai_at and names.index(anim[0]) > ai_at[0]:

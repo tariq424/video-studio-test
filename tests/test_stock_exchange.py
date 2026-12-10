@@ -255,3 +255,25 @@ def test_late_clips_go_in_one_edit(tmp_path, exch, monkeypatch):
     monkeypatch.setattr(sx, "apply_job", lambda c, j, items, log=None: calls.append(sorted(e["beat"] for e, _ in items)) or len(items))
     assert sx.poll(cfg, job.parent, log=lambda m: None) == 2
     assert calls == [["s1_4", "s2_1"]]
+
+
+def test_muse_gets_a_capped_count_in_small_batches(tmp_path, monkeypatch):
+    rp = tmp_path / "exch"; (rp / ".git").mkdir(parents=True)
+    job = tmp_path / "jobs" / "20261210_130000"; (job / "build").mkdir(parents=True)
+    reqs = {f"r{i}": {"request_id": f"r{i}", "kind": "short" if i < 3 else "explainer", "query": f"scene {i}"} for i in range(40)}
+    reqs["r39"]["query"] = "scene 5"                                   # one search term is asked once
+    (job / "build" / sx.LEDGER).write_text(json.dumps({"requests": reqs}), encoding="utf-8")
+    git = []
+    class P: returncode, stdout, stderr = 0, "", ""
+    monkeypatch.setattr(sx, "_git", lambda rp_, *a: git.append(a) or P())
+    monkeypatch.setattr(sx, "repo", lambda cfg: rp)
+    monkeypatch.setattr(sx, "on", lambda cfg: True)
+    sx.send({}, job, log=lambda m: None)
+    files = sorted((rp / "stock_requests").glob("*.json"))
+    sent = [r for f in files for r in json.loads(f.read_text(encoding="utf-8"))["requests"]]
+    assert len(files) == 2 and len(sent) == 12 and all(len(json.loads(f.read_text())["requests"]) <= 6 for f in files)
+    ids = [r["request_id"] for r in sent]
+    assert ids[:3] == ["r0", "r1", "r2"] and "r39" not in ids and "r3" in ids and "r38" in ids   # Short first, spread to the end
+    led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
+    assert sum(1 for e in led["requests"].values() if (e.get("closed") or {}).get("status") == "not_asked") == 28
+    assert sum(1 for a in git if a[0] == "push") == 1
