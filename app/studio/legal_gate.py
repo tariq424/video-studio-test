@@ -280,8 +280,7 @@ def _drop_blinks(bgs, b):
     for i, bg in enumerate(bgs):
         a = float(bg.get("from") or 0)
         e = float(bgs[i + 1].get("from") or 0) if i + 1 < len(bgs) else float(b.get("dur") or 0)
-        if (bg.get("legal_fill") and bg.get("type") != "graphic" and 0 < e - a < MIN_FILL and keep and i + 1 < len(bgs)
-                and "slot" not in bg):
+        if (bg.get("legal_fill") and bg.get("type") != "graphic" and 0 < e - a < MIN_FILL and keep and "slot" not in bg):
             n += 1; continue
         keep.append(bg)
     return (keep, n) if n else None

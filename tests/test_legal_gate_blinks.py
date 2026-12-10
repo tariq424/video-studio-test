@@ -36,3 +36,10 @@ def test_an_old_blink_fill_is_folded_away(tmp_path, monkeypatch):
     got = _run(tmp_path, monkeypatch, [_own(0, "a.mp4"), _src(3, "s.mp4"), blink, _own(7.6, "b.mp4")], 10)
     assert ("img/x.jpg", 0.6) not in got and min(d for _, d in got) >= legal_gate.MIN_FILL
     assert ("s.mp4", 4.0) in got
+
+
+def test_a_blink_fill_at_the_end_of_the_beat_is_folded_too(tmp_path, monkeypatch):
+    # s4/s5/s7 of the same job: the blink was the beat's last shot
+    blink = {"type": "image", "src": "img/x.jpg", "legal_fill": True, "cut": True, "from": 9.6}
+    got = _run(tmp_path, monkeypatch, [_own(0, "a.mp4"), _src(5.6, "s.mp4"), blink], 10)
+    assert got == [("a.mp4", 6.0), ("s.mp4", 4.0)]
