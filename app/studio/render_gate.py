@@ -56,7 +56,8 @@ THREE_D = {"blender", "physics", "physics_react", "threejs", "studio3d", "unreal
 ASK_3D = """You check one frame of a rendered 3D scene before it is used in a video.
 It was meant to show: "{idea}"
 Answer with JSON only:
-{{"empty": true if there is no clear subject or place to see (a bare floor or backdrop, objects too small, dark or invisible),
+{{"empty": true ONLY if there is almost nothing to see: a bare floor or backdrop with no objects, or everything too small,
+  dark or invisible. A scene with clear objects that are simply the WRONG things is NOT empty - score that in "match",
  "broken": true if the geometry is nonsensical: melted or warped shapes, things floating in mid-air for no reason, objects
   sunk into or cutting through each other, a flat cut-out picture pasted into the 3D scene, a random screen or number that
   has nothing to do with the scene,
@@ -189,11 +190,15 @@ def scene_3d(cfg, frames, idea, log=print):
         except Exception as e:
             log(f"  render gate: 3D check unavailable ({str(e)[:80]}); rendition kept"); return ""
         why = re.sub(r"\s+", " ", str(j.get("why") or "")).strip()[:80]
-        if _yes(j.get("empty")): return f"bad 3D render: nothing clear to see ({why})"
-        if _yes(j.get("broken")): return f"bad 3D render: nonsensical geometry ({why})"
         try: m = float(j.get("match"))
         except (TypeError, ValueError): m = 10.0
-        if m < 4: return f"bad 3D render: doesn't show the visual idea ({m:.0f}/10: {why})"
+        # 2026-12-09 (job 20261209_164758): off-topic three.js scenes ("a road, trees and a labelled structure") were reported
+        # as "nothing clear to see". Empty is kept for a frame the model also describes as bare; visible-but-wrong is a mismatch.
+        seen_things = bool(re.search(r"\b(depicts|shows|showing|with|labell?ed|objects?|structures?|trees?|road|screen|scene with)\b",
+                                     why, re.I)) and not re.search(r"\b(bare|empty|nothing|blank|no (clear )?(subject|objects?))\b", why, re.I)
+        if _yes(j.get("empty")) and not seen_things: return f"bad 3D render: nothing clear to see ({why})"
+        if _yes(j.get("broken")): return f"bad 3D render: nonsensical geometry ({why})"
+        if m < 4 or _yes(j.get("empty")): return f"bad 3D render: doesn't match the idea ({m:.0f}/10: {why})"
     return ""
 
 

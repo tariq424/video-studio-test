@@ -62,7 +62,31 @@ def _bg(still, size=None):
             return Image.blend(im, Image.new("RGB", (W, H), (8, 10, 14)), 0.55)
         except Exception:
             pass
-    return Image.new("RGB", (W, H), (14, 17, 22))
+    return _abstract(W, H)
+
+
+def _abstract(W, H, seed=None):
+    """Owner 2026-12-09: a card never sits on pitch black. With no picture at all: a deep two-colour gradient with soft light
+    blooms (blurred), so the words always have something behind them."""
+    import random
+    rnd = random.Random(seed)
+    pal = [((18, 52, 86), (92, 38, 110)), ((12, 70, 72), (30, 40, 110)), ((90, 44, 24), (40, 26, 80)), ((24, 60, 40), (20, 50, 100))]
+    a, b = rnd.choice(pal)
+    w, h = 64, 36
+    g = Image.new("RGB", (w, h))
+    px = g.load()
+    for y in range(h):
+        for x in range(w):
+            t = (x / w * 0.65 + y / h * 0.35)
+            px[x, y] = tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+    im = g.resize((W, H), Image.BICUBIC)
+    glow = Image.new("RGB", (W, H), (0, 0, 0)); d = ImageDraw.Draw(glow)
+    for _ in range(5):
+        r = rnd.randint(H // 6, H // 2); x, y = rnd.randint(0, W), rnd.randint(0, H)
+        c = tuple(min(255, int(v * 1.8)) for v in rnd.choice((a, b)))
+        d.ellipse((x - r, y - r, x + r, y + r), fill=c)
+    glow = glow.filter(ImageFilter.GaussianBlur(H // 8))
+    return Image.blend(im, glow, 0.35)
 
 
 def title_card(title, still, out, subtitle="", size=None):

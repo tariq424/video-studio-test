@@ -288,7 +288,7 @@ def test_a_3d_scene_with_no_geometry_broken_geometry_or_not_the_idea_is_rejected
     clip, asked = _clip(tmp_path), []
     idea = "A stone temple floor with an inlaid pattern, torchlight"
     for answer, word in (('{"empty": true}', "nothing clear"), ('{"broken": true, "why": "melted pillar"}', "nonsensical"),
-                         ('{"match": 1, "why": "a screen with 16"}', "visual idea")):
+                         ('{"match": 1, "why": "a screen with 16"}', "match the idea")):
         def vis(c, img, ask, a=answer):
             asked.append(ask); return a if "3D scene" in ask else '{"mostly_text": false}'
         monkeypatch.setattr(footage, "_vision", vis)
@@ -300,3 +300,17 @@ def test_a_3d_scene_with_no_geometry_broken_geometry_or_not_the_idea_is_rejected
     monkeypatch.setattr(footage, "_vision", lambda c, img, ask: '{"empty": true}' if "3D scene" in ask else '{}')
     assert render_gate.check({}, clip, "x", "ai_image", idea=idea)[0]    # a flat picture is not asked the 3D question
     assert not render_gate.check({}, clip, "x", "unreal", idea=idea)[0]
+
+
+def test_an_off_topic_3d_scene_is_a_mismatch_not_empty(tmp_path, monkeypatch):
+    """2026-12-09 (job 20261209_164758 s0_3/s0_6): three.js scenes full of the wrong things were reported "nothing clear to see"."""
+    from studio import footage
+    clip = _clip(tmp_path)
+    for ans in ('{"empty": true, "match": 2, "why": "depicts a road, trees and a labeled structure"}',
+                '{"empty": false, "match": 1, "why": "a 3D scene with labeled elements"}'):
+        monkeypatch.setattr(footage, "_vision", lambda c, img, ask, a=ans: a if "3D scene" in ask else '{"mostly_text": false}')
+        ok, why = render_gate.check({}, clip, "x", "threejs", idea="frames joined into an MP4")
+        assert not ok and "doesn't match the idea" in why and "nothing clear" not in why, why
+    monkeypatch.setattr(footage, "_vision", lambda c, img, ask: '{"empty": true, "match": 1, "why": "bare floor, no subject"}'
+                        if "3D scene" in ask else '{"mostly_text": false}')
+    assert "nothing clear to see" in render_gate.check({}, clip, "x", "blender", idea="a temple")[1]

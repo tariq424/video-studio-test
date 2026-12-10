@@ -108,8 +108,12 @@ export const HeadlineBackdrop: React.FC<{ g: Extract<Backdrop, { kind: "headline
   const f = useCurrentFrame(); const { fps, width, height } = useVideoConfig(); const t = f / fps; const tall = height > width;
   const a = interpolate(t, [0.1, 0.6], [0, 1], { extrapolateRight: "clamp" });
   const drift = interpolate(t, [0, dur], [0, -160]);
+  // owner 2026-12-09: a card never sits on pitch black - a lit two-colour gradient with drifting light blooms
+  const glow = `radial-gradient(circle at ${30 + 20 * Math.sin(t * 0.35)}% ${35 + 15 * Math.cos(t * 0.3)}%, rgba(80,170,255,0.35), transparent 45%), ` +
+    `radial-gradient(circle at ${72 - 18 * Math.sin(t * 0.28)}% ${68 - 12 * Math.cos(t * 0.33)}%, rgba(255,160,70,0.30), transparent 42%)`;
   return (
-    <AbsoluteFill style={{ background: "linear-gradient(160deg, #101a2e 0%, #070a12 60%, #1d1406 100%)" }}>
+    <AbsoluteFill style={{ background: "linear-gradient(160deg, #1b416b 0%, #2b1a4d 55%, #4d2c12 100%)" }}>
+      <AbsoluteFill style={{ background: glow }} />
       <AbsoluteFill style={{ backgroundImage: "repeating-linear-gradient(135deg, rgba(255,255,255,0.04) 0 2px, transparent 2px 48px)", backgroundPosition: `${drift}px 0` }} />
       <AbsoluteFill style={{ top: tall ? 860 : 170, bottom: "auto", height: tall ? 480 : 560, alignItems: "center", justifyContent: "center", padding: tall ? "0 80px" : "0 200px", opacity: a, transform: `translateY(${(1 - a) * 30}px)` }}>
         {g.kicker ? <div style={{ fontFamily: BODY, fontWeight: 800, fontSize: 34, color: "#111", background: C.gold, borderRadius: 999, padding: "8px 26px", marginBottom: 28, letterSpacing: 1 }}>{g.kicker.toUpperCase()}</div> : null}

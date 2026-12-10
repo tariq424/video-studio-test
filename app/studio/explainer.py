@@ -47,9 +47,83 @@ def _luma_video(p, t):
     except Exception: return 0.0
 
 
+# 2026-12-09 (job 20261209_164758): a 32x18 brightness average called a dark-mode diagram (thin white lines on black, the
+# FFmpeg pipeline the narration explains) "black" and 6 shots became cards. A frame is black only when it is dark AND has no
+# detail: edges are counted on a 320x180 copy, so thin lines and small text count as content.
+EDGE_MIN = 0.004   # share of pixels on an edge: a dark UI / diagram is ~0.02+, a black or fade frame ~0
+
+
+def _detail(im):
+    """Share of pixels on a visible edge (PIL grey image). -> 0..1"""
+    from PIL import ImageFilter
+    h = im.filter(ImageFilter.FIND_EDGES).histogram()
+    return sum(h[29:256]) / max(1, sum(h[:256]))
+
+
+def _blank_image(p):
+    """True for a picture with nothing to see: dark (mean < 6) and no edges, or one flat colour."""
+    try:
+        from PIL import Image, ImageStat
+        im = Image.open(p).convert("L").resize((320, 180))
+        st = ImageStat.Stat(im)
+        if st.stddev[0] < 3: return True
+        return st.mean[0] < 6 and _detail(im) < EDGE_MIN
+    except Exception: return True
+
+
+def _blank_video(p, d):
+    """True only when every sampled frame (25/50/75 %) is blank - a fade at one point never condemns a clip."""
+    from PIL import Image
+    for f in (0.25, 0.5, 0.75):
+        try:
+            r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{d * f:.2f}", "-i", str(p), "-frames:v", "1", "-vf",
+                                "scale=320:180,format=gray", "-f", "rawvideo", "-"], capture_output=True, timeout=60)
+            if len(r.stdout) < 320 * 180: continue
+            im = Image.frombytes("L", (320, 180), r.stdout[:320 * 180])
+            from PIL import ImageStat
+            if ImageStat.Stat(im).mean[0] >= 6 or _detail(im) >= EDGE_MIN: return False
+        except Exception: continue
+    return True
+
+
 def _card(text, kicker=""):
-    """The guaranteed visual: branded gradient card (HeadlineBackdrop) with the text."""
+    """The drawn headline card (HeadlineBackdrop): only if even a picture card cannot be written (see _fallback_card)."""
     return {"type": "graphic", "g": {"kind": "headline", "kicker": kicker, "text": text[:90], "sub": ""}}
+
+
+def _fallback_card(job, pub, v, s, slot, log, text, why):
+    """Owner 2026-12-09: a card never has a pitch-black background. The words go over, in order: a blurred copy of the previous
+    picture in this section (our own; another creator's frame only outside legal mode), an abstract STAGE pattern made for
+    this slot, then cards' own abstract gradient. The drawn card only if no picture can be written at all."""
+    from . import cards
+    vis = s.get("visuals", []); i = next((k for k, x in enumerate(vis) if x is v), len(vis))
+    mine = lambda x: x is not v and not x.get("g") and not x.get("source_visual") and not (x.get("stock_src") == "source")
+    order = list(reversed(vis[:i])) + vis[i + 1:]
+    still = next((m for m in (slot_media(job, x) for x in order if mine(x)) if m), None)
+    if still and still.suffix.lower() == ".mp4" and _blank_video(still, media.dur(still) or 1.0): still = None
+    how = "the previous picture, blurred"
+    if not still:
+        snap = job / "build" / "director" / str(v.get("id")) / "backup_snapshot.jpg"
+        from . import roadmap
+        if snap.is_file() and not roadmap._legal(job): still = snap
+    if not still and config.load().get("card_stage_bg", True):
+        try:
+            from . import stage_rung
+            out = job / "charts" / f"_card_bg_{v.get('id')}.mp4"
+            clip = out if out.is_file() and out.stat().st_size > 10000 else stage_rung.render_pattern(
+                config.load(), out, W, H, max(2.0, slot + 0.3), None, log, f"{v.get('id')}_card")
+            if clip: still, how = Path(clip), "an abstract STAGE pattern"
+        except Exception as e:
+            log(f"  {v.get('id')}: STAGE card background failed ({str(e)[:80]})")
+    frame = cards.frame_of(still) if still else None
+    if not frame: how = "an abstract gradient"
+    try:
+        out = job / "charts" / f"_card_{v.get('id')}.jpg"
+        cards.title_card(text[:90], frame, out)
+    except Exception as e:
+        log(f"  {v.get('id')}: {why} -> drawn card (picture card failed: {str(e)[:80]})"); return _card(text)
+    log(f"  {v.get('id')}: {why} -> card over {how}")
+    return {"type": "image", "src": _link(out, pub, "charts"), "fit": "still", "tag": v.get("tag") or "CARD"}
 
 
 def section_words(cfg, job, s, log):
@@ -222,8 +296,12 @@ def _visual_bg(job, pub, v, slot, s, log):
     if v.get("card") and (job / v["card"]).is_file():   # the designed title card
         return {"type": "image", "src": _link(job / v["card"], pub, "charts"), "fit": "still"}
     if v.get("g") and not v.get("edit_clip"):   # illustration / silhouette / card / simulation: drawn live
-        over = _card_over_picture(job, pub, v, s, log) if (v["g"] or {}).get("kind") == "headline" else None
-        if over: return over
+        if (v["g"] or {}).get("kind") == "headline":
+            over = _card_over_picture(job, pub, v, s, log)
+            if over: return over
+            if config.load().get("card_over_picture", True):
+                g = v["g"] or {}
+                return _fallback_card(job, pub, v, s, slot, log, g.get("text") or title, "headline card")
         return {"type": "graphic", "g": v["g"], **({"tag": v["tag"]} if v.get("tag") else {})}
     if v.get("layers") and not v.get("edit_clip") and all((job / x).is_file() for x in v["layers"]):   # rembg parallax of a generated image
         return {"type": "layers", "layers": [_link(job / x, pub, "img") for x in v["layers"]], **({"tag": v["tag"]} if v.get("tag") else {})}
@@ -237,22 +315,22 @@ def _visual_bg(job, pub, v, slot, s, log):
         elif v["type"] == "chart": src = job / "charts" / f"{v['id']}.png"; kind = "chart"
         else: src = job / "stills" / f"{v['id']}.jpg"; kind = "image"
         if not src.exists():
-            log(f"  {v['id']}: {src.name} missing -> branded card"); return _card(title or s["vo"][:80])
+            return _fallback_card(job, pub, v, s, slot, log, title or s["vo"][:80], f"{src.name} missing")
         if kind == "chart":
             if _luma_image(src) < 8:
                 ch = v.get("chart") or {}
                 text = " ".join(str(x) for x in ch.get("lines") or []) or ch.get("title") or ch.get("text") or title
-                log(f"  {v['id']}: chart is blank -> branded card"); return _card(text)
+                return _fallback_card(job, pub, v, s, slot, log, text, "chart is blank")
             return {"type": "image", "src": _link(src, pub, "charts"), "fit": "still"}
         if kind == "image":
-            if _luma_image(src) < 6: log(f"  {v['id']}: image is black -> branded card"); return _card(title or s["vo"][:80])
+            if _blank_image(src): return _fallback_card(job, pub, v, s, slot, log, title or s["vo"][:80], "image is black")
             bg = {"type": "image", "src": _link(src, pub, "img")}
             if v.get("credit"): bg.update(fit="frame", credit=v.get("short_credit") or "")
             if v.get("tag") and (v.get("stock_src") == "source" or str(v["tag"]).startswith("GENERATED · ")): bg["tag"] = v["tag"]
             _credit_source(job, v, bg)
             return bg
         d = media.dur(src) or 0.1
-        if _luma_video(src, d / 2) < 6: log(f"  {v['id']}: clip is black -> branded card"); return _card(title or s["vo"][:80])
+        if _blank_video(src, d): return _fallback_card(job, pub, v, s, slot, log, title or s["vo"][:80], "clip is black")
         # owner 2026-12-05 ("visible judder when using source clips"): a clip shorter than its slot was slowed to fit (rate 0.6-0.98),
         # which repeats frames - a visible stutter. Video always plays at real speed: a source excerpt is re-cut longer from the
         # source; anything else plays once and holds its last frame (with the slow push-in, Background.tsx).
@@ -270,7 +348,7 @@ def _visual_bg(job, pub, v, slot, s, log):
         log(f"  {v['id']}: video {src.name} ({d:.1f}s{', ' + v['tag'] if bg.get('tag') else ''}) in a {slot:.1f}s slot")
         return bg
     except Exception as e:
-        log(f"  {v.get('id')}: {str(e)[:80]} -> branded card"); return _card(title or s["vo"][:80])
+        return _fallback_card(job, pub, v, s, slot, log, title or s["vo"][:80], str(e)[:80])
 
 
 def _quotes(job, plan, cfg, log, stop):

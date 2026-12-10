@@ -45,6 +45,11 @@ SPIN_SECS = 600
 STREAK_N = 3          # slow failures in a row (after any earlier success) before a rung is off for the job
 STREAK_SECS = 480     # or this many seconds of failures in a row
 RETRY_PAUSE = 5.0
+# 2026-12-09 (job 20261209_164758): three STAGE scenes rejected by the 3D check in the Short ("doesn't show the idea", "bare
+# floor") switched the blender/STAGE rung off for the whole explainer. A quality rejection says the picture was wrong for THAT
+# beat, not that the engine is broken: it never counts toward the breakdown limits above, only toward its own, longer streak.
+QUALITY = re.compile(r"^bad (3D )?render:")
+QUALITY_STREAK_N = 6
 RETRY_IF_UNDER = 120.0
 
 
@@ -67,6 +72,7 @@ class Guard:
         self.streak = Counter()         # failures in a row since the rung last fired
         self.streak_secs = Counter()    # seconds those failures took
         self.off = {}
+        self.qstreak = Counter()        # quality-gate rejections in a row (never mixed with breakdowns)
 
     def blocked(self, name):
         with self.lock:
@@ -80,8 +86,15 @@ class Guard:
         with self.lock:
             self.spent[name] += secs
             if ok:
-                self.fired[name] += 1; self.streak[name] = 0; self.streak_secs[name] = 0
+                self.fired[name] += 1; self.streak[name] = 0; self.streak_secs[name] = 0; self.qstreak[name] = 0
                 return None
+            if QUALITY.search(str(why or "")):
+                self.qstreak[name] += 1
+                if name in NEVER_OFF or name in self.off or self.qstreak[name] < QUALITY_STREAK_N:
+                    return None
+                reason = f"{self.qstreak[name]} pictures in a row rejected by the quality check (last: {str(why)[:80]})"
+                self.off[name] = f"off for this job ({reason})"
+                return f"  RUNG OFF: {name} -> {reason}; the next rungs take over for the rest of this job"
             self.fail_secs[name] += secs; self.streak[name] += 1; self.streak_secs[name] += secs
             if name in NEVER_OFF or name in self.off:
                 return None
