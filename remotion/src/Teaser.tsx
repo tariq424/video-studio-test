@@ -51,17 +51,33 @@ const Lift: React.FC<{ on?: boolean; children: React.ReactNode }> = ({ on, child
 // OVERLAP_S, so both pictures are on screen together through the change.
 export const SEAM_DISSOLVE_S = 0.9;
 export const OVERLAP_S = 1.0;
-const SeamIn: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+// owner 2026-12-10 ("the transition double exposure dissolve rotate etc. all gone ... add variety"): every style still fades the
+// new shot in over the old one, which keeps playing underneath (the double exposure stays); the new shot also MOVES in.
+export const SEAM_STYLES = ["zoom", "whip", "rotate", "flash", "slide", "dissolve"] as const;
+export type SeamStyle = (typeof SEAM_STYLES)[number];
+export const seamStyle = (beatIndex: number, shotIndex: number, shotNo: number, varied: boolean): SeamStyle => {
+  if (!varied) return "dissolve";
+  if (shotIndex === 0) return SEAM_STYLES[(beatIndex - 1 + SEAM_STYLES.length) % (SEAM_STYLES.length - 1)];   // beat change: never plain
+  return shotNo % 4 === 3 ? "zoom" : "dissolve";   // within a beat: mostly the dissolve, now and then a zoom-through
+};
+const SeamIn: React.FC<{ children: React.ReactNode; kind?: SeamStyle; dir?: number }> = ({ children, kind = "dissolve", dir = 1 }) => {
   const f = useCurrentFrame(); const { fps } = useVideoConfig();
   const p = interpolate(f / fps, [0, SEAM_DISSOLVE_S], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
   const o = p * p * (3 - 2 * p);   // smoothstep: no visible start or end of the fade
-  return <AbsoluteFill style={{ opacity: o }}>{children}</AbsoluteFill>;
+  const r = 1 - o;
+  const style: React.CSSProperties = { opacity: o };
+  if (kind === "zoom") style.transform = `scale(${1 + 0.22 * r})`;
+  else if (kind === "rotate") style.transform = `rotate(${dir * 9 * r}deg) scale(${1 + 0.2 * r})`;
+  else if (kind === "whip") { style.transform = `translateX(${dir * 38 * r}%)`; style.filter = `blur(${18 * r}px)`; style.opacity = Math.min(1, o * 1.5); }
+  else if (kind === "slide") style.transform = `translateY(${dir * 22 * r}%) scale(${1 + 0.06 * r})`;
+  else if (kind === "flash") style.filter = `brightness(${1 + 1.8 * r * r})`;
+  return <AbsoluteFill style={style}>{children}</AbsoluteFill>;
 };
 
-export const Teaser: React.FC<TeaserProps> = ({ audio, total, tag, beats, progress }) => {
+export const Teaser: React.FC<TeaserProps> = ({ audio, total, tag, beats, progress, seams }) => {
   const { fps } = useVideoConfig();
   const fr = (s: number) => Math.max(1, Math.round(s * fps));
-  const shots = beats.flatMap((b, bi) => b.bgs.map((bg, i) => ({ bg, start: b.start + bg.from, seed: bi * 3 + i,
+  const shots = beats.flatMap((b, bi) => b.bgs.map((bg, i) => ({ bg, start: b.start + bg.from, seed: bi * 3 + i, bi, i,
     dur: (i + 1 < b.bgs.length ? b.bgs[i + 1].from : b.dur) - bg.from })));
   return (
     <AbsoluteFill style={{ background: C.bg }}>
@@ -75,7 +91,8 @@ export const Teaser: React.FC<TeaserProps> = ({ audio, total, tag, beats, progre
         const seam = x.start > 0 && !(x.bg as any).user;
         return (
           <Sequence key={"bg" + k} from={fr(x.start)} durationInFrames={fr(x.dur + OVERLAP_S + ((x.bg as any).framed ? 0.1 : 0))} premountFor={fps}>
-            {seam ? <SeamIn><Shot bg={x.bg} dur={x.dur} seed={x.seed} /></SeamIn> : <Shot bg={x.bg} dur={x.dur} seed={x.seed} />}
+            {seam ? <SeamIn kind={seamStyle(x.bi, x.i, k, seams === "varied")} dir={k % 2 ? -1 : 1}><Shot bg={x.bg} dur={x.dur} seed={x.seed} /></SeamIn>
+              : <Shot bg={x.bg} dur={x.dur} seed={x.seed} />}
           </Sequence>
         );
       })}

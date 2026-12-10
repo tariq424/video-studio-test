@@ -100,12 +100,18 @@ def need(box, img_w, img_h, W, H):
     return max(bw * MARGIN, bh * MARGIN * W / H) / (2 * W)
 
 
-def windows(move, n, img_w, img_h, W, H, focus=None, box=None):
+def windows(move, n, img_w, img_h, W, H, focus=None, box=None, energy=1.0):
     """Per-frame (x0, y0, ww, angle) in master-image pixels for a move over n frames. The master is the still scaled so the
     largest window of the output's aspect that fits it is exactly 2W x 2H; an image wider/taller than the frame keeps its extra
     width/height (a pan then sweeps across the whole picture). box = the subject (x0, y0, x1, y1, fractions of the picture): the
     tight end of the move never cuts into it and is centred on it."""
     w0, w1, kind = MOVES.get(move, MOVES["push"])
+    e = max(1.0, float(energy or 1.0))
+    if e > 1 and kind not in ("pan", "whole") and w0 != w1:
+        # owner 2026-12-10 ("just slow pan zoom"): the tight end goes further in (the subject floor below still protects faces)
+        lo, hi = min(w0, w1), max(w0, w1); lo = max(0.3, lo - (hi - lo) * (e - 1) * 0.6)
+        w0, w1 = (hi, lo) if w0 > w1 else (lo, hi)
+    if e > 1 and kind == "pan": w0 = w1 = max(0.45, w0 / e ** 0.35)   # a tighter window sweeps further across the picture
     fx, fy = focus or DEFAULT_FOCUS
     if box: fx, fy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     if kind == "whole": fx, fy, box = 0.5, 0.5, None   # (the picture was already fitted whole on a blurred canvas)
@@ -113,7 +119,7 @@ def windows(move, n, img_w, img_h, W, H, focus=None, box=None):
     if kind == "pan" and img_w >= MW * 1.25:      # a wide picture in a tall frame: sweep it all at full height
         w0 = w1 = 0.9
     nd = need(box, img_w, img_h, W, H)
-    floor = min(1.0, nd) if nd is not None else NO_SUBJECT_MIN
+    floor = min(1.0, nd) if nd is not None else NO_SUBJECT_MIN / e ** 0.5
     if kind != "pan":
         lo, hi = min(w0, w1), max(w0, w1)
         lo2 = max(lo, floor)
@@ -151,22 +157,22 @@ def windows(move, n, img_w, img_h, W, H, focus=None, box=None):
                     if top > bot: top = bot = fy * img_h
                 cy = top + p * (bot - top)
             elif kind == "low":
-                cx, cy = fx * img_w, fy * img_h + (1 - p) * 0.12 * wh
+                cx, cy = fx * img_w, fy * img_h + (1 - p) * 0.12 * e * wh
                 if box: cy = min(cy, box[1] * img_h + wh / 2)   # the rise never starts below the subject's top
             elif kind == "dolly":
-                cx, cy = fx * img_w + (0.5 - p) * 0.08 * MW * (0.5 if box else 1.0), fy * img_h
+                cx, cy = fx * img_w + (0.5 - p) * 0.08 * e * MW * (0.5 if box else 1.0), fy * img_h
             elif kind == "orbit":                 # the frame drifts against the arc, so the subject stays centred
                 sgn = 1 if move == "orbit-l" else -1
-                cx, cy = fx * img_w + sgn * (0.5 - p) * 0.06 * MW, fy * img_h
+                cx, cy = fx * img_w + sgn * (0.5 - p) * 0.06 * e * MW, fy * img_h
             elif kind == "pedestal":              # rising: the framing climbs from below the subject onto it
-                cx, cy = fx * img_w, fy * img_h + (1 - p) * 0.10 * wh
+                cx, cy = fx * img_w, fy * img_h + (1 - p) * 0.10 * e * wh
                 if box: cy = min(cy, box[1] * img_h + wh / 2)
             elif kind == "overhead":
                 cx, cy = fx * img_w, fy * img_h
             else:
                 cx, cy = fx * img_w, fy * img_h
             if kind in ("spin", "overhead"):      # keep a margin so the rotated corners stay inside the picture
-                bw, bh = min(ww * 1.3, img_w), min(wh * 1.3, img_h)
+                bw, bh = min(ww * 1.4, img_w), min(wh * 1.4, img_h)   # 1.4: room for the corners at <= 11.7 deg
                 bx = min(max(cx - bw / 2, 0.0), img_w - bw)
                 by = min(max(cy - bh / 2, 0.0), img_h - bh)
                 x0, y0 = bx + (bw - ww) / 2, by + (bh - wh) / 2
@@ -174,7 +180,7 @@ def windows(move, n, img_w, img_h, W, H, focus=None, box=None):
                 x0, y0 = cx - ww / 2, cy - wh / 2
         x0 = min(max(x0, 0.0), max(0.0, img_w - ww))   # the frame never shifts for the perspective (it would crop the subject):
         y0 = min(max(y0, 0.0), max(0.0, img_h - wh))
-        ang = -9.0 * p if kind == "spin" else (-2.5 + 1.5 * p if kind == "hero" else (6.0 - 10.0 * p if kind == "overhead" else 0.0))
+        ang = min(e, 1.3) * (-9.0 * p if kind == "spin" else (-2.5 + 1.5 * p if kind == "hero" else (6.0 - 10.0 * p if kind == "overhead" else 0.0)))
         out.append((x0, y0, ww, ang))
     return out
 
@@ -267,14 +273,14 @@ def _depth_of(m, key):
     return d
 
 
-def _state(move, which, mw, mh, W, H, focus, box):
+def _state(move, which, mw, mh, W, H, focus, box, energy=1.0):
     """A move's start (which=0) or end (1) state: window (x0, y0, ww, angle), keystone, camera travel."""
-    win = windows(move, 2, mw, mh, W, H, focus, box)[which]
+    win = windows(move, 2, mw, mh, W, H, focus, box, energy)[which]
     t = travel(move)[which]
     return [win[0], win[1], win[2], win[3], keystone(move, float(which)), t[0], t[1], t[2]]
 
 
-def render_path(still, segs, out_mp4, focus=None, size=(1920, 1080), fps=FPS, box=None, rigid=False):
+def render_path(still, segs, out_mp4, focus=None, size=(1920, 1080), fps=FPS, box=None, rigid=False, energy=None):
     """Render a still as ONE continuous camera path through several moves -> out_mp4. segs = [(move, seconds), ...].
     owner 2026-12-01 ("when you are rendering a picture from different angles there is a noticeable jerk"): the sub-shots of one
     picture used to be separate renders, so the camera jumped from the end of one move to the start of the next on the same
@@ -292,6 +298,13 @@ def render_path(still, segs, out_mp4, focus=None, size=(1920, 1080), fps=FPS, bo
     # rigid (owner 2026-12-07, "borrow from the factory"): the Flow factory's Visitor look - the whole picture moves as one,
     # no depth warp, so nothing bends
     dep = None if whole or rigid else _depth_of(m, (img.shape, img.tobytes()[::4099]))
+    if energy is None:   # owner 2026-12-10: rigid moves (the only ones on stills now) get the setting camera_energy
+        energy = 1.0
+        if rigid:
+            try:
+                from . import config
+                energy = float(config.load().get("camera_energy", 1.0) or 1.0)
+            except Exception: pass
     fx, fy = focus or DEFAULT_FOCUS
     if box: fx, fy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     if dep is not None:
@@ -301,10 +314,10 @@ def render_path(still, segs, out_mp4, focus=None, size=(1920, 1080), fps=FPS, bo
     states, prev = [], None
     for k, (move, secs) in enumerate(segs):
         n = max(2, int(round(secs * fps)))
-        a = prev if prev is not None else _state(move, 0, mw, mh, W, H, focus, box)
-        z = _state(move, 1, mw, mh, W, H, focus, box)
+        a = prev if prev is not None else _state(move, 0, mw, mh, W, H, focus, box, energy)
+        z = _state(move, 1, mw, mh, W, H, focus, box, energy)
         # a camera never sweeps faster than MAX_TRAVEL window-widths a second (a crane across the whole picture in 4 s raced)
-        lim = MAX_TRAVEL * secs * max(a[2], z[2])
+        lim = MAX_TRAVEL * max(1.0, energy) * secs * max(a[2], z[2])
         dx, dy = z[0] - a[0], z[1] - a[1]
         far = math.hypot(dx, dy)
         if far > lim: z = [a[0] + dx * lim / far, a[1] + dy * lim / far] + z[2:]

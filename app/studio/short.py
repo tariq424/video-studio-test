@@ -1510,7 +1510,8 @@ def build(job, plan, cfg, log, _cut=0):
         + f"concat=n={len(parts)}:v=0:a=1" + (f",atempo={speed:.4f}" if abs(speed - 1.0) > 1e-4 else "") + ",loudnorm=I=-14:TP=-1.5[out]"
     args = sum([["-i", p] for p, _ in parts], [])
     media.ff(*args, "-filter_complex", flt, "-map", "[out]", "-ar", 48000, pub / "voice.wav")
-    data = {"audio": "voice.wav", "total": round(t, 3), "tag": plan.get("tag", ""), "beats": beats}
+    data = {"audio": "voice.wav", "total": round(t, 3), "tag": plan.get("tag", ""), "beats": beats,
+            "seams": "varied" if cfg.get("seam_variety", True) else "dissolve"}   # owner 2026-12-10 "add variety"
     (sd / "used.json").write_text(json.dumps(sorted(set(used)), indent=1), encoding="utf-8")
     if cfg.get("shot_cuts", True):   # owner 2026-11-29: faster cuts in Shorts - stills get a new move every ~2.5 s, clips punch in
         from . import cutting
