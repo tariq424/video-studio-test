@@ -40,12 +40,31 @@ def repo(cfg):
     return Path((cfg or {}).get("claude_exchange_dir") or "F:/code/claude-exchange")
 
 
+TAIL = set("a an the with of in on at by to near and or from into onto for its his her their under over behind beside".split())
+
+
+def _tidy(t):
+    return re.sub(r"\s*,(\s*,)+", ",", re.sub(r"\s+", " ", t)).strip(" ,.-")
+
+
 def compact(text, words=12):
-    """A shot prompt -> a short stock search: its first clause, style words out ("A person standing unsteadily by a wall")."""
-    t = STYLE.sub("", str(text or "")).strip()
-    t = re.split(r"[,.;:\n]", t, maxsplit=1)[0]
-    t = re.sub(r"\s+", " ", t).strip(" -")
-    return " ".join(t.split()[:words])
+    """A shot prompt -> a short stock search: its first clauses up to `words` words, style words out, never ending on
+    "with" / "a" / "the" ... ("A person standing unsteadily by a wall")."""
+    t = _tidy(STYLE.sub("", str(text or "")))
+    out = []
+    for part in re.split(r"[,.;:\n]", t):
+        w = part.split()
+        if not w: continue
+        if out and len(out) + len(w) > words: break
+        out += w
+        # "... in a dim, cluttered office": a clause ending "a <adjective>" goes on to its noun when that fits
+        if len(out) >= 4 and not (len(out) >= 2 and out[-2].lower() in ("a", "an", "the")): break
+    if len(out) > words:   # a long clause is cut before its last phrase ("... van with an unseen" -> "... van")
+        out = out[:words]
+        k = max((i for i, w in enumerate(out) if w.lower() in TAIL and i >= 3), default=None)
+        if k is not None: out = out[:k]
+    while out and out[-1].lower().strip("'\"") in TAIL: out.pop()
+    return " ".join(out)
 
 
 def _lp(job): return Path(job) / "build" / LEDGER
@@ -105,7 +124,7 @@ def note(job, kind, bid, rung, log=print, cfg=None):
         except Exception:
             pass
         entry = {"request_id": rid, "beat": bid, "kind": "short" if short else "explainer", "query": query,
-                 "shot": " ".join(STYLE.sub("", shot).split())[:300],
+                 "shot": _tidy(STYLE.sub("", shot))[:300],
                  "orient": "portrait" if short else "landscape", "min_secs": 5, "min_height": 1080 if not short else 1920,
                  "licence": LICENCE, "people_allowed": True, "fallback_used": str(rung or "none"),
                  "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_stock.mp4")}
