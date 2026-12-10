@@ -48,41 +48,43 @@ def pexels(q, orient, log, want_long_side):
     if not key: return []
     r = _get("https://api.pexels.com/videos/search", log, {"query": q, "orientation": orient, "per_page": 12, "size": "medium"}, {"Authorization": key})
     if not r or r.status_code != 200: log(f"  Pexels '{q}': {'no answer' if not r else 'HTTP ' + str(r.status_code)}"); return []
-    out = []
-    for v in r.json().get("videos", []):
-        fs = [f for f in v.get("video_files", []) if f.get("width") and f.get("height") and f.get("link")]
-        fs = [f for f in fs if (f["height"] > f["width"]) == (orient == "portrait") and min(f["width"], f["height"]) >= 1080]
-        if not fs or v.get("duration", 0) < 5: continue
-        # sharpest file that isn't absurdly large: closest to the wanted long side, preferring bigger
-        f = sorted(fs, key=lambda f: (abs(max(f["width"], f["height"]) - want_long_side), -max(f["width"], f["height"])))[0]
-        pics = [p["picture"] for p in sorted(v.get("video_pictures", []), key=lambda p: p.get("nr", 0))]
-        out.append({"id": f"px{v['id']}", "src": "Pexels", "orient": orient, "query": q, "dur": v["duration"], "w": f["width"], "h": f["height"],
-                    "file": f["link"], "page": v.get("url", ""), "author": v.get("user", {}).get("name", ""),
-                    "desc": _slug_words(v.get("url", "")) or q, "pics": pics})
-    return out
+    return [c for c in (pexels_cand(v, orient, q, want_long_side) for v in r.json().get("videos", [])) if c]
+
+def pexels_cand(v, orient, q, want_long_side):
+    """A Pexels API video -> a candidate, or None (too small / wrong orientation / under 5 s)."""
+    fs = [f for f in v.get("video_files", []) if f.get("width") and f.get("height") and f.get("link")]
+    fs = [f for f in fs if (f["height"] > f["width"]) == (orient == "portrait") and min(f["width"], f["height"]) >= 1080]
+    if not fs or v.get("duration", 0) < 5: return None
+    # sharpest file that isn't absurdly large: closest to the wanted long side, preferring bigger
+    f = sorted(fs, key=lambda f: (abs(max(f["width"], f["height"]) - want_long_side), -max(f["width"], f["height"])))[0]
+    pics = [p["picture"] for p in sorted(v.get("video_pictures", []), key=lambda p: p.get("nr", 0))]
+    return {"id": f"px{v['id']}", "src": "Pexels", "orient": orient, "query": q, "dur": v["duration"], "w": f["width"], "h": f["height"],
+            "file": f["link"], "page": v.get("url", ""), "author": v.get("user", {}).get("name", ""),
+            "desc": _slug_words(v.get("url", "")) or q, "pics": pics}
 
 def pixabay(q, orient, log, want_long_side):
     key = _keys().get("PIXABAY_API_KEY")
     if not key: return []
     r = _get("https://pixabay.com/api/videos/", log, {"key": key, "q": q[:100], "per_page": 15, "safesearch": "true", "video_type": "film"})
     if not r or r.status_code != 200: log(f"  Pixabay '{q}': {'no answer' if not r else 'HTTP ' + str(r.status_code)}"); return []
-    out = []
-    for h in r.json().get("hits", []):
-        vs = h.get("videos", {})
-        fs = [dict(vs[k], k=k) for k in ("large", "medium", "small") if vs.get(k, {}).get("url") and vs[k].get("width")]
-        if orient == "portrait":   # vertical files, or 4K landscape that can be centre-cropped to vertical without upscaling
-            fs = [f for f in fs if (f["height"] > f["width"] and f["width"] >= 1080) or (f["width"] > f["height"] and f["height"] >= 1920)]
-            fs.sort(key=lambda f: -f["height"])
-        else:
-            fs = [f for f in fs if f["width"] > f["height"] and f["height"] >= 1080]
-            fs.sort(key=lambda f: (abs(f["width"] - want_long_side), -f["width"]))
-        if not fs or h.get("duration", 0) < 5: continue
-        f = fs[0]
-        prev = (vs.get("tiny") or vs.get("small") or {}).get("url") or f["url"]
-        out.append({"id": f"pb{h['id']}", "src": "Pixabay", "orient": orient, "query": q, "dur": h["duration"], "w": f["width"], "h": f["height"],
-                    "file": f["url"], "page": h.get("pageURL", ""), "author": h.get("user", ""),
-                    "desc": h.get("tags", "") or q, "preview": prev})
-    return out
+    return [c for c in (pixabay_cand(h, orient, q, want_long_side) for h in r.json().get("hits", [])) if c]
+
+def pixabay_cand(h, orient, q, want_long_side):
+    """A Pixabay API hit -> a candidate, or None."""
+    vs = h.get("videos", {})
+    fs = [dict(vs[k], k=k) for k in ("large", "medium", "small") if vs.get(k, {}).get("url") and vs[k].get("width")]
+    if orient == "portrait":   # vertical files, or 4K landscape that can be centre-cropped to vertical without upscaling
+        fs = [f for f in fs if (f["height"] > f["width"] and f["width"] >= 1080) or (f["width"] > f["height"] and f["height"] >= 1920)]
+        fs.sort(key=lambda f: -f["height"])
+    else:
+        fs = [f for f in fs if f["width"] > f["height"] and f["height"] >= 1080]
+        fs.sort(key=lambda f: (abs(f["width"] - want_long_side), -f["width"]))
+    if not fs or h.get("duration", 0) < 5: return None
+    f = fs[0]
+    prev = (vs.get("tiny") or vs.get("small") or {}).get("url") or f["url"]
+    return {"id": f"pb{h['id']}", "src": "Pixabay", "orient": orient, "query": q, "dur": h["duration"], "w": f["width"], "h": f["height"],
+            "file": f["url"], "page": h.get("pageURL", ""), "author": h.get("user", ""),
+            "desc": h.get("tags", "") or q, "preview": prev}
 
 def nasa(q, log, limit=6):
     r = _get("https://images-api.nasa.gov/search", log, {"q": q, "media_type": "video", "page_size": 20})
@@ -207,6 +209,11 @@ def apply_credit(v, c):
         else: v.pop(k, None)
 
 
+def cfg_web_stock():
+    try: return bool(config.load().get("web_stock", True))
+    except Exception: return False
+
+
 def search_slot(queries, orient, text, log, want_long_side, cache, people=None):
     """All candidates for one slot, interleaved across sources and queries. cache: dict persisted by the caller.
     A named person, and a person-only query that would stand in for one, is not sent."""
@@ -217,6 +224,12 @@ def search_slot(queries, orient, text, log, want_long_side, cache, people=None):
     if not queries: return []
     lists = []
     space = bool(SPACE.search(" ".join(queries) + " " + text))
+    if queries and cfg_web_stock():   # owner 2026-12-10: the search engine's curation first (web_stock.py), then the keyword APIs
+        k = f"web|{orient}|{queries[0]}"
+        if k not in cache:
+            from . import web_stock
+            cache[k] = web_stock.find(queries[0], orient, log, want_long_side)
+        lists.append(cache[k])
     for i, q in enumerate(queries):
         for name, fn in (("pexels", lambda q: pexels(q, orient, log, want_long_side)), ("pixabay", lambda q: pixabay(q, orient, log, want_long_side))):
             if name == "pexels" and i > 0 and orient == "landscape": continue   # Pexels allows 200 searches/hour: 1 per long-video visual
