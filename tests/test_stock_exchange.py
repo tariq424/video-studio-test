@@ -1,0 +1,161 @@
+"""Muse stock requests through claude-exchange (owner 2026-12-10): beats stock could not fill are noted, ONE batch per job is
+pushed, a delivered + verified clip re-splices only its beat with provenance; not_found / bad files keep the fallback."""
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from studio import stock_exchange as sx, director
+
+
+def _git(*a, cwd=None):
+    subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def exch(tmp_path):
+    """A clone of a local bare remote standing in for tariq424/claude-exchange."""
+    bare = tmp_path / "remote.git"; _git("init", "--bare", "-b", "main", str(bare))
+    rp = tmp_path / "claude-exchange"; _git("clone", str(bare), str(rp))
+    for a in (("config", "user.email", "t@example.invalid"), ("config", "user.name", "t")):
+        _git(*a, cwd=rp)
+    (rp / "stock_requests").mkdir(); (rp / "stock_results").mkdir()
+    (rp / "README.md").write_text("portal", encoding="utf-8")
+    _git("add", "-A", cwd=rp); _git("commit", "-m", "seed", cwd=rp); _git("push", "-u", "origin", "main", cwd=rp)
+    return {"stock_exchange": True, "claude_exchange_dir": str(rp)}, rp, bare
+
+
+def _job(tmp_path, name="20261210_120000"):
+    job = tmp_path / "jobs" / name; (job / "assets").mkdir(parents=True); (job / "build").mkdir()
+    (job / "state.json").write_text(json.dumps({"status": "finished"}), encoding="utf-8")
+    plan = {"sections": [{"visuals": [
+        {"id": "s1_4", "prompt": "A tired woman holds her head at a kitchen table, 16:9, photorealistic, cinematic lighting",
+         "director": {"vo": "Many people get headaches after long screen days."}},
+        {"id": "s2_1", "prompt": "Rain on a city street at night, photorealistic", "director": {"vo": "The storm rolled in."}},
+        {"id": "s3_2", "prompt": "A man speaking at a podium", "director": {"vo": "Joe Kent told reporters he would resign."}},
+        {"id": "s4_1", "prompt": "a chart", "director": {"vo": "Prices rose 40 percent in 2024."}}]}]}
+    (job / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    return job
+
+
+def test_note_only_unfilled_beats_and_no_stand_in(tmp_path, exch):
+    cfg, _, _ = exch; job = _job(tmp_path)
+    assert sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    assert not sx.note(job, "long", "s2_1", "stock", cfg=cfg)           # stock already filled it
+    assert not sx.note(job, "long", "s3_2", "flow_batch", cfg=cfg)      # a stranger would stand in for a named person
+    led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
+    e = led["requests"][f"{job.name}_s1_4"]
+    assert e["query"].startswith("A tired woman holds her head") and "photorealistic" not in e["query"]
+    assert e["people_allowed"] is True and e["fallback_used"] == "flow_batch" and e["orient"] == "landscape"
+    assert e["target_path"] == str(job / "assets" / "s1_4_stock.mp4")
+    assert list(led["requests"]) == [f"{job.name}_s1_4"]
+
+
+def test_provenance_hook_notes(tmp_path, exch, monkeypatch):
+    cfg, _, _ = exch; job = _job(tmp_path)
+    from studio import config
+    monkeypatch.setattr(config, "load", lambda: cfg)
+    director.provenance(job, "long", "s1_4", "context", "flow_batch", ["x.jpg"], lambda m: None)
+    director.provenance(job, "long", "s2_1", "context", "stock", ["y.mp4"], lambda m: None)
+    led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
+    assert list(led["requests"]) == [f"{job.name}_s1_4"]
+
+
+def test_one_batch_per_job_pushed(tmp_path, exch):
+    cfg, rp, bare = exch; job = _job(tmp_path)
+    sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    out = sx.send(cfg, job, log=lambda m: None)
+    assert out and out.parent.name == "stock_requests"
+    assert sx.send(cfg, job, log=lambda m: None) is None                 # never a second batch
+    assert not sx.note(job, "long", "s2_1", "flow_batch", cfg=cfg)      # nothing added after it went
+    b = json.loads(out.read_text(encoding="utf-8"))
+    assert b["schema"] == sx.BATCH and b["job_id"] == job.name and len(b["requests"]) == 1
+    # pushed: the remote has exactly one request file
+    files = subprocess.run(["git", "--git-dir", str(bare), "ls-tree", "-r", "--name-only", "main"],
+                           capture_output=True, text=True).stdout.split()
+    assert [f for f in files if f.startswith("stock_requests/")] == [f"stock_requests/{out.name}"]
+    assert json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["sent"]["pushed"] is True
+
+
+def test_no_requests_no_batch(tmp_path, exch):
+    cfg, rp, _ = exch; job = _job(tmp_path)
+    assert sx.send(cfg, job, log=lambda m: None) is None
+    assert not list((rp / "stock_requests").glob("*.json"))
+
+
+def _deliver(rp, entry, status="delivered", body=b"\x00fakevideo" * 100, sha=None):
+    p = Path(entry["target_path"])
+    if status == "delivered": p.write_bytes(body)
+    res = {"schema": sx.RESULT, "request_id": entry["request_id"], "status": status, "target_path": entry["target_path"],
+           "source": "pexels", "page_url": "https://www.pexels.com/video/x-7297963/", "licence": "Pexels License",
+           "bytes": len(body), "sha256": sha or hashlib.sha256(body).hexdigest(), "people_check": "stand-in ok"}
+    (rp / "stock_results" / f"{entry['request_id']}.json").write_text(json.dumps(res), encoding="utf-8")
+    _git("add", "-A", cwd=rp); _git("commit", "-m", "result", cwd=rp); _git("push", cwd=rp)
+
+
+def _sent_job(tmp_path, cfg, beats=("s1_4",)):
+    job = _job(tmp_path)
+    for b in beats: sx.note(job, "long", b, "flow_batch", cfg=cfg)
+    sx.send(cfg, job, log=lambda m: None)
+    return job, json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"]
+
+
+def test_delivered_splices_only_that_beat_with_provenance(tmp_path, exch, monkeypatch):
+    cfg, rp, _ = exch
+    job, reqs = _sent_job(tmp_path, cfg, ("s1_4", "s2_1x"))
+    e = reqs[f"{job.name}_s1_4"]
+    calls = []
+    from studio import edit, review, gpu_lock, media
+    import contextlib
+    monkeypatch.setattr(media, "ok", lambda p, *a, **k: Path(p).is_file())
+    monkeypatch.setattr(edit, "kind", lambda j: "explainer")
+    monkeypatch.setattr(edit, "workspace", lambda j, k=None: Path(j) / "longedit")
+    monkeypatch.setattr(edit, "open_beat", lambda j, b, c, l: calls.append(("open", b)))
+    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l: calls.append(("supply", b, src, tag)) or "c9")
+    monkeypatch.setattr(edit, "apply", lambda j, b, cids, fit, c, l: calls.append(("apply", b, cids)))
+    monkeypatch.setattr(gpu_lock, "holder", lambda **k: contextlib.nullcontext())
+    _deliver(rp, e)
+    assert sx.poll(cfg, job.parent, log=lambda m: None, busy=lambda: True) == 0 and not calls   # never during a job
+    assert sx.poll(cfg, job.parent, log=lambda m: None) == 1
+    assert calls == [("open", "s1_4"), ("supply", "s1_4", e["target_path"], "STOCK · Pexels"), ("apply", "s1_4", ["c9"])]
+    prov = json.loads((job / "build" / "provenance.json").read_text(encoding="utf-8"))
+    assert prov["s1_4"]["rung"] == "stock_exchange" and prov["s1_4"]["assets"] == ["assets/s1_4_stock.mp4"]
+    led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
+    assert led["requests"][e["request_id"]]["closed"]["spliced"] is True
+    from studio.pipeline import Job
+    assert Job(job).state.get("edit_target") == "short"      # restored
+    assert sx.poll(cfg, job.parent, log=lambda m: None) == 0  # closed: never spliced twice
+
+
+def test_bad_file_and_not_found_keep_fallback(tmp_path, exch, monkeypatch):
+    cfg, rp, _ = exch
+    job, reqs = _sent_job(tmp_path, cfg, ("s1_4",))
+    e = reqs[f"{job.name}_s1_4"]
+    from studio import media
+    monkeypatch.setattr(media, "ok", lambda p, *a, **k: True)
+    monkeypatch.setattr(sx, "apply_one", lambda *a, **k: pytest.fail("must not splice"))
+    _deliver(rp, e, sha="0" * 64)
+    assert sx.poll(cfg, job.parent, log=lambda m: None) == 0
+    c = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][e["request_id"]]["closed"]
+    assert c["spliced"] is False and "sha256" in c["error"]
+
+    job2 = _job(tmp_path, "20261210_130000"); sx.note(job2, "long", "s1_4", "atlas", cfg=cfg); sx.send(cfg, job2, log=lambda m: None)
+    e2 = json.loads((job2 / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][f"{job2.name}_s1_4"]
+    _deliver(rp, e2, status="not_found")
+    assert sx.poll(cfg, job2.parent, log=lambda m: None) == 0
+    assert json.loads((job2 / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][e2["request_id"]]["closed"]["status"] == "not_found"
+
+
+def test_missing_repo_never_raises(tmp_path):
+    cfg = {"stock_exchange": True, "claude_exchange_dir": str(tmp_path / "nope")}
+    job = _job(tmp_path); sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    assert sx.send(cfg, job, log=lambda m: None) is None
+    assert not json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8")).get("sent")
+
+
+def test_stock_faces_are_open():
+    from studio import short_variety as sv
+    assert sv._open({"tag": "STOCK · Pexels", "src": "x.mp4"})
+    assert not sv._open({"tag": "GENERATED · FLOW", "src": "x.jpg"})

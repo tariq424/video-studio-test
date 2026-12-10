@@ -56,4 +56,12 @@ def _no_real_atlas(monkeypatch, request):
             monkeypatch.setattr(_rw, "stock_early", lambda names, text=None: list(names))
         except Exception:
             pass
+    # 2026-12-10: Muse stock requests (claude-exchange) are noted from director.provenance; only their own tests note any
+    if "stock_exchange" not in str(request.node.fspath):
+        try:
+            from studio import stock_exchange as _sx
+            monkeypatch.setattr(_sx, "note", lambda *a, **k: False)
+            monkeypatch.setattr(_sx, "send", lambda *a, **k: None)
+        except Exception:
+            pass
     yield

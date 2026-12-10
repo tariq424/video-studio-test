@@ -796,6 +796,11 @@ if __name__ == "__main__":
             if n: print(f"Main channel save: {n} finished job(s) queued", flush=True)
         except Exception as e:
             print(f"Main channel save sweep skipped: {e}", flush=True)
+        try:   # owner 2026-12-10: Muse's stock results (claude-exchange) are spliced in, one beat each, only while Studio is idle
+            from studio import stock_exchange
+            stock_exchange.watch(studio, config.load, lambda: config.disk_path(config.load()["jobs_dir"]))
+        except Exception as e:
+            print(f"Stock results watcher not started: {e}", flush=True)
         try:   # owner, 2026-11-14: an edited video's Save & replace that hadn't finished goes on
             from studio import republish
             n = republish.sweep(config.load()["jobs_dir"])

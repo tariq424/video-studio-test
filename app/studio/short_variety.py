@@ -48,6 +48,9 @@ def _open(bg):
     """owner 2026-12-09: a picture from free media (DVIDS, Commons, NASA...: public domain / CC, credited on screen) may show
     a face - the face rule is about AI pictures and other people's footage, not the public-domain record."""
     if _source(bg) or bg.get("quote"): return False
+    # owner 2026-12-10: faces in licensed free stock (Pexels / Pixabay / Coverr, commercial licence) are fine too - the
+    # no-faces rule is for AI pictures and unlicensed footage. A stock person stays a stand-in: never captioned as the named one.
+    if str(bg.get("tag") or "").upper().startswith("STOCK"): return True
     return bool(OPEN_CREDIT.search(str(bg.get("side_credit") or bg.get("credit") or "")))
 
 

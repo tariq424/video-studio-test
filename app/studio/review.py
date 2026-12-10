@@ -424,7 +424,8 @@ def supply(job, bid, src, tag, cfg, log):
         p = Path(src)
         if not p.exists(): raise RuntimeError(f"file not found on this PC: {src}")
         raw = sup / f"sup_{bid}_{n}_raw{p.suffix.lower()}"; shutil.copy2(p, raw)
-    tag = tag if tag in ("", "FILE", "ILLUSTRATIVE", "GENERATED", "RECONSTRUCTION") else ""
+    # 2026-12-10: "STOCK · <site>" for a licensed free stock clip delivered by Muse (stock_exchange)
+    tag = tag if tag in ("", "FILE", "ILLUSTRATIVE", "GENERATED", "RECONSTRUCTION") or str(tag).startswith("STOCK · ") else ""
     # fit-and-render (default for your own media): the file is used as it is - no vision check, no AI animation, no substitute,
     # no rejection, no automatic pan / zoom / parallax. edit.layout fits it to the beat mechanically (trim, loop, freeze, speed,
     # segment) and Remotion renders it. Labelled YOUR FOOTAGE (video) / FILE (picture) unless you picked another label.

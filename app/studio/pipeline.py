@@ -116,6 +116,11 @@ def _backup(j, log):
             log("Backing up to Google Photos in the background (output/gphotos_backup.json, backup.log)")
     except Exception as e:
         log(f"Google Photos backup not queued ({type(e).__name__}: {str(e)[:120]})")
+    try:   # owner 2026-12-10: the job's ONE stock request batch to Muse (claude-exchange), pushed in the background
+        from . import stock_exchange, config as _cfg2
+        threading.Thread(target=stock_exchange.send, args=(_cfg2.load(), j.dir, log), daemon=True).start()
+    except Exception as e:
+        log(f"Stock requests not sent ({type(e).__name__}: {str(e)[:120]})")
     try:   # owner, 2026-11-12: every successfully finished video is also saved Private on his main YouTube channel
         from . import youtube_main
         youtube_main.queue(j.dir, delay=60)

@@ -120,6 +120,8 @@ DEFAULTS = {
     "auto_target_min": 15,            # Auto length: about this many minutes, longer only when essential (writer.length_target)
     "beat_clips": True,               # owner 2026-12-08: pieces = whole shots (beat clips), kept after the FFmpeg join for repairs
     "seam_variety": True,
+    "stock_exchange": True,   # owner 2026-12-10: beats stock could not fill go to Muse in one batch per job (claude-exchange)
+    "claude_exchange_dir": "F:/code/claude-exchange",
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures
     "web_stock": True,   # owner 2026-12-10: stock clips found by a private-window search engine query (web_stock.py), then the APIs             # owner 2026-12-10: beat changes zoom / whip / rotate / flash / slide in over the old shot
     "camera_energy": 1.6,             # owner 2026-12-10 "just slow pan zoom": rigid still moves travel this much faster / further

@@ -268,6 +268,12 @@ def provenance(job, kind, bid, role, rung, assets, log):
         records[bid] = {"role": role, "rung": rung, "assets": assets}
         _save(path, records)
     log(f"PROVENANCE {kind} {bid}: role={role}; rung={rung}; assets={json.dumps(assets)}")
+    if rung != "stock_exchange":   # owner 2026-12-10: a beat stock could not fill is asked of Muse with the job's one batch
+        try:
+            from . import stock_exchange
+            stock_exchange.note(job, kind, bid, rung, log)
+        except Exception:
+            pass
 
 
 def template_clip(ctx, name):
