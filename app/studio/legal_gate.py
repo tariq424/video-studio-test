@@ -25,6 +25,7 @@ from pathlib import Path
 
 FILL_MAX = 5.0    # the gap a source shot leaves is filled with a new picture at least this often
 MIN_PIECE = 1.5   # a source piece shorter than this is not worth showing: the fill takes the whole slot
+MIN_FILL = 1.5    # a fill shorter than this would blink on screen: the leftover joins a neighbouring own shot instead
 
 
 def third_party(bg):
@@ -272,6 +273,20 @@ def refill_cards(data, pub, job, log=print, done=None, probe=None, pool=None, at
     return n
 
 
+def _drop_blinks(bgs, b):
+    """Gap fills (legal_fill, not a card) shorter than MIN_FILL, made by the gate before 2026-12-09 -> (bgs without them, n)
+    or None. The slot's first bg is never dropped (the editor's slot frames hang on it)."""
+    keep, n = [], 0
+    for i, bg in enumerate(bgs):
+        a = float(bg.get("from") or 0)
+        e = float(bgs[i + 1].get("from") or 0) if i + 1 < len(bgs) else float(b.get("dur") or 0)
+        if (bg.get("legal_fill") and bg.get("type") != "graphic" and 0 < e - a < MIN_FILL and keep and i + 1 < len(bgs)
+                and "slot" not in bg):
+            n += 1; continue
+        keep.append(bg)
+    return (keep, n) if n else None
+
+
 def enforce(data, pub, job, cfg, log=print, done=None, probe=None):
     """Cap third-party clips (see the module note). -> seconds of third-party footage taken out."""
     done = done if done is not None else []
@@ -288,6 +303,10 @@ def enforce(data, pub, job, cfg, log=print, done=None, probe=None):
     pool, cut, used = None, 0.0, {bg.get("src") for b in data.get("beats") or [] for bg in b.get("bgs") or [] if bg.get("legal_fill")}
     for b in data.get("beats") or []:
         bgs = b.get("bgs") or []
+        blinks = _drop_blinks(bgs, b)
+        if blinks:   # an older gate's blink fill: removed here, so the cap below hands its time to a neighbour
+            b["bgs"] = bgs = blinks[0]
+            done.append((b.get("id"), "legal-source", f"{blinks[1]} blink fill(s) under {MIN_FILL:g}s folded into a neighbour"))
         out, changed = [], []
         for i, bg in enumerate(bgs):
             a = float(bg.get("from") or 0)
@@ -304,6 +323,23 @@ def enforce(data, pub, job, cfg, log=print, done=None, probe=None):
                 if bg.get("type") == "video" and bg.get("fit") != "portal" and not bg.get("seq"):
                     bg["fit"] = "portal"; changed.append("shown in the portal window")
                 out.append(bg); budget -= L; continue
+            if keep and L - keep < MIN_FILL:
+                # job 20261209_164758 smoke [flash]: a 4.6 s slot became 4.0 s evidence + a 0.6 s blink of another picture.
+                # The leftover goes to a neighbouring shot of our own instead: the one before runs longer (the source shot
+                # starts later), else the next one starts earlier; with neither, the evidence gives up time for a real fill.
+                prev = out[-1] if out else None
+                nxt = bgs[i + 1] if i + 1 < len(bgs) else None
+                own = lambda x: x is not None and not third_party(x) and not x.get("user")
+                if own(prev) or own(nxt):
+                    sb = dict(bg)
+                    if sb.get("type") == "video" and not sb.get("seq"): sb["fit"] = "portal"
+                    if own(prev): sb["from"] = round(a + L - keep, 3)
+                    else: nxt["from"] = round(a + keep, 3)
+                    out.append(sb); budget -= keep; cut += L - keep
+                    changed.append(f"{L:.1f}s source shot -> {keep:.1f}s evidence; the {L - keep:.1f}s left joins the "
+                                   f"{'shot before' if own(prev) else 'next shot'}")
+                    continue
+                keep = L - MIN_FILL if L - MIN_FILL >= MIN_PIECE else 0.0
             if keep:
                 sb = dict(bg)
                 if sb.get("type") == "video" and not sb.get("seq"): sb["fit"] = "portal"
