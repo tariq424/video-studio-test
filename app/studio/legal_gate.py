@@ -364,6 +364,33 @@ def enforce(data, pub, job, cfg, log=print, done=None, probe=None):
     return cut
 
 
+def fill_empty(data, pub, job, cfg, log=print, done=None, probe=None):
+    """2026-12-10 owner, Joe Kent Short 2:15 ("black screen showing source fired"): b9's source shot had no legal budget left
+    (0.0 s evidence + 18.2 s of our own), then short_variety._uncut took out those fills as face cutaways - the beat had
+    no picture at all and rendered 18 s of dark backdrop under its captions. A beat is never left empty: it gets our own
+    pictures (a new one every FILL_MAX s), a card only with nothing at all to show. -> beats filled."""
+    done = done if done is not None else []
+    pub, job = Path(pub), Path(job)
+    pool, atlas, n = None, None, 0
+    used = {bg.get("src") for b in data.get("beats") or [] for bg in b.get("bgs") or []}
+    for b in data.get("beats") or []:
+        dur = float(b.get("dur") or 0)
+        if b.get("id") == "end" or dur <= 0 or b.get("bgs"): continue
+        if pool is None:
+            from . import short_variety
+            try: pool = short_variety._pool(job, pub)
+            except Exception: pool = []
+            try: pool += _extra_pool(data, job, pub)
+            except Exception as x: log(f"  empty beat: own pictures not pooled ({str(x)[:100]})")
+            atlas = _atlas(cfg, pub, log)
+        k = max(1, math.ceil(dur / FILL_MAX)); step = dur / k
+        b["bgs"] = [_fill(b, j * step, step, pool, used, pub, probe, atlas) for j in range(k)]
+        b["bgs"][0]["from"] = 0.0; b["bgs"][0].pop("cut", None)
+        n += 1
+        done.append((b.get("id"), "empty-beat", f"no picture left in a {dur:.1f}s beat: {k} of our own filled it"))
+    return n
+
+
 def _stock_licenses(job):
     """{file name: {license, page, credit, author, src}} from the stock picks (footage.fill's footage.json files)."""
     out = {}

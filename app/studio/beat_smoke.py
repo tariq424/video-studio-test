@@ -30,6 +30,8 @@ CATALOG = {
     "stutter": ("2026-12-05: 24 fps footage put on the 30 fps timeline by repeating every 4th frame; slowed clips",
                 "scan: 10%+ of a moving shot's frames repeat (source_visuals.to30 blends 24/25 fps footage up to 30)"),
     "black-hole": ("2026-11/12: a missing or failed picture renders as black mid-beat", "scan: 0.2 s+ of black inside a beat"),
+    "empty-beat": ("2026-12-10 owner, Joe Kent Short 2:15: 'black screen showing source fired' - the legal gate left 0 s of "
+                   "evidence and the face rule took out its fills: 18 s with no picture", "guard: legal_gate.fill_empty; scan: a beat with no shot"),
     "blueprint": ("2026-12-04 Iran, 2026-12-05 AI reckoning: flat blueprint STAGE scenes, no shade, passed as fine",
                   "guarded where scenes are made (scene_beats.LOOKS has no blueprint; tests/test_fix39_source_first.py)"),
     "chart-illustrative": ("2026-12-05 'why did chart fail?': a chart marked illustrative was thrown away whole, even the numbers "
@@ -440,6 +442,12 @@ def guard(data, pub, log=print):
             if again: log(f"  legal gate (last word): {again:.0f}s of another creator's footage cut back after the cutaways")
         except Exception as e_:
             log(f"  legal gate (last word): skipped ({type(e_).__name__}: {str(e_)[:100]})")
+    if job is not None:   # 2026-12-10 Joe Kent Short b9: the gates above can leave a beat with no picture at all (empty-beat)
+        try:
+            from . import legal_gate, config as _c
+            legal_gate.fill_empty(data, pub, job, _c.load(), log, done, probe=lambda s: _probe(pub / s)[2])
+        except Exception as e_:
+            log(f"  empty beat: skipped ({type(e_).__name__}: {str(e_)[:100]})")
     if job is not None:   # owner 2026-12-07: every shot's source and license archived next to the job
         try:
             from . import legal_gate
@@ -530,6 +538,9 @@ def scan(mp4, data, log=print, only=None, report=True):
     e0 = max(s[4] for s in shots) if only else None
     diffs, lumas = _frames(mp4, a0, e0)
     bad = {}
+    for b in data.get("beats") or []:   # 2026-12-10 (empty-beat): a beat with no shot has nothing for measure() to look at
+        if b.get("id") != "end" and float(b.get("dur") or 0) > 0.3 and not b.get("bgs") and (not only or b.get("id") in only):
+            bad.setdefault(b.get("id"), []).append(("empty-beat", f"no picture for {float(b.get('dur') or 0):.1f}s"))
     for bid, i, bg, a, e in shots:
         for cid, detail in measure(diffs, lumas, a - a0, min(e - a0, len(diffs)), bg):
             bad.setdefault(bid, []).append((cid, f"shot {i}: {detail}"))

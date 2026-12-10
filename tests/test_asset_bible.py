@@ -97,5 +97,6 @@ def test_a_flow_scene_carries_the_look_of_the_bible_entity_it_names():
     bible = {"entities": [{"id": "character_x", "kind": "character", "name": "Steve Eisman", "words": ["eisman"], "look": "greying hair, glasses"},
                           {"id": "location_dc", "kind": "location", "name": "data centers", "words": ["data center"], "look": "server halls"}]}
     p = ab.with_look(bible, "Eisman says the data center boom is debt.", "A man at a desk.")
-    assert p.startswith("A man at a desk.") and "Steve Eisman: greying hair, glasses" in p and "data centers: server halls" in p
+    # 2026-12-10: a real person (no picture, by rule) gets their look without their name - never a likeness request
+    assert p.startswith("A man at a desk.") and "greying hair, glasses" in p and "Eisman" not in p and "data centers: server halls" in p
     assert ab.with_look(bible, "Moody's projects a shortfall.", "A chart.") == "A chart."

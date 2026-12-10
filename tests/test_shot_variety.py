@@ -24,7 +24,7 @@ def test_a_long_still_becomes_sub_shots_with_hard_cuts():
 
 
 def test_a_short_clip_plays_at_real_speed_with_punch_in_angles_never_slowed_or_frozen():
-    d = _tl([{"type": "video", "src": "vid/a.mp4", "from": 0, "rate": 0.6, "freezeAt": 9.88}])
+    d = _tl([{"type": "video", "src": "vid/a.mp4", "from": 0, "rate": 0.6, "freezeAt": 9.88, "tag": "STOCK · Pexels"}])
     cutting.split(d, 4.0, lambda s: 6.0)
     bgs = d["beats"][0]["bgs"]
     assert len(bgs) >= 3 and all(b["rate"] == 1.0 and "freezeAt" not in b for b in bgs)

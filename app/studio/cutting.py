@@ -65,6 +65,17 @@ def split(data, sub_secs, clip_len, log=print):
                     out.append(nb)
                 added += n - 1
                 continue
+            # 2026-12-10 owner, Joe Kent explainer 1:03 ("is the double exposure intentional? ... definite judder"): an 8 s motion
+            # graphic in a 13.4 s slot was replayed from 1.86 s and 0.68 s, each replay dissolving in over the clip still playing
+            # - the same animation twice at once ("ATTACK ATTACK"), jumping back. Only footage (a tagged clip: source, stock,
+            # archive, Flow/Veo...) is re-cut into angles; a rung's own render (untagged: motion, STAGE) plays once and holds.
+            if clip_ok(bg) and not bg.get("tag"):   # a rung's own render: real speed, once, its last frame held
+                d = float(clip_len(bg["src"]) or 0)
+                nb = dict(bg); nb["rate"] = 1.0
+                left = d - float(bg.get("start") or 0)
+                if d > 0 and left < dur + 0.15: nb["freezeAt"] = round(max(0.1, left - 0.12), 2)
+                elif d > 0: nb.pop("freezeAt", None)
+                out.append(nb); continue
             if clip_ok(bg):
                 d = float(clip_len(bg["src"]) or 0)
                 nb = dict(bg); nb.pop("freezeAt", None); nb["rate"] = 1.0   # real speed, never frozen

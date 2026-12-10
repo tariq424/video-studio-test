@@ -103,14 +103,27 @@ def _has(vo, w):
     return re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", vo.lower()) is not None
 
 
+def shot_names(e, shot):
+    """True when a beat's written shot is about this bible entity (or there is no written shot). People pass: their beats
+    are about them whatever the shot says (and real people only ever show as source stills)."""
+    if e.get("kind") == "character" or not str(shot or "").strip(): return True
+    words = list(e.get("words") or []) + [str(e.get("name") or "")]
+    return any(_has(shot, w) for w in words if w and len(w) >= 3)
+
+
 def with_look(bible, vo, prompt):
     """A scene prompt with the look of the bible person/place its line names, so a Flow picture matches the bible."""
     out, seen = str(prompt or "").strip(), set()
-    for e in (bible or {}).get("entities", []):
+    for e in (bible or {}).get("looks") or (bible or {}).get("entities", []):
         if e["id"] in seen or not e.get("look") or not any(_has(vo or "", w) for w in e.get("words", [])):
             continue
         seen.add(e["id"])
-        out += f" {e.get('name') or e['id']}: {e['look']}"
+        if e.get("kind") == "character" and not e.get("file"):
+            # a real person with no picture: their age / build / clothes so the stand-in fits the story, never their name
+            # (a name asks Flow for a likeness - owner 2026-12-04: real people are never AI lookalikes)
+            out += f" The person in frame (not a likeness of anyone real): {e['look']}"
+        else:
+            out += f" {e.get('name') or e['id']}: {e['look']}"
     return out
 
 
@@ -176,6 +189,9 @@ def load(job):
         b = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    # 2026-12-10 (Joe Kent s1_4: Flow drew an elderly woman for Heather, "late 30s to early 40s"): real people never get a
+    # picture, so dropping pictureless entities also dropped their looks - with_look reads every entity's look from "looks"
+    b["looks"] = [e for e in b.get("entities", []) if e.get("look")]
     b["entities"] = [e for e in b.get("entities", []) if e.get("file") and (Path(job) / e["file"]).is_file()]
     return b
 

@@ -169,3 +169,21 @@ def test_cards_over_a_whole_frame_source_clip_move_above_it(tmp_path):
     assert [bool(g.get("top")) for g in b["graphics"]] == [True, False]   # owner: "move them above it"
     assert [bool(i.get("top")) for i in b["icons"]] == [True, False]
     assert any(c == "card-over-source" for _, c, _ in done)
+
+
+def test_empty_beat_is_filled_and_scanned(tmp_path, monkeypatch):
+    """2026-12-10 Joe Kent Short b9: 0 s of evidence left, then its fills taken out as face cutaways -> 18 s, no picture."""
+    from studio import legal_gate, short_variety
+    pub = tmp_path / "short" / "public"; (pub / "img").mkdir(parents=True)
+    (pub / "img" / "a.jpg").write_bytes(b"x")
+    item = {"root": str(pub), "src": "img/a.jpg", "kind": "flow", "type": "image", "tag": "GENERATED", "words": {"wife"}, "beat": None}
+    monkeypatch.setattr(short_variety, "_pool", lambda job, pub: [dict(item)])
+    monkeypatch.setattr(legal_gate, "_extra_pool", lambda data, job, pub: [])
+    monkeypatch.setattr(legal_gate, "_atlas", lambda cfg, pub, log: None)
+    data = {"beats": [{"id": "b9", "start": 0, "dur": 18.2, "bgs": []}, {"id": "end", "dur": 2, "bgs": []}]}
+    done = []
+    assert legal_gate.fill_empty(data, pub, tmp_path, {}, lambda m: None, done) == 1
+    bgs = data["beats"][0]["bgs"]
+    assert len(bgs) == 4 and bgs[0]["from"] == 0.0 and all(bg["src"] == "img/a.jpg" for bg in bgs)
+    assert done[0][1] == "empty-beat" and "empty-beat" in beat_smoke.CATALOG
+    assert data["beats"][1]["bgs"] == []   # the end card is not a picture beat

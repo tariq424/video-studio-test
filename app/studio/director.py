@@ -745,6 +745,8 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                "src_mp4": render._source_video(job)}
         ctx["render_unreal"] = lambda c: template_clip(c, "unreal")
         ent = asset_bible.match(bible, vo)
+        if ent and not asset_bible.shot_names(ent, visual.get("template_prompt") or visual.get("prompt") or ""):
+            ent = None   # 2026-12-10 Joe Kent: the weapon's radio still, wrapped on STAGE meshes of unrelated shots, failed 6 renders
         if ent: ctx["seed"], ctx["seed_kind"], ctx["seed_name"] = str(job / ent["file"]), ent["kind"], ent.get("name") or ent.get("id")   # video seed + Atlas photo board
         # the place stands behind the STAGE scene: the one this line names, else the one its section names, else the
         # video's main place (test 2026-12-02: "a single one costs ten billion" and the Moody's line never said "data
@@ -972,6 +974,12 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                     ent = asset_bible.match(bible, vo)
                     if not ent:
                         return "skipped", "no Asset Bible entity in this line", None
+                    # 2026-12-10 owner, Joe Kent explainer 1:45 ("this definitely does not look like a woman sitting in her dim
+                    # living room"): the line said "directed energy", so the weapon's still (a hooded man with a radio) took a
+                    # beat whose own shot was the woman. A thing or place still is shown only when the beat's shot is about it.
+                    shot = str(visual.get("template_prompt") or visual.get("prompt") or "")
+                    if not asset_bible.shot_names(ent, shot):
+                        return "skipped", f"{ent['id']}: this beat's shot is about something else ({shot[:60]})", None
                     ang = roadmap.angle(rm, bid) if rm else None   # the roadmap's angle (they rotate: a new shot each time)
                     pic, key = asset_bible.angle_file(job, ent, ang), f"{ent['id']}@{ang or 'main'}"
                     # test 2026-12-02: the data center still ran 30 s across s0_0, s1_0, s1_1 and Eisman's 30 s across s2_1..s4_0,
