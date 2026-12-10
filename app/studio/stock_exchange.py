@@ -266,8 +266,14 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
                     log(f"Stock results {job.name} {e['beat']}: Muse's clip ({res.get('source')}, {res.get('page_url')}) spliced in")
                     close["spliced"] = True
                 except Exception as x:
+                    tries = int(e.get("tries") or 0) + 1
                     close.update(spliced=False, error=str(x)[:200])
-                    log(f"Stock results {job.name} {e['beat']}: splice failed ({str(x)[:120]}); the fallback stays")
+                    if tries < 3:   # a passing trouble (GPU, a locked file): the next idle poll tries again, 3 times in all
+                        with _lock:
+                            led = _read(job); led["requests"][rid]["tries"] = tries; _write(job, led)
+                        log(f"Stock results {job.name} {e['beat']}: splice failed ({str(x)[:120]}); try {tries} of 3")
+                        continue
+                    log(f"Stock results {job.name} {e['beat']}: splice failed 3 times ({str(x)[:120]}); the fallback stays")
             else:
                 close.update(spliced=False, error=why)
                 log(f"Stock results {job.name} {e['beat']}: delivered file rejected ({why}); the fallback stays")
