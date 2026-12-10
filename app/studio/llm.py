@@ -44,6 +44,21 @@ class LocalServer:
         try: requests.post(self.url + "/api/generate", json={"model": self.model, "keep_alive": 0}, timeout=30)
         except Exception: pass
 
+def release_ollama(cfg, log=print):
+    """Job 20261210_010852: the vision judge (keep_alive 5 m) still held ~10 GB of VRAM and ~5 GB of RAM when the explainer render
+    started; the first two pieces timed out and free RAM fell to 2 GB. Every Remotion render starts by unloading whatever Ollama
+    still holds (keep_alive 0). -> names unloaded."""
+    url = str(cfg.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
+    try: loaded = [m.get("name") or m.get("model") for m in requests.get(url + "/api/ps", timeout=5).json().get("models") or []]
+    except Exception: return []
+    out = []
+    for name in [n for n in loaded if n]:
+        try: requests.post(url + "/api/generate", json={"model": name, "keep_alive": 0}, timeout=30); out.append(name)
+        except Exception: pass
+    if out: log(f"  freed the GPU before the render: unloaded {', '.join(out)} from Ollama")
+    return out
+
+
 class LLM:
     def __init__(self, cfg, log, stop=None):
         self.cfg, self.log, self.stop_evt = cfg, log, stop

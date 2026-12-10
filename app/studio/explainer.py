@@ -727,6 +727,8 @@ def piece_flags(flags, cfg, k_now):
 
 def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdir=None):
     """`pub` / `cdir`: the public folder and the pieces folder (default: the explainer's; the Short passes its own)."""
+    from . import llm
+    llm.release_ollama(cfg, log)   # 2026-12-10: a vision model left loaded starved the first pieces (VRAM + RAM)
     import shutil, threading
     from collections import Counter
     from . import short

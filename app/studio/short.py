@@ -1823,6 +1823,8 @@ def do_render(job, plan, cfg, meta, log, stop):
     out_dir = job / "output"; out_dir.mkdir(exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9]+", "_", plan["title"]).strip("_")[:60] or "short"
     out = out_dir / f"{safe}_short.mp4"; tmp = out_dir / "_short_rendering.mp4"
+    from . import llm
+    llm.release_ollama(cfg, log)   # 2026-12-10: free the GPU / RAM a vision model still holds before Remotion starts
     flags = render_flags(cfg, log, job); conc = int(flags[0].split("=")[1])
     cmd = [_npx(), "remotion", "render", "src/Root.tsx", "Teaser", str(tmp), f"--public-dir={job / 'short' / 'public'}",
            *flags, "--jpeg-quality=95", "--crf=16", "--log=info", f"--gl={_gl(cfg)}"]
