@@ -134,6 +134,21 @@ def _entry(job, kind, bid, shot, vo, queries, fallback):
             "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_stock.mp4")}
 
 
+def _filled_in_plan(job):
+    """Beats our own plan-stage stock search already filled (the Short's stock picks, the explainer's prefetch 'found'):
+    Muse is only asked for what that search could not find. -> {(kind, beat id)}"""
+    out = set()
+    try:
+        for bid, picks in json.loads((job / "short" / "stock" / "pick.json").read_text(encoding="utf-8")).items():
+            if picks: out.add(("short", bid))
+    except (OSError, ValueError, AttributeError): pass
+    try:
+        for bid, st in (json.loads((job / "build" / "stock_prefetch.json").read_text(encoding="utf-8")).get("beats") or {}).items():
+            if st == "found": out.add(("long", bid))
+    except (OSError, ValueError, AttributeError): pass
+    return out
+
+
 def plan_requests(job):
     """owner 2026-12-10 ("don't blindly ask for stock ... physics, a germ spread, charts, graphics which can be animated don't
     go to koda"): the beats the media plan judged STOCK, with its search term. No media plan: every picture beat except source
@@ -141,8 +156,9 @@ def plan_requests(job):
     from . import media_plan
     job = Path(job); out = []
     planned = (job / "build" / media_plan.FILE).is_file()
+    filled = _filled_in_plan(job)
     for b in media_plan.beats_of(job):
-        if b["source"]: continue
+        if b["source"] or (b["kind"], b["id"]) in filled: continue
         e = media_plan.use(job, b["kind"], b["id"]) if planned else None
         if planned and (not e or e.get("use") != "stock"): continue
         r = _entry(job, b["kind"], b["id"], b["shot"], b["vo"], ([e["query"]] if e and e.get("query") else []) + b["queries"], "planned")
@@ -151,7 +167,8 @@ def plan_requests(job):
 
 
 def send_plan(cfg, job, log=print):
-    """At the end of planning: the job's ONE batch, every beat at once, so Muse works while the job renders. Never raises."""
+    """At the end of planning, after our own stock search: the job's ONE batch - the stock beats that search left empty - so
+    Muse works while the job renders. Never raises."""
     try:
         if not on(cfg): return None
         reqs = plan_requests(job)
@@ -472,6 +489,67 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
     return done
 
 
+# owner 2026-12-10 ("sometimes koda may not respond because its helper may die ... try to start the helper"): Koda's PC
+# Helper (scheduled task "PC Helper", F:/code/pc-helper/pc-helper.ps1) writes jobs-repo/heartbeat.txt every loop, but not
+# while it runs one of Koda's jobs. Dead = the task is not running, or the heartbeat is stale with no helper job running.
+# Then the task is started again (schtasks /Run; a hung Running task is /End-ed first) - no admin, no UAC, no process kill;
+# F:/scripts/Fix_Koda_Helper.bat (self-elevates, kills, pause) stays the owner's manual last resort.
+_helper = {"t": 0.0, "woke": 0.0}
+
+
+def _ps(cmd, timeout=30):
+    p = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True, timeout=timeout)
+    return (p.stdout or "").strip()
+
+
+def helper_state(cfg):
+    """-> (alive: bool, why: str). Never raises (an unreadable state counts as alive: never wake on a guess)."""
+    try:
+        task = cfg.get("koda_helper_task", "PC Helper")
+        q = subprocess.run(["schtasks", "/Query", "/TN", task, "/FO", "LIST"], capture_output=True, text=True, timeout=30)
+        m = re.search(r"Status:\s*(\S+)", q.stdout or "")
+        if q.returncode != 0 or not m: return True, f"task {task!r} not readable"
+        if m.group(1).lower() != "running": return False, f"task {task!r} is {m.group(1)}"
+        hb = Path(cfg.get("koda_helper_heartbeat", "F:/code/pc-helper/jobs-repo/heartbeat.txt"))
+        age = (time.time() - hb.stat().st_mtime) / 60 if hb.exists() else 1e9
+        limit = float(cfg.get("koda_helper_stale_min", 30))
+        if age <= limit: return True, f"heartbeat {age:.0f} min old"
+        if _ps("@(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'pc-helper.jobs-repo.jobs' }).Count") not in ("", "0"):
+            return True, f"heartbeat {age:.0f} min old, but it is running one of Koda's jobs"
+        return False, f"heartbeat {age:.0f} min old and no job running"
+    except Exception as e:
+        return True, f"not checked ({type(e).__name__})"
+
+
+def _open_requests(jobs_dir, days=3):
+    for led in Path(jobs_dir).glob("*/build/" + LEDGER):
+        try:
+            if time.time() - led.stat().st_mtime > days * 86400: continue
+            d = json.loads(led.read_text(encoding="utf-8"))
+            if d.get("sent") and any(not e.get("closed") for e in (d.get("requests") or {}).values()): return True
+        except (OSError, ValueError): continue
+    return False
+
+
+def check_helper(cfg, jobs_dir, log=print, every=600, rewake=3600):
+    """While Muse has open requests: every 10 min, check the helper; dead -> start its task (at most once an hour)."""
+    if time.time() - _helper["t"] < every or not on(cfg): return None
+    _helper["t"] = time.time()
+    if not _open_requests(jobs_dir): return None
+    alive, why = helper_state(cfg)
+    if alive: return True
+    if time.time() - _helper["woke"] < rewake:
+        log(f"Koda's helper still looks dead ({why}); started it within the hour - run F:/scripts/Fix_Koda_Helper.bat"); return False
+    _helper["woke"] = time.time()
+    task = cfg.get("koda_helper_task", "PC Helper")
+    if "heartbeat" in why:   # the task says Running but its loop is hung: end that task (only it; no process kill) first
+        subprocess.run(["schtasks", "/End", "/TN", task], capture_output=True, text=True, timeout=30); time.sleep(2)
+    r = subprocess.run(["schtasks", "/Run", "/TN", task], capture_output=True, text=True, timeout=30)
+    log(f"Koda's helper looked dead ({why}): " + ("its task was started again" if r.returncode == 0 else
+        f"could not start its task ({(r.stderr or r.stdout).strip()[:100]})"))
+    return False
+
+
 def watch(studio, cfg_load, jobs_dir_fn, every=60):
     """Server thread: poll every `every` s while Studio is idle (no job running or queued)."""
     def idle():
@@ -481,6 +559,10 @@ def watch(studio, cfg_load, jobs_dir_fn, every=60):
         except Exception: return False
     def loop():
         while True:
+            try:
+                check_helper(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True))
+            except Exception as e:
+                print(f"Koda helper check: {type(e).__name__}: {str(e)[:120]}", flush=True)
             try:
                 if idle():
                     poll(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True), busy=lambda: not idle())

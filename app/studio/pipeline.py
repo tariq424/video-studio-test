@@ -106,16 +106,27 @@ _slocks, _slocks_lk = {}, threading.Lock()
 def _state_lock(d):
     with _slocks_lk: return _slocks.setdefault(str(d), threading.RLock())
 
+def _send_plan_batch(j, cfg, log):
+    """owner 2026-12-10 ("don't blindly ask for stock"): Muse's ONE batch goes out once our own plan-stage stock search is
+    done, carrying only the stock beats it left empty. In the background; never fails the job."""
+    try:
+        from . import stock_exchange
+        threading.Thread(target=stock_exchange.send_plan, args=(cfg, j.dir, log), daemon=True).start()
+    except Exception as e_:
+        log(f"Stock requests not sent ({str(e_)[:100]})")
+
+
 def _plan_long_stock(j, mode, cfg, log, stop):
     """owner 2026-12-10 ("everything must be done in the planned stage"): the explainer's stock is searched here too, beside the
     Short's (the planned stock beats only); its walk later only picks. Never fails the Short."""
-    if "broll" not in stages_for(mode) or cfg.get("short_stock_on_demand", False): return
-    try:
-        from . import director
-        director.stock_prefetch(cfg, j.dir, j.plan(), None, log, stop)
-    except Exception as e:
-        if str(e) == "cancelled": raise
-        log(f"  explainer stock in the plan skipped ({str(e)[:120]}); its walk searches nothing and goes down the rungs")
+    if "broll" in stages_for(mode) and not cfg.get("short_stock_on_demand", False):
+        try:
+            from . import director
+            director.stock_prefetch(cfg, j.dir, j.plan(), None, log, stop)
+        except Exception as e:
+            if str(e) == "cancelled": raise
+            log(f"  explainer stock in the plan skipped ({str(e)[:120]}); its walk searches nothing and goes down the rungs")
+    _send_plan_batch(j, cfg, log)
 
 
 def _backup(j, log):
@@ -785,11 +796,8 @@ class Studio:
                     media_plan.plan(cfg, j.dir, log)
                 except Exception as e_:
                     log(f"Media plan not made ({str(e_)[:100]}); the older ladder order applies")
-                try:
-                    from . import stock_exchange
-                    threading.Thread(target=stock_exchange.send_plan, args=(cfg, j.dir, log), daemon=True).start()
-                except Exception as e_:
-                    log(f"Stock requests not sent ({str(e_)[:100]})")
+                # Muse's batch waits for our own plan-stage stock search (after short_stock / in the explainer's broll plan)
+                if not {"short_stock", "broll"} & set(stages_for(mode)): _send_plan_batch(j, cfg, log)
             if not cfg.get("own_source") and _owner_channel(j, cfg):   # a source from the owner's own channel is his video
                 cfg["own_source"] = True; j.save(own_source=True); log("  the source is from your own channel: treated as your own video")
             if cfg.get("own_source"):

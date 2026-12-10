@@ -135,3 +135,60 @@ def test_short_stock_search_skips_beats_planned_for_animation(tmp_path, monkeypa
                                          encoding="utf-8")
     assert mp.use(job, "short", "b8")["use"] == "animate" and mp.use(job, "short", "b10")["query"] == "harbor cranes"
     assert mp.use(job, "short", "zz") is None
+
+
+def test_muse_is_only_asked_for_stock_beats_our_search_left_empty(tmp_path):
+    job = _job(tmp_path)
+    (job / "build" / mp.FILE).write_text(json.dumps({"long": {"s1": {"use": "stock", "query": "port"}, "s2": {"use": "stock"}},
+                                                     "short": {"b8": {"use": "stock"}, "b10": {"use": "stock"}}}), encoding="utf-8")
+    (job / "build" / "stock_prefetch.json").write_text(json.dumps({"beats": {"s1": "found", "s2": "nothing suitable"}}),
+                                                       encoding="utf-8")
+    (job / "short" / "stock").mkdir(); (job / "short" / "stock" / "pick.json").write_text(json.dumps({"b8": [{"id": "px1"}],
+                                                                                                    "b10": []}), encoding="utf-8")
+    # s1 found by our search, b8 picked; s2 is a figures beat (never Muse): only b10 goes out
+    assert {r["request_id"] for r in sx.plan_requests(job)} == {f"{job.name}_short_b10"}
+
+
+def test_dead_helper_task_is_started_again_never_killed(tmp_path, monkeypatch):
+    led = tmp_path / "j1" / "build"; led.mkdir(parents=True)
+    (led / sx.LEDGER).write_text(json.dumps({"sent": {"batch_id": "x"}, "requests": {"r1": {}}}), encoding="utf-8")
+    ran = []
+    class P:
+        def __init__(self, out, rc=0): self.stdout, self.stderr, self.returncode = out, "", rc
+    def run(cmd, **k):
+        ran.append(cmd[:2]); return P("Status:  Ready\n") if "/Query" in cmd else P("SUCCESS")
+    monkeypatch.setattr(sx.subprocess, "run", run)
+    monkeypatch.setattr(sx, "on", lambda cfg: True)
+    sx._helper.update(t=0.0, woke=0.0)
+    logs = []
+    assert sx.check_helper({}, tmp_path, log=logs.append) is False
+    assert ["schtasks", "/Run"] in ran and ["schtasks", "/End"] not in ran and "started again" in logs[-1]
+    assert sx.check_helper({}, tmp_path, log=logs.append) is None          # checked at most every 10 min
+    sx._helper.update(t=0.0)
+    sx.check_helper({}, tmp_path, log=logs.append)
+    assert ran.count(["schtasks", "/Run"]) == 1 and "Fix_Koda_Helper" in logs[-1]   # once an hour; then the owner's .bat
+
+
+def test_a_busy_helper_with_an_old_heartbeat_is_alive(tmp_path, monkeypatch):
+    hb = tmp_path / "heartbeat.txt"; hb.write_text("alive"); import os; os.utime(hb, (0, 0))
+    class P:
+        stdout, stderr, returncode = "Status: Running\n", "", 0
+    monkeypatch.setattr(sx.subprocess, "run", lambda *a, **k: P())
+    monkeypatch.setattr(sx, "_ps", lambda c, timeout=30: "1")
+    assert sx.helper_state({"koda_helper_heartbeat": str(hb)})[0] is True
+    monkeypatch.setattr(sx, "_ps", lambda c, timeout=30: "0")
+    assert sx.helper_state({"koda_helper_heartbeat": str(hb)})[0] is False
+
+
+def test_a_hung_helper_task_is_ended_then_started(tmp_path, monkeypatch):
+    led = tmp_path / "j1" / "build"; led.mkdir(parents=True)
+    (led / sx.LEDGER).write_text(json.dumps({"sent": {"batch_id": "x"}, "requests": {"r1": {}}}), encoding="utf-8")
+    ran = []
+    class P:
+        def __init__(self, out): self.stdout, self.stderr, self.returncode = out, "", 0
+    monkeypatch.setattr(sx.subprocess, "run", lambda cmd, **k: ran.append(cmd[:2]) or P("Status: Running\n"))
+    monkeypatch.setattr(sx, "_ps", lambda c, timeout=30: "0")
+    monkeypatch.setattr(sx, "on", lambda cfg: True)
+    sx._helper.update(t=0.0, woke=0.0)
+    sx.check_helper({"koda_helper_heartbeat": str(tmp_path / "none.txt")}, tmp_path, log=lambda m: None)
+    assert ran[-2:] == [["schtasks", "/End"], ["schtasks", "/Run"]]

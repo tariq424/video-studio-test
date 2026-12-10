@@ -768,6 +768,11 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
         except Exception as e:
             if str(e) == "cancelled": raise
             log(f"  stock prefetch skipped ({str(e)[:120]})")
+    try:   # Muse's ONE batch: the stock beats our own search left empty (a no-op when the Short's plan already sent it)
+        from . import stock_exchange
+        threading.Thread(target=stock_exchange.send_plan, args=(cfg, job, log), daemon=True).start()
+    except Exception as e:
+        log(f"  stock requests not sent ({str(e)[:100]})")
     # owner 2026-12-05: a beat that has spent its budget failing rungs goes straight to its ready backup (the 8 h jobs ground
     # down the ladder beat after beat). Only time spent IN rungs counts - never the wait for the one Flow message.
     budget_s, spent = float(cfg.get("beat_budget_min", 8)) * 60, {}
