@@ -472,7 +472,8 @@ def build(job, plan, cfg, log, stop=lambda: False):
     fl.append("".join(f"[a{i}]" for i in range(len(audio_parts))) + f"concat=n={len(audio_parts)}:v=0:a=1,apad,atrim=duration={total:.3f},"
               + media.VOICE_FX + "[out]")
     media.ff(*ins, "-filter_complex", ";".join(fl), "-map", "[out]", "-ar", 48000, pub / "voice.wav")
-    data = {"audio": "voice.wav", "total": round(total, 3), "tag": "", "beats": beats, "w": W, "h": H, "progress": False}
+    data = {"audio": "voice.wav", "total": round(total, 3), "tag": "", "beats": beats, "w": W, "h": H, "progress": False,
+            "seams": "varied" if cfg.get("seam_variety", True) else "dissolve"}   # owner 2026-12-10 "add variety"
     if cfg.get("shot_cuts", True):   # owner 2026-11-29: stills cut into sub-shots with different moves; clips at real speed
         from . import cutting
         cutting.split(data, float(cfg.get("shot_secs_long", 4.0)), lambda src: media.dur(pub / src) or 0, log)

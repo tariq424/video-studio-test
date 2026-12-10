@@ -50,6 +50,9 @@ RETRY_PAUSE = 5.0
 # beat, not that the engine is broken: it never counts toward the breakdown limits above, only toward its own, longer streak.
 QUALITY = re.compile(r"^bad (3D )?render:")
 QUALITY_STREAK_N = 6
+# job 20261210_010852: three.js said "no 3D scene fits" for two beats about a named person (the right call) and a timeout made
+# it a 3rd failure in a row -> off for the job. A rung declining a beat it can't show is a decision, not a breakdown.
+DECLINED = re.compile(r"^no (3D )?(scene|fit)|NO FIT|not a fit", re.I)
 RETRY_IF_UNDER = 120.0
 
 
@@ -88,6 +91,8 @@ class Guard:
             if ok:
                 self.fired[name] += 1; self.streak[name] = 0; self.streak_secs[name] = 0; self.qstreak[name] = 0
                 return None
+            if DECLINED.search(str(why or "")):
+                return None   # counted neither way: the streak of real failures stays where it was
             if QUALITY.search(str(why or "")):
                 self.qstreak[name] += 1
                 if name in NEVER_OFF or name in self.off or self.qstreak[name] < QUALITY_STREAK_N:

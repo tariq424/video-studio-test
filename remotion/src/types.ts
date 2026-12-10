@@ -33,4 +33,6 @@ export type TeaserProps = {
   beats: Beat[];
   w?: number; h?: number;   // explainer: 1920 x 1080 (default: the Short's 1080 x 1920)
   progress?: boolean;       // the top progress bar (Shorts); off for the explainer
+  seams?: "varied" | "dissolve";   // owner 2026-12-10 "add variety": beat changes get varied transitions (default dissolve:
+                                   // timelines made before keep their look when a slot is spliced)
 };
