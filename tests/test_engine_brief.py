@@ -73,3 +73,13 @@ def test_a_second_rejection_drops_to_the_next_rung(tmp_path, monkeypatch):
 def test_a_flat_picture_rung_is_not_rebriefed(tmp_path, monkeypatch):
     got, calls, _ = _walk(tmp_path, monkeypatch, [(False, "bad render: mostly big text, no scene"), (True, "")], name="ai_image")
     assert calls == ["ai_image", "card"]
+
+
+def test_a_narration_figure_is_not_forced_onto_a_screen_the_idea_does_not_show():
+    # job 20261210_010852 b8: "16" from the narration put a big screen over the house the shot was about
+    raw = {"look": "model", "objects": [{"kind": "building", "label": "House"}, {"kind": "box"}]}
+    house = "An aerial view of a quiet suburban street of houses at night"
+    c = scene_beats.clean(raw, 6, "Kent says 16 officers reported the same symptoms", idea=house)
+    assert "screen" not in [o["kind"] for o in c["objects"]]
+    c = scene_beats.clean(raw, 6, "Kent says 16 officers reported the same symptoms", idea="A big screen showing the count of officers")
+    assert any(o["kind"] == "screen" and "16" in o.get("text", "") for o in c["objects"])

@@ -204,7 +204,7 @@ def clean(content, duration, narration="", portrait=False, idea=None):
     if not out["objects"]:
         raise ValueError("no object the scene template can draw")
     _one_label_each(out["objects"], portrait)
-    return _setting(_fill_frame(out, narration, duration, portrait), narration)
+    return _setting(_fill_frame(out, narration, duration, portrait, idea), narration)
 
 
 def _one_label_each(objs, portrait):
@@ -259,7 +259,11 @@ def figure_label(narration):
     return None
 
 
-def _fill_frame(out, narration, duration, portrait):
+SHOWS_FIGURE = re.compile(r"\b(screen|display|monitor|number|figure|digits?|chart|graph|counter|scoreboard|percent|statistic|"
+                          r"data|dashboard|readout|price|total)s?\b", re.I)
+
+
+def _fill_frame(out, narration, duration, portrait, idea=None):
     """Owner 2026-12-02: the Moody's glass scene was a blurred wall for its first second, then a thin line, a small tick and
     a question mark, and never showed the $120B it was about. Every scene now:
       - has its first object up by 0.4 s (later ones keep their order and spacing);
@@ -267,6 +271,11 @@ def _fill_frame(out, narration, duration, portrait):
       - shows the line's headline figure on a screen when no object prints it."""
     objs = out["objects"]
     fig = None if out.get("room") else figure_label(narration)   # a place shows the place, not a figure on a screen
+    # job 20261210_010852 b7/b8: a house / an aerial street got a big "16" screen from a number in the narration, and the 3D
+    # check rejected both tries. The figure goes on a screen only when the visual idea shows a figure (or prints it).
+    if fig and idea is not None:
+        d = re.sub(r"[^\d]", "", fig)
+        if not SHOWS_FIGURE.search(idea) and not (d and d in re.sub(r"[^\d]", "", idea)): fig = None
     digits = lambda t: re.sub(r"[^\d.]", "", str(t or ""))
     shown = any(o["kind"] == "bars" or (o["kind"] == "screen" and fig and digits(fig) and digits(fig) == digits(o.get("text"))) for o in objs)
     for o in objs:   # the AI's "120B" for a $120B line: printed the house way, once
