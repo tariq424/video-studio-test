@@ -42,4 +42,11 @@ def _no_real_atlas(monkeypatch, request):
             monkeypatch.setattr(open_fill, "prefetch", lambda *a, **k: 0)
         except Exception:
             pass
+    # 2026-12-10: the private-window stock search opens a real browser; only its own tests touch web_stock
+    if "web_stock" not in str(request.node.fspath):
+        try:
+            from studio import footage as _ft
+            monkeypatch.setattr(_ft, "cfg_web_stock", lambda: False)
+        except Exception:
+            pass
     yield

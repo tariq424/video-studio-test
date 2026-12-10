@@ -31,7 +31,7 @@ GAP_S = 6.0        # seconds between two searches
 BLOCK_H = 6.0      # a human check: no searches for this long
 PER_SITE = 4       # clips taken from each site's results
 _lock = threading.Lock()
-_state = {"last": 0.0, "blocked_until": 0.0}
+_state = {"last": 0.0, "blocked_until": 0.0, "rr": 0}
 
 
 def real_url(h):
@@ -97,41 +97,52 @@ def _search(queries, log, timeout_s=45):
     return found
 
 
+def _clips(site, hrefs, q, orient, log, want_long_side, keys):
+    """One site's results -> candidates fetched by id from its API (else the site's matched search term through its API)."""
+    from . import footage
+    got = []
+    for cid in clip_ids(hrefs, site)[:PER_SITE]:
+        try:
+            if site == "pexels.com":
+                r = footage._get(f"https://api.pexels.com/videos/videos/{cid}", log, headers={"Authorization": keys["PEXELS_API_KEY"]})
+                c = footage.pexels_cand(r.json(), orient, q, want_long_side) if r is not None and r.status_code == 200 else None
+            else:
+                r = footage._get("https://pixabay.com/api/videos/", log, {"key": keys["PIXABAY_API_KEY"], "id": cid})
+                hits = (r.json().get("hits") or []) if r is not None and r.status_code == 200 else []
+                c = footage.pixabay_cand(hits[0], orient, q, want_long_side) if hits else None
+        except Exception as e:
+            log(f"  web stock {site} {cid}: {str(e)[:80]}"); c = None
+        if c:
+            c["via"] = f"web search ({site})"; got.append(c)
+    if not got:   # no single clip in the results: the term the engine matched on that site, through its API search
+        for t in terms(hrefs, site)[:1]:
+            fn = footage.pexels if site == "pexels.com" else footage.pixabay
+            got = [dict(c, via=f"web search term '{t}' ({site})") for c in fn(t, orient, log, want_long_side)[:PER_SITE]]
+    return got
+
+
 def find(q, orient, log, want_long_side, sites=SITES):
-    """Stock candidates for one query (the footage.py candidate format), search-engine curated, best first. [] on any trouble."""
+    """Stock candidates for one query (the footage.py candidate format), search-engine curated, best first. [] on any trouble.
+    owner 2026-12-10 ("don't just rely on Pexels ... rotate the target stock sites ... if one is broken, skip it and try the
+    next"): each query goes to ONE site, taking turns; a site that gives nothing usable is skipped for the next one."""
     if not q or time.time() < _state["blocked_until"]: return []
     from . import footage
     keys = footage._keys()
     sites = [s for s in sites if s in CLIP_ID and keys.get("PEXELS_API_KEY" if s == "pexels.com" else "PIXABAY_API_KEY")]
     if not sites: return []
     with _lock:   # one browser at a time, whatever thread asks
-        try:
-            found = _search([(s, query_for(q, s)) for s in sites], log)
-        except Exception as e:
-            log(f"  web stock '{q}': search failed ({str(e)[:100]})"); return []
-    if not found: return []
-    lists = []
-    for site in sites:
-        got = []
-        for cid in clip_ids(found.get(site) or [], site)[:PER_SITE]:
+        k = _state["rr"] % len(sites); _state["rr"] += 1
+        order = sites[k:] + sites[:k]
+    for site in order:
+        with _lock:
             try:
-                if site == "pexels.com":
-                    r = footage._get(f"https://api.pexels.com/videos/videos/{cid}", log, headers={"Authorization": keys["PEXELS_API_KEY"]})
-                    c = footage.pexels_cand(r.json(), orient, q, want_long_side) if r is not None and r.status_code == 200 else None
-                else:
-                    r = footage._get("https://pixabay.com/api/videos/", log, {"key": keys["PIXABAY_API_KEY"], "id": cid})
-                    hits = (r.json().get("hits") or []) if r is not None and r.status_code == 200 else []
-                    c = footage.pixabay_cand(hits[0], orient, q, want_long_side) if hits else None
+                found = _search([(site, query_for(q, site))], log)
             except Exception as e:
-                log(f"  web stock {site} {cid}: {str(e)[:80]}"); c = None
-            if c:
-                c["via"] = "web search"; got.append(c)
-        if not got:   # no single clip in the results: the term the engine matched on that site, through its API search
-            for t in terms(found.get(site) or [], site)[:1]:
-                fn = footage.pexels if site == "pexels.com" else footage.pixabay
-                got = [dict(c, via=f"web search term '{t}'") for c in fn(t, orient, log, want_long_side)[:PER_SITE]]
-        lists.append(got)
-    out = [c for i in range(max(map(len, lists), default=0)) for l in lists if i < len(l) for c in [l[i]]]
-    log(f"  web stock '{q}': {len(out)} clip(s) curated by the search engine ("
-        + ", ".join(f"{s}: {len(l)}" for s, l in zip(sites, lists)) + ")")
-    return out
+                log(f"  web stock '{q}' on {site}: search failed ({str(e)[:100]}); next site"); continue
+        if found is None: return []   # a human check: searches are off (see _search)
+        got = _clips(site, found.get(site) or [], q, orient, log, want_long_side, keys)
+        if got:
+            log(f"  web stock '{q}': {len(got)} clip(s) from {site}, curated by the search engine")
+            return got
+        log(f"  web stock '{q}': nothing usable from {site}; next site")
+    return []

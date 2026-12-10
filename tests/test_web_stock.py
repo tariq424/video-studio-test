@@ -36,9 +36,21 @@ def test_find_fetches_by_id_and_interleaves_sites(monkeypatch):
     pb = {"hits": [{"id": 228750, "duration": 6, "pageURL": "p", "user": "z", "tags": "headache",
                     "videos": {"large": {"url": "https://x/pb.mp4", "width": 1920, "height": 1080}}}]}
     monkeypatch.setattr(footage, "_get", lambda url, log, params=None, headers=None, tries=3: R(px if "pexels" in url else pb))
-    web_stock._state["blocked_until"] = 0
+    web_stock._state.update(blocked_until=0, rr=0)
     got = web_stock.find("a woman having a headache", "landscape", lambda m: None, 1920)
-    assert [c["id"] for c in got] == ["px7297963", "pb228750"] and all(c["via"] == "web search" for c in got)
+    assert [c["id"] for c in got] == ["px7297963"] and got[0]["via"].startswith("web search")   # one site per query
+    got = web_stock.find("a woman having a headache", "landscape", lambda m: None, 1920)
+    assert [c["id"] for c in got] == ["pb228750"]                                                 # the next query: the other site
+
+
+def test_a_site_with_nothing_usable_is_skipped(monkeypatch):
+    monkeypatch.setattr(footage, "_keys", lambda: {"PEXELS_API_KEY": "k", "PIXABAY_API_KEY": "k"})
+    asked = []
+    def search(qs, log):
+        asked.append(qs[0][0]); return {qs[0][0]: []}   # no links at all on either site
+    monkeypatch.setattr(web_stock, "_search", search)
+    web_stock._state.update(blocked_until=0, rr=0)
+    assert web_stock.find("x", "landscape", lambda m: None, 1920) == [] and asked == ["pexels.com", "pixabay.com"]
 
 
 def test_a_human_check_turns_searches_off(monkeypatch):
