@@ -59,6 +59,10 @@ DEFAULTS = {
     "grok_rung_on": True,             # 2026-12-06 owner: Grok clip (else still) right after the Flow batch, before stock (grok_rung.py)
     "grok_clips_max": 12,             # Grok clips per explainer; Grok stills after that
     "grok_clip_timeout": 300,
+    # owner 2026-12-10 ("all assets ready at the plan stage, not JIT"): stock is searched in the plan for every beat that may
+    # use it (Short: short_stock stage, beside the narration; explainer: its pre-production); the walk only picks from it
+    "short_stock_on_demand": False,
+    "stock_prefetch_min": 20,         # minutes the explainer's plan may spend searching stock (beats past it: no stock)
     "stock_budget_min": 8,            # 2026-12-06: minutes the stock rung may search per job (and it stops early when it finds little)
     "video_rung_timeout": 180,        # one attempt per beat on one service, then the next rung
     "asset_bible_on": True,           # owner 2026-12-01: pre-production reference pictures of recurring entities (one Flow message)

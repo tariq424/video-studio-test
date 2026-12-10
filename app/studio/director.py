@@ -79,6 +79,39 @@ def _muse_short(cfg, job, sd, bid, vo, log, secs=None):
             "clip_credit": stock_exchange.credit(res)}
 
 
+PREFETCH = "stock_prefetch.json"   # build/: the beats whose stock the plan searched
+
+
+def stock_prefetch(cfg, job, plan, rm, log, stop):
+    """owner 2026-12-10 ("all assets ready at the plan stage, not JIT"): every explainer beat whose chain holds stock is searched
+    now, before the walk, into the same per-beat folders the walk reads (footage.fill keeps each beat's picks), so the walk's
+    stock rung only picks. Beats past the time cap (stock_prefetch_min) are marked searched-with-nothing: no search mid-walk."""
+    from . import rung_walk
+    job = Path(job); mark = job / "build" / PREFETCH
+    done = _read(mark, {}).get("beats") or {}
+    chains = {b["id"]: b.get("chain") or [] for b in (rm or {}).get("beats") or []}
+    cap = float(cfg.get("stock_prefetch_min", 20)) * 60; t0 = time.time(); n = hits = 0
+    for s_ in plan.get("sections", []):
+        for v in s_.get("visuals", []):
+            bid = v["id"]
+            if bid in done or v.get("edit_bgs") or v.get("edit_clip"): continue
+            if stop(): raise RuntimeError("cancelled")
+            vo = (v.get("director") or {}).get("vo") or v.get("vo") or ""
+            chain = rung_walk.stock_early(chains.get(bid) or ["stock"], vo)
+            if "stock" not in chain:
+                done[bid] = "no stock in its chain"; continue
+            if time.time() - t0 > cap:
+                done[bid] = "past the plan's stock time cap"; continue
+            work = job / "build" / "director" / bid; work.mkdir(parents=True, exist_ok=True)
+            got = _stock(cfg, job, work, bid, vo, copy.deepcopy(v), log, stop)
+            n += 1; hits += got[0] == "fired"
+            done[bid] = "found" if got[0] == "fired" else "nothing suitable"
+            _save(mark, {"beats": done})
+    _save(mark, {"beats": done})
+    log(f"Stock in the plan: {n} beat(s) searched, {hits} with a checked clip, in {time.time() - t0:.0f}s"
+        + (f" (time cap {cap / 60:.0f} min reached)" if time.time() - t0 > cap else ""))
+
+
 def _read(path, default):
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
@@ -723,6 +756,11 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
     from . import open_fill
     open_fill.prefetch(cfg, job, [(v["id"], (v.get("director") or {}).get("vo") or v.get("vo") or "")
                                   for s_ in plan.get("sections", []) for v in s_.get("visuals", [])], "explainer", log)
+    if not cfg.get("short_stock_on_demand", False):   # owner 2026-12-10: stock searched here, in the plan - never mid-walk
+        try: stock_prefetch(cfg, job, plan, rm, log, stop)
+        except Exception as e:
+            if str(e) == "cancelled": raise
+            log(f"  stock prefetch skipped ({str(e)[:120]})")
     # owner 2026-12-05: a beat that has spent its budget failing rungs goes straight to its ready backup (the 8 h jobs ground
     # down the ladder beat after beat). Only time spent IN rungs counts - never the wait for the one Flow message.
     budget_s, spent = float(cfg.get("beat_budget_min", 8)) * 60, {}
@@ -897,6 +935,11 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
             if name == "stock":
                 kx = _muse_clip(cfg, job, "long", bid, visual, log)   # Muse's pick for this beat, when it is already here
                 if kx: return kx
+                pre = _read(job / "build" / PREFETCH, {}).get("beats")
+                if pre is not None:   # owner 2026-12-10: searched in the plan; the walk only picks what it found
+                    if pre.get(bid) != "found":
+                        return "skipped", f"stock searched in the plan: {pre.get(bid) or 'not searched'}", None
+                    return _stock(cfg, job, work, bid, vo, visual, log, stop)
                 # 2026-12-06 Weinstein job: stock took 25.5 min for 9 clips (40 beats tried; people banned, too dark,
                 # blurry). A per-job budget and a hit-rate stop: once it is spent, beats go straight to the rungs below.
                 sb = _STOCK.setdefault(str(job), {"secs": 0.0, "tries": 0, "hits": 0})

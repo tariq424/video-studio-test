@@ -8,8 +8,10 @@ ROOT = Path(__file__).resolve().parents[1] / "app" / "studio"
 
 
 def test_default_on():
-    assert config.DEFAULTS.get("stock_on_demand", True) is True
-    assert config.DEFAULTS.get("short_stock_on_demand", True) is True
+    assert config.DEFAULTS.get("stock_on_demand", True) is True   # the legacy up-front long_broll search stays off
+    # owner 2026-12-10 ("all assets ready at the plan stage, not JIT") reverses 12-07 for stock: the Short searches in its
+    # short_stock stage and the explainer in its pre-production (director.stock_prefetch); the walks only pick
+    assert config.DEFAULTS.get("short_stock_on_demand") is False
 
 
 def test_long_broll_upfront_search_is_guarded():
