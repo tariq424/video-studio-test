@@ -512,7 +512,10 @@ def finished_time(job_dir):
 def sweep(jobs_dir):
     """Server start: queue every job FINISHED since SINCE that may not be on the main channel."""
     n = 0
-    for d in sorted(Path(jobs_dir).iterdir()) if Path(jobs_dir).is_dir() else []:
+    jobs = sorted(Path(jobs_dir).iterdir()) if Path(jobs_dir).is_dir() else []
+    # 2026-12-10: an upload a restart cut short ("pending_drop" in its ledger) goes first, not an hour behind ~60 done jobs
+    jobs.sort(key=lambda d: not _ledger(d)[1].get("pending_drop"))   # stable: oldest first otherwise
+    for d in jobs:
         if (d / "state.json").is_file() and outputs(d) and finished_time(d) >= SINCE:
             queue(d, delay=180 + 60 * n); n += 1
     return n

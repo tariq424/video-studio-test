@@ -87,12 +87,19 @@ def restart():
 
 def drop_pending(window=1800):
     """2026-12-08: twice a restart 1-6 s after a job finished killed its background YouTube drop (India Short 12-07, legal
-    guide 12-08). A job that finished in the last `window` s and has no output/youtube_main.json yet is still dropping."""
+    guide 12-08). A job that finished in the last `window` s with no output/youtube_main.json yet, or one whose ledger still holds
+    "pending_drop" (an upload under way; up to 4 h), is still dropping."""
     now = time.time(); out = []
     for d in JOBS.iterdir() if JOBS.is_dir() else []:
         try: st = json.loads((d / "state.json").read_text(encoding="utf-8"))
         except Exception: continue
-        if st.get("status") == "finished" and now - float(st.get("finished_at") or 0) < window                 and not (d / "output" / "youtube_main.json").is_file():
+        led = d / "output" / "youtube_main.json"
+        try: pending = bool(json.loads(led.read_text(encoding="utf-8")).get("pending_drop")) if led.is_file() else False
+        except Exception: pending = False
+        # 2026-12-10: the drop writes the ledger with "pending_drop" when its upload STARTS, so an existing ledger is not a
+        # finished drop - a restart at 07:01 cut job 20261210_010852's upload 16 min in
+        if st.get("status") == "finished" and now - float(st.get("finished_at") or 0) < max(window, 4 * 3600 if pending else 0) \
+                and (pending or not led.is_file()):
             out.append(d.name)
     return out
 
