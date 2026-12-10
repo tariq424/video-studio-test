@@ -106,46 +106,155 @@ def _beat_info(job, kind, bid):
     return "", "", []
 
 
+def _rid(job, kind, bid):
+    return f"{Path(job).name}_{'short_' if kind == 'short' else ''}{bid}"
+
+
+def _entry(job, kind, bid, shot, vo, queries, fallback):
+    """One beat's request, or None (no picture to find, a figures beat, or a stranger standing in for a named person)."""
+    if not (shot or vo): return None
+    try:
+        from . import atlas_beats
+        if atlas_beats.kind(vo): return None   # figures: a chart, not stock
+    except Exception:
+        pass
+    job = Path(job); short = kind == "short"
+    query = compact(queries[0] if queries else shot) or compact(vo)
+    try:   # stand-in protection: a person-only query while the line names someone is never asked for
+        from . import footage
+        if not footage.queries_for_stock([query], vo): return None
+    except Exception:
+        pass
+    return {"request_id": _rid(job, kind, bid), "beat": bid, "kind": "short" if short else "explainer", "query": query,
+            "shot": _tidy(STYLE.sub("", shot))[:300],
+            "orient": "portrait" if short else "landscape", "min_secs": 5, "min_height": MIN_H,
+            "prefer_height": 1080, "low_res_ok": True, "licence": LICENCE,
+            "ask": f"Find a free stock video of {query} that allows commercial use.", "people_allowed": True,
+            "fallback_used": str(fallback or "none"),
+            "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_stock.mp4")}
+
+
+def plan_requests(job):
+    """owner 2026-12-10 ("your first job is planning ... that applies to stock video too"): every picture beat of the plan -
+    the Short's and the explainer's - except source moments and figures beats. -> [request]"""
+    job = Path(job); out = []
+    try:
+        sp = json.loads((job / "short" / "plan.json").read_text(encoding="utf-8"))
+        for s in sp.get("sections") or []:
+            if s.get("cta") or s.get("source_visual"): continue
+            e = _entry(job, "short", s.get("id"), s.get("template_prompt") or s.get("still_prompt") or "", s.get("vo") or "",
+                       list(s.get("queries") or []), "planned")
+            if e: out.append(e)
+    except (OSError, ValueError):
+        pass
+    try:
+        lp = json.loads((job / "plan.json").read_text(encoding="utf-8"))
+        for s in lp.get("sections") or []:
+            for v in s.get("visuals") or []:
+                d = v.get("director") or {}
+                if d.get("source_allowed") and v.get("source_visual"): continue   # the source moment itself
+                e = _entry(job, "long", v.get("id"), v.get("template_prompt") or v.get("prompt") or "", d.get("vo") or v.get("vo") or "",
+                           [], "planned")
+                if e: out.append(e)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def send_plan(cfg, job, log=print):
+    """At the end of planning: the job's ONE batch, every beat at once, so Muse works while the job renders. Never raises."""
+    try:
+        if not on(cfg): return None
+        reqs = plan_requests(job)
+        with _lock:
+            led = _read(job)
+            if led.get("sent"): return None
+            for e in reqs: led["requests"].setdefault(e["request_id"], e)
+            led["planned"] = True; _write(job, led)
+        if not reqs: log("Stock requests: no beat to ask Muse for"); return None
+        return send(cfg, job, log)
+    except Exception as e:
+        log(f"Stock requests: plan batch not sent ({type(e).__name__}: {str(e)[:120]})")
+        return None
+
+
 def note(job, kind, bid, rung, log=print, cfg=None):
-    """A beat finished on `rung`. If that is not real footage, its stock need is kept for the job's one batch. Never raises."""
+    """A beat finished on `rung`. Not real footage: its stock need is kept for the job's batch (when none went in the plan).
+    Real footage on a beat already asked for: that request is closed - a later clip from Muse would replace nothing. Never raises."""
     try:
         if cfg is None:
             from . import config
             cfg = config.load()
-        if not on(cfg) or str(rung or "") in REAL: return False
-        shot, vo, queries = _beat_info(job, kind, bid)
-        if not (shot or vo): return False
-        try:
-            from . import atlas_beats
-            if atlas_beats.kind(vo): return False   # figures: a chart, not stock
-        except Exception:
-            pass
-        job = Path(job)
-        short = kind == "short"
-        rid = f"{job.name}_{'short_' if short else ''}{bid}"
-        query = compact(queries[0] if queries else shot) or compact(vo)
-        try:   # stand-in protection: a person-only query while the line names someone is never asked for
-            from . import footage
-            if not footage.queries_for_stock([query], vo): return False
-        except Exception:
-            pass
-        entry = {"request_id": rid, "beat": bid, "kind": "short" if short else "explainer", "query": query,
-                 "shot": _tidy(STYLE.sub("", shot))[:300],
-                 "orient": "portrait" if short else "landscape", "min_secs": 5, "min_height": MIN_H,
-                 "prefer_height": 1080, "low_res_ok": True, "licence": LICENCE,
-                 "ask": f"Find a free stock video of {query} that allows commercial use.", "people_allowed": True, "fallback_used": str(rung or "none"),
-                 "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_stock.mp4")}
+        if not on(cfg): return False
+        job = Path(job); rid = _rid(job, kind, bid)
         with _lock:
             led = _read(job)
             if led.get("sent"):
+                e = led["requests"].get(rid)
+                if e and not e.get("closed") and str(rung or "") in REAL:
+                    e["closed"] = {"status": "filled_in_build", "rung": rung, "at": time.time()}; _write(job, led)
                 return False   # the job's one batch already went: nothing is added after it
-            led["requests"][rid] = entry
-            _write(job, led)
-        log(f"  stock request noted for {bid} ('{query}', fallback {rung}) - sent to Muse with the job's batch")
+        if str(rung or "") in REAL: return False
+        shot, vo, queries = _beat_info(job, kind, bid)
+        entry = _entry(job, kind, bid, shot, vo, queries, rung)
+        if not entry: return False
+        with _lock:
+            led = _read(job)
+            if led.get("sent"): return False
+            led["requests"][rid] = entry; _write(job, led)
+        log(f"  stock request noted for {bid} ('{entry['query']}', fallback {rung}) - sent to Muse with the job's batch")
         return True
     except Exception as e:
         log(f"  stock request for {bid} not noted ({type(e).__name__}: {str(e)[:100]})")
         return False
+
+
+_pulled = {"t": 0.0}
+
+
+def _pull(rp, every=30):
+    """git pull at most every `every` s (the build asks per beat; never waits on the network for long)."""
+    if time.time() - _pulled["t"] < every: return
+    _pulled["t"] = time.time()
+    try: _git(rp, "pull", "--rebase", "--autostash", timeout=30)
+    except Exception: pass
+
+
+def ready(cfg, job, kind, bid, log=print):
+    """During the build: Muse's clip for this beat if it is already here and verified -> (path, result), else None. Never waits."""
+    try:
+        if not on(cfg): return None
+        rp = repo(cfg); job = Path(job); rid = _rid(job, kind, bid)
+        led = _read(job); e = led["requests"].get(rid)
+        if not e or e.get("closed") or not led.get("sent") or not (rp / ".git").exists(): return None
+        _pull(rp)
+        rf = rp / "stock_results" / f"{rid}.json"
+        if not rf.is_file(): return None
+        res = json.loads(rf.read_text(encoding="utf-8"))
+        if res.get("status") != "delivered":
+            close = {"status": res.get("status"), "at": time.time()}
+            ok = False
+        else:
+            ok, why = verify(e, res)
+            close = {"status": "delivered", "at": time.time(), "page_url": res.get("page_url"), "licence": res.get("licence"),
+                     **({"in_build": True} if ok else {"spliced": False, "error": why})}
+        with _lock:
+            led = _read(job)
+            if rid in led["requests"]: led["requests"][rid]["closed"] = close; _write(job, led)
+        if not ok:
+            log(f"  {bid}: Muse's answer {res.get('status')}{'' if res.get('status') != 'delivered' else ' - ' + close.get('error', '')}; the ladder goes on")
+            return None
+        log(f"  {bid}: Muse's stock clip is here ({res.get('source')}, {res.get('licence')})")
+        return Path(e["target_path"]), res
+    except Exception as x:
+        log(f"  {bid}: Muse's results not read ({type(x).__name__}: {str(x)[:80]})")
+        return None
+
+
+def credit(res):
+    """The on-screen / description credit of a delivered clip (CC BY needs one; the others get it too)."""
+    src = str(res.get("source") or "").strip(); lic = str(res.get("licence") or "").strip()
+    return " · ".join(x for x in (src, lic.split(" (")[0]) if x)[:90]
 
 
 def _git(rp, *args, timeout=90):
@@ -271,37 +380,45 @@ def _fit(cfg, job, k, entry, secs, log, licence=""):
     return src
 
 
-def apply_one(cfg, job, entry, res, log=print):
-    """Add the delivered clip to its beat and re-splice ONLY that beat. -> True when spliced."""
-    from . import edit, review, gpu_lock
+def apply_job(cfg, job, items, log=print):
+    """owner 2026-12-10 ("why one beat at a time?"): every late clip of one video in ONE edit - one render pass, one splice,
+    one undo step, one Unlisted drop (edit.apply_batch). items = [(entry, result)] of one kind. -> beats spliced."""
+    from . import edit, review, gpu_lock, director
     from .pipeline import Job
-    job = Path(job); k = "short" if entry["kind"] == "short" else "long"
+    job = Path(job); k = "short" if items[0][0]["kind"] == "short" else "long"
     before = Job(job).state.get("edit_target")
     Job(job).save(edit_target=k)
     try:
         ek = edit.kind(job)
-        if (ek == "short") != (k == "short"): raise RuntimeError(f"this job has no {entry['kind']} to edit")
-        ws = edit.workspace(job, ek)
-        rv = edit.open_beat(job, entry["beat"], cfg, log)
-        src = _fit(cfg, job, k, entry, (((rv or {}).get("beats") or {}).get(entry["beat"]) or {}).get("secs"), log, res.get("licence"))
-        with gpu_lock.holder(desc=f"stock-exchange:{job.name}:{entry['beat']}"):
-            cid = review.supply(ws, entry["beat"], str(src), _tag(res), cfg, log)
-            edit.apply(job, entry["beat"], [cid], "auto", cfg, log)
+        if (ek == "short") != (k == "short"): raise RuntimeError(f"this job has no {items[0][0]['kind']} to edit")
+        ws = edit.workspace(job, ek); batch = []
+        for entry, res in items:
+            rv = edit.open_beat(job, entry["beat"], cfg, log)
+            src = _fit(cfg, job, k, entry, (((rv or {}).get("beats") or {}).get(entry["beat"]) or {}).get("secs"), log,
+                       res.get("licence"))
+            batch.append((entry["beat"], [review.supply(ws, entry["beat"], str(src), _tag(res), cfg, log)], "auto"))
+        with gpu_lock.holder(desc=f"stock-exchange:{job.name}:{len(batch)} beat(s)"):
+            edit.apply_batch(job, batch, cfg, log)
     finally:
         Job(job).save(edit_target=before or "short")
-    try:
-        from . import director
-        prov = director._read(job / ("short" if k == "short" else "build") / "provenance.json", {})
-        role = (prov.get(entry["beat"]) or {}).get("role") or "context"
-        director.provenance(job, "short" if k == "short" else "long", entry["beat"], role, "stock_exchange",
-                            [str(Path(entry["target_path"]).relative_to(job)).replace("\\", "/")], log)
-    except Exception as e:
-        log(f"  provenance for {entry['beat']} not written ({str(e)[:80]})")
-    return True
+    for entry, res in items:
+        try:
+            prov = director._read(job / ("short" if k == "short" else "build") / "provenance.json", {})
+            role = (prov.get(entry["beat"]) or {}).get("role") or "context"
+            director.provenance(job, "short" if k == "short" else "long", entry["beat"], role, "stock_exchange",
+                                [str(Path(entry["target_path"]).relative_to(job)).replace("\\", "/")], log)
+        except Exception as e:
+            log(f"  provenance for {entry['beat']} not written ({str(e)[:80]})")
+    return len(items)
+
+
+def apply_one(cfg, job, entry, res, log=print):
+    return apply_job(cfg, job, [(entry, res)], log) > 0
 
 
 def poll(cfg, jobs_dir, log=print, busy=lambda: False):
-    """Read Muse's results for every sent request; splice delivered clips (only while nothing else runs). -> beats spliced."""
+    """After a job: Muse's clips that came too late for the build, each video's in ONE edit (only while nothing else runs).
+    -> beats spliced."""
     if not on(cfg): return 0
     rp = repo(cfg)
     if not (rp / ".git").exists(): return 0
@@ -310,45 +427,59 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
         job = lp.parent.parent
         led = _read(job)
         if not led.get("sent"): continue
+        try:
+            if json.loads((job / "state.json").read_text(encoding="utf-8")).get("status") in ("running", "queued"): continue
+        except (OSError, ValueError):
+            pass
         for rid, e in led["requests"].items():
             if not e.get("closed"): pending.append((job, rid, e))
     if not pending: return 0
-    try: _git(rp, "pull", "--rebase", "--autostash", timeout=60)
-    except Exception as e: log(f"Stock results: pull failed ({str(e)[:80]})")
-    done = 0
+    _pulled["t"] = 0; _pull(rp)
+    groups = {}
     for job, rid, e in pending:
         rf = rp / "stock_results" / f"{rid}.json"
         if not rf.is_file(): continue
         try: res = json.loads(rf.read_text(encoding="utf-8"))
         except (OSError, ValueError): continue
         st = res.get("status")
-        close = {"status": st, "at": time.time(), "page_url": res.get("page_url"), "licence": res.get("licence")}
         if st == "delivered":
             if busy(): continue   # never during a job: the next poll does it
             ok, why = verify(e, res)
             if ok:
-                try:
-                    apply_one(cfg, job, e, res, log); done += 1
-                    log(f"Stock results {job.name} {e['beat']}: Muse's clip ({res.get('source')}, {res.get('page_url')}) spliced in")
-                    close["spliced"] = True
-                except Exception as x:
-                    tries = int(e.get("tries") or 0) + 1
-                    close.update(spliced=False, error=str(x)[:200])
-                    if tries < 3:   # a passing trouble (GPU, a locked file): the next idle poll tries again, 3 times in all
-                        with _lock:
-                            led = _read(job); led["requests"][rid]["tries"] = tries; _write(job, led)
-                        log(f"Stock results {job.name} {e['beat']}: splice failed ({str(x)[:120]}); try {tries} of 3")
-                        continue
-                    log(f"Stock results {job.name} {e['beat']}: splice failed 3 times ({str(x)[:120]}); the fallback stays")
-            else:
-                close.update(spliced=False, error=why)
-                log(f"Stock results {job.name} {e['beat']}: delivered file rejected ({why}); the fallback stays")
+                groups.setdefault((job, e["kind"]), []).append((rid, e, res)); continue
+            close = {"status": st, "at": time.time(), "spliced": False, "error": why}
+            log(f"Stock results {job.name} {e['beat']}: delivered file rejected ({why}); the fallback stays")
         else:
+            close = {"status": st, "at": time.time()}
             log(f"Stock results {job.name} {e['beat']}: {st} - the fallback stays")
         with _lock:
             led = _read(job)
-            if rid in led["requests"]:
-                led["requests"][rid]["closed"] = close; _write(job, led)
+            if rid in led["requests"]: led["requests"][rid]["closed"] = close; _write(job, led)
+    done = 0
+    for (job, kind), its in groups.items():
+        if busy(): break
+        beats = ", ".join(e["beat"] for _, e, _ in its)
+        try:
+            apply_job(cfg, job, [(e, res) for _, e, res in its], log); done += len(its)
+            log(f"Stock results {job.name}: {len(its)} late clip(s) from Muse spliced in ONE edit ({beats})")
+            closes = {rid: {"status": "delivered", "at": time.time(), "page_url": res.get("page_url"), "licence": res.get("licence"),
+                            "spliced": True} for rid, e, res in its}
+        except Exception as x:
+            closes = {}
+            for rid, e, res in its:
+                tries = int(e.get("tries") or 0) + 1
+                if tries < 3:   # a passing trouble (GPU, a locked file): the next idle poll tries again, 3 times in all
+                    with _lock:
+                        led = _read(job); led["requests"][rid]["tries"] = tries; _write(job, led)
+                else:
+                    closes[rid] = {"status": "delivered", "at": time.time(), "spliced": False, "error": str(x)[:200]}
+            log(f"Stock results {job.name}: splice of {beats} failed ({str(x)[:120]}); "
+                + ("the fallbacks stay" if closes else "tried again on the next idle poll"))
+        with _lock:
+            led = _read(job)
+            for rid, c in closes.items():
+                if rid in led["requests"]: led["requests"][rid]["closed"] = c
+            _write(job, led)
     return done
 
 

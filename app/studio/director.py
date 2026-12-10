@@ -42,6 +42,43 @@ def _stock(cfg, job, work, bid, vo, visual, log, stop, archive_only=False):
     return "failed", "no suitable stock", None
 
 
+def _muse_clip(cfg, job, kind, bid, visual, log):
+    """owner 2026-12-10: the clip Muse delivered for this explainer beat (claude-exchange), if it is already here. -> rung result or None"""
+    from . import stock_exchange, footage
+    got = stock_exchange.ready(cfg, job, kind, bid, log)
+    if not got: return None
+    path, res = got
+    try:
+        src = stock_exchange._fit(cfg, job, "long", {"beat": bid, "target_path": str(path)}, 10, log, res.get("licence"))
+    except Exception as e:
+        log(f"  {bid}: Muse's clip not fitted ({str(e)[:80]}); the ladder goes on"); return None
+    if not media.ok(src): return None
+    for field in ("g", "chart", "illustration"):
+        visual.pop(field, None)
+    visual.update(stock=str(Path(src).relative_to(job)).replace("\\", "/"), stock_src="stock")
+    footage.apply_credit(visual, {"credit": stock_exchange.credit(res), "clip_credit": stock_exchange.credit(res)})
+    return "fired", f"Muse's stock clip ({res.get('source')})", {"id": f"kx_{bid}", "src": res.get("source"), "page": res.get("page_url")}
+
+
+def _muse_short(cfg, job, sd, bid, vo, log, secs=None):
+    """The same for a Short beat: the fitted clip joins the beat's stock clips. -> a stock candidate or None"""
+    from . import stock_exchange
+    got = stock_exchange.ready(cfg, job, "short", bid, log)
+    if not got: return None
+    path, res = got
+    try:
+        src = stock_exchange._fit(cfg, job, "short", {"beat": bid, "target_path": str(path)}, secs or 10, log, res.get("licence"))
+        dst = Path(sd) / "stock" / "clips" / f"kx_{bid}.mp4"; dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    except Exception as e:
+        log(f"  {bid}: Muse's clip not fitted ({str(e)[:80]}); the ladder goes on"); return None
+    if not media.ok(dst, 0.3): return None
+    return {"id": f"kx_{bid}", "src": str(res.get("source") or "Muse"), "orient": "portrait", "query": vo[:60],
+            "dur": round(media.dur(dst), 2), "file": "", "page": res.get("page_url") or "", "author": "",
+            "desc": vo[:60], "pics": [], "via": "Muse (claude-exchange)", "credit": stock_exchange.credit(res),
+            "clip_credit": stock_exchange.credit(res)}
+
+
 def _read(path, default):
     try:
         result = json.loads(path.read_text(encoding="utf-8"))
@@ -467,6 +504,11 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
                     if r[0] == "fired":
                         return r
                 return rung_walk.picture_attempt(ctx, pic, "Flow batch picture")
+            if name == "stock":   # Muse's pick for this beat, when it is already here (owner 2026-12-10)
+                kx = _muse_short(cfg, job, sd, bid, vo, log, timings.get(bid, {}).get("dur"))
+                if kx:
+                    selected["stock"] = [kx]
+                    return "fired", f"Muse's stock clip ({kx['src']})", None
             if name in ("stock", "archive"):   # archive: only the planner's public-domain / CC clips (ids "os...")
                 valid = [c for c in picks.get(bid, []) if media.ok(sd / "stock" / "clips" / f"{c['id']}.mp4", 0.3)
                          and (name == "stock" or str(c.get("id", "")).startswith("os"))]
@@ -853,6 +895,8 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
             if name == "archive":   # the planner's public-domain / CC picks: no stock budget, no library search
                 return _stock(cfg, job, work, bid, vo, visual, log, stop, archive_only=True)
             if name == "stock":
+                kx = _muse_clip(cfg, job, "long", bid, visual, log)   # Muse's pick for this beat, when it is already here
+                if kx: return kx
                 # 2026-12-06 Weinstein job: stock took 25.5 min for 9 clips (40 beats tried; people banned, too dark,
                 # blurry). A per-job budget and a hit-rate stop: once it is spent, beats go straight to the rungs below.
                 sb = _STOCK.setdefault(str(job), {"secs": 0.0, "tries": 0, "hits": 0})

@@ -114,12 +114,12 @@ def test_delivered_splices_only_that_beat_with_provenance(tmp_path, exch, monkey
     monkeypatch.setattr(edit, "workspace", lambda j, k=None: Path(j) / "longedit")
     monkeypatch.setattr(edit, "open_beat", lambda j, b, c, l: calls.append(("open", b)))
     monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l: calls.append(("supply", b, src, tag)) or "c9")
-    monkeypatch.setattr(edit, "apply", lambda j, b, cids, fit, c, l: calls.append(("apply", b, cids)))
+    monkeypatch.setattr(edit, "apply_batch", lambda j, items, c, l: calls.append(("apply", [(b, cids) for b, cids, _ in items])))
     monkeypatch.setattr(gpu_lock, "holder", lambda **k: contextlib.nullcontext())
     _deliver(rp, e)
     assert sx.poll(cfg, job.parent, log=lambda m: None, busy=lambda: True) == 0 and not calls   # never during a job
     assert sx.poll(cfg, job.parent, log=lambda m: None) == 1
-    assert calls == [("open", "s1_4"), ("supply", "s1_4", e["target_path"], "STOCK · Pexels"), ("apply", "s1_4", ["c9"])]
+    assert calls == [("open", "s1_4"), ("supply", "s1_4", e["target_path"], "STOCK · Pexels"), ("apply", [("s1_4", ["c9"])])]
     prov = json.loads((job / "build" / "provenance.json").read_text(encoding="utf-8"))
     assert prov["s1_4"]["rung"] == "stock_exchange" and prov["s1_4"]["assets"] == ["assets/s1_4_stock.mp4"]
     led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
@@ -197,3 +197,61 @@ def test_upscale_only_when_the_licence_allows_changes(tmp_path, exch, monkeypatc
     assert sx._fit(cfg, job, "long", e, 7.5, lambda m: None, "CC BY-SA 4.0").name == "framed.mp4"
     res = {"schema": sx.RESULT, "target_path": e["target_path"], "licence": "CC BY-NC 2.0"}
     assert sx.verify(e, res)[0] is False
+
+
+def _with_short(job):
+    (job / "short").mkdir(exist_ok=True)
+    (job / "short" / "plan.json").write_text(json.dumps({"sections": [
+        {"id": "b1", "vo": "Your phone knows more than you think.", "queries": ["person scrolling phone at night"],
+         "template_prompt": "A person scrolling a phone in bed at night"},
+        {"id": "b2", "vo": "Here is what he said.", "source_visual": {"start": 3}},
+        {"id": "cta", "vo": "Follow", "cta": True}]}), encoding="utf-8")
+    return job
+
+
+def test_plan_batch_has_every_picture_beat_once(tmp_path, exch):
+    """owner 2026-12-10 ("your first job is planning"): one batch at the end of planning, the Short's and explainer's beats."""
+    cfg, rp, bare = exch; job = _with_short(_job(tmp_path))
+    out = sx.send_plan(cfg, job, log=lambda m: None)
+    b = json.loads(out.read_text(encoding="utf-8"))
+    ids = [r["request_id"] for r in b["requests"]]
+    assert f"{job.name}_short_b1" in ids and f"{job.name}_s1_4" in ids and f"{job.name}_s2_1" in ids
+    assert f"{job.name}_short_b2" not in ids                 # the source moment itself
+    assert f"{job.name}_s3_2" not in ids                     # stand-in for a named person
+    assert f"{job.name}_s4_1" not in ids                     # figures beat
+    assert sx.send_plan(cfg, job, log=lambda m: None) is None and sx.send(cfg, job, log=lambda m: None) is None
+    assert not sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    # a beat the build filled with real footage: its request closes, a late clip would replace nothing
+    sx.note(job, "long", "s2_1", "stock", cfg=cfg)
+    led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
+    assert led["requests"][f"{job.name}_s2_1"]["closed"]["status"] == "filled_in_build"
+
+
+def test_clip_back_in_time_is_used_in_the_build(tmp_path, exch, monkeypatch):
+    cfg, rp, _ = exch; job = _job(tmp_path)
+    sx.send_plan(cfg, job, log=lambda m: None)
+    e = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][f"{job.name}_s1_4"]
+    from studio import media
+    monkeypatch.setattr(media, "ok", lambda p, *a, **k: Path(p).is_file())
+    assert sx.ready(cfg, job, "long", "s1_4") is None        # nothing back yet: the ladder never waits
+    _deliver(rp, e); sx._pulled["t"] = 0
+    got = sx.ready(cfg, job, "long", "s1_4", log=lambda m: None)
+    assert got and str(got[0]) == e["target_path"] and got[1]["source"] == "pexels"
+    c = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][e["request_id"]]["closed"]
+    assert c["in_build"] is True
+    monkeypatch.setattr(sx, "apply_job", lambda *a, **k: pytest.fail("used in the build: never spliced after"))
+    assert sx.poll(cfg, job.parent, log=lambda m: None) == 0
+
+
+def test_late_clips_go_in_one_edit(tmp_path, exch, monkeypatch):
+    """owner 2026-12-10 ("why one beat at a time?"): all late clips of a video -> ONE apply_batch."""
+    cfg, rp, _ = exch; job = _job(tmp_path)
+    sx.send_plan(cfg, job, log=lambda m: None)
+    reqs = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"]
+    for b in ("s1_4", "s2_1"): _deliver(rp, reqs[f"{job.name}_{b}"], body=f"clip {b}".encode() * 50)
+    from studio import media
+    monkeypatch.setattr(media, "ok", lambda p, *a, **k: True)
+    calls = []
+    monkeypatch.setattr(sx, "apply_job", lambda c, j, items, log=None: calls.append(sorted(e["beat"] for e, _ in items)) or len(items))
+    assert sx.poll(cfg, job.parent, log=lambda m: None) == 2
+    assert calls == [["s1_4", "s2_1"]]

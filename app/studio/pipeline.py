@@ -764,6 +764,15 @@ class Studio:
                 _g = _rg.for_job(j.dir); _sum = _g.summary()
                 if _sum: log("Rung time this run: " + _sum + (f"; off: {', '.join(_g.off)}" if _g.off else ""))
             j.save(stage=st); log(f"== {st} ==")
+            if st not in ("transcript", "script", "short_script", "review") and not j.state.get("stock_plan_sent"):
+                # owner 2026-12-10 ("your first job is planning ... that applies to stock video too"): the plan is done -
+                # every beat's stock request goes to Muse in ONE batch now, in the background; the build uses what is back
+                j.save(stock_plan_sent=True)
+                try:
+                    from . import stock_exchange
+                    threading.Thread(target=stock_exchange.send_plan, args=(cfg, j.dir, log), daemon=True).start()
+                except Exception as e_:
+                    log(f"Stock requests not sent ({str(e_)[:100]})")
             if not cfg.get("own_source") and _owner_channel(j, cfg):   # a source from the owner's own channel is his video
                 cfg["own_source"] = True; j.save(own_source=True); log("  the source is from your own channel: treated as your own video")
             if cfg.get("own_source"):

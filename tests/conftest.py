@@ -62,6 +62,8 @@ def _no_real_atlas(monkeypatch, request):
             from studio import stock_exchange as _sx
             monkeypatch.setattr(_sx, "note", lambda *a, **k: False)
             monkeypatch.setattr(_sx, "send", lambda *a, **k: None)
+            monkeypatch.setattr(_sx, "send_plan", lambda *a, **k: None)
+            monkeypatch.setattr(_sx, "ready", lambda *a, **k: None)
         except Exception:
             pass
     yield
