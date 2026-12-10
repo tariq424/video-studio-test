@@ -213,5 +213,13 @@ def test_worst_case_card_is_drawn_over_a_picture(tmp_path, monkeypatch):
     s = {"vo": "x", "visuals": [card, {"id": "s1_1"}]}
     bg = explainer._visual_bg(job, pub, card, 5.0, s, print)
     assert bg["type"] == "image" and bg["tag"] == "CARD" and (job / "charts" / "_card_s1_0.jpg").is_file()
-    monkeypatch.setattr(explainer, "slot_media", lambda j, v: None)   # no picture anywhere: the drawn card stays
-    assert explainer._visual_bg(job, pub, card, 5.0, s, print)["type"] == "graphic"
+    # no picture anywhere (owner 2026-12-09 "Cards must never have a pitch-black background"): the words go over a lit
+    # abstract background, never the drawn card on black
+    from studio import stage_rung
+    from PIL import ImageStat
+    monkeypatch.setattr(explainer, "slot_media", lambda j, v: None)
+    monkeypatch.setattr(stage_rung, "render_pattern", lambda *a, **k: None)
+    (job / "charts" / "_card_s1_0.jpg").unlink()
+    bg = explainer._visual_bg(job, pub, card, 5.0, s, print)
+    assert bg["type"] == "image" and bg["tag"] == "CARD"
+    assert ImageStat.Stat(Image.open(pub / bg["src"]).convert("L")).mean[0] > 30

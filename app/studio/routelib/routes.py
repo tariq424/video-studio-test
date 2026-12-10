@@ -1518,10 +1518,12 @@ def r13_meta_chain(desc, aspect, image_path, ctx):
 # ------------------------------------------------------------- Grok Imagine (owner, 2026-11-29: the owner's Grok account, driven
 # in its own signed-in Chrome profile like meta.ai - no API, nothing billed per picture). grok.com/imagine makes several stills
 # per prompt and ~6 s videos (from a prompt, or from an uploaded picture). Sign in once: scripts\media-login.ps1 grok.
-GROK_BOX = ["textarea[placeholder*='magine' i]", "textarea[placeholder*='describe' i]", "textarea",
-            "div[contenteditable='true']", "[role='textbox']"]
-GROK_SEND = ["button[type='submit']", "button[aria-label*='Submit' i]", "button[aria-label*='Send' i]",
-             "button[aria-label*='Generate' i]", "button:has-text('Generate')"]
+GROK_BOX = ["[contenteditable='true'][aria-label*='Grok' i]", "textarea[placeholder*='magine' i]",
+            "textarea[placeholder*='describe' i]", "div[contenteditable='true']", "[role='textbox']",
+            "textarea:not([aria-hidden='true'])"]   # 2026-12-09: a hidden autosize textarea flashed 'visible' while loading
+GROK_SEND = ["form button[type='submit']", "form button[aria-label*='Send' i]", "form button[aria-label*='Submit' i]",
+             "form button[aria-label*='Generate' i]", "form button:has-text('Generate')"]   # 2026-12-09: in the composer only -
+# the sidebar's old chats are buttons too ("Generate Cinematic Clapperboard Wall Image") and a click opened one
 GROK_VIDEO_MODE = ["button:has-text('Video')", "[role='tab']:has-text('Video')", "[role='radio']:has-text('Video')",
                    "button[aria-label*='Video' i]"]
 GROK_MAKE_VIDEO = ["button:has-text('Make video')", "button:has-text('Make Video')", "button[aria-label*='Make video' i]",
@@ -1534,7 +1536,15 @@ def _grok_open(rid, ctx):
     pw, cctx, page, prefs = _browser("grok")
     ctx["_page"] = page
     _note(ctx, f"prefs: {prefs}")
-    _goto(page, HOME_URLS["grok"]); page.wait_for_timeout(5000)
+    _goto(page, HOME_URLS["grok"])
+    # 2026-12-09 (job 20261209_164758 r16 "prompt box not usable"): the page now takes ~20 s to draw its composer (a blank
+    # white page before that) and grok.com/imagine lands on the chat home - wait for the box (<= 45 s), not a fixed 5 s
+    t0 = time.time()
+    while time.time() - t0 < 45 and not any(_visible(page, s, 300) for s in GROK_BOX):
+        page.wait_for_timeout(1000)
+    page.wait_for_timeout(1500)
+    _note(ctx, f"composer ready after {time.time() - t0:.0f}s at {page.url}")
+    _GROK_HOME[id(page)] = page.url.rstrip("/")
     state, evidence = _signin_state(page, "grok")
     _note(ctx, f"signin={state}; evidence: {evidence}")
     if state == "login_wall":
@@ -1554,8 +1564,17 @@ def _grok_limit(page):
     return next((k for k in GROK_LIMIT if k in body), "")
 
 
+_GROK_HOME = {}   # id(page) -> the URL the composer was found at (grok.com/imagine now redirects to grok.com/)
+
+
 def _moved(page):
-    return page.url.rstrip("/") != HOME_URLS["grok"].rstrip("/")
+    return page.url.rstrip("/") not in (_GROK_HOME.get(id(page)), HOME_URLS["grok"].rstrip("/"))
+
+
+def _box_cleared(box, prompt):
+    """The prompt left the box (sent). The composer keeps its mode chip's label ("Image") as text, so 'empty' never came."""
+    t = _box_text(box)
+    return t != "?" and prompt.split(" ")[0][:20] not in t
 
 
 def _box_text(box):
@@ -1598,7 +1617,7 @@ def r15_grok_image(desc, aspect, image_path, ctx):
             _type_like_human(page, box, text, submit=False)
         except Exception:
             _grok_dump(page, "r15"); _gen_fail(ctx, "grok", evidence, "prompt box not usable")
-        _submit(page, GROK_SEND, ctx, evidence, "grok", lambda p: len(_img_srcs(p) - before) > 0 or _moved(p) or not _box_text(box))
+        _submit(page, GROK_SEND, ctx, evidence, "grok", lambda p: len(_img_srcs(p) - before) > 0 or _moved(p) or _box_cleared(box, text))
         t0 = time.time()
         while time.time() - t0 < 240:   # Grok serves results from assets.grok.com/.../generated/..., only with the account's cookies
             page.wait_for_timeout(6000)
@@ -1663,7 +1682,7 @@ def r16_grok_video(desc, aspect, image_path, ctx):
             _type_like_human(page, box, prompt, submit=False)
         except Exception:
             _grok_dump(page, "r16"); _gen_fail(ctx, "grok", evidence, "prompt box not usable")
-        _submit(page, GROK_SEND, ctx, evidence, "grok", lambda p: _moved(p) or not _box_text(box) or len(_video_srcs(p) - before) > 0)
+        _submit(page, GROK_SEND, ctx, evidence, "grok", lambda p: _moved(p) or _box_cleared(box, prompt) or len(_video_srcs(p) - before) > 0)
         t0, made_still = time.time(), False
         while time.time() - t0 < 300:
             page.wait_for_timeout(8000)
