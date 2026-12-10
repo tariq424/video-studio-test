@@ -65,3 +65,14 @@ def test_a_short_gets_one_template_prompt_per_beat_from_the_same_chat(monkeypatc
     assert plan["sections"][0]["template_prompt"].startswith("Aerial view of Cape Canaveral")   # beat 1 = SECTION 1's first scene
     assert plan["sections"][1]["template_prompt"].startswith("Close-up of a mission control console")
     assert "template_prompt" not in plan["sections"][2]   # the call to action has no picture prompt
+
+
+def test_text_surfaces_are_turned_away_in_the_prompt():
+    """2026-12-09 (job 20261209_164758): 'code on screen, hands typing' -> every picture failed 'mostly big text, no scene'."""
+    from studio import template_prompts as tp
+    got = tp.parse("## SECTION 1\nA developer's desk at night, code on screen, hands typing, server room behind.\n"
+                   "NARRATION: Claude writes the code.\n\nA rocky coast at dawn, waves on black stone.\nNARRATION: Then the sea.")
+    (p1, _), (p2, _) = got[1]
+    assert "no readable code or text" in p1 and p1.startswith("A developer's desk")
+    assert "no readable" not in p2
+    assert "readable text the subject" in tp.END_OF_CHAT

@@ -107,3 +107,21 @@ def test_cold_open_plays_the_slots_remade_clip(tmp_path):
     beat_smoke.guard(d, tmp_path, log=lambda *_: None)
     co = d["beats"][0]["bgs"]
     assert co[1]["src"] == "media/fb/s3_8_shaded_v2.mp4" and co[0]["src"] == "vid/s3_7_dolly.mp4"
+
+
+class CappedReader(FakeReader):
+    """Gives up after `cap` reads, like Reader at MAX_READS (job 20261209_164758 s4: the whole walk was thrown away)."""
+    def __init__(self, cap): super().__init__(); self.cap = cap
+    def at(self, s):
+        if len(self.reads) >= self.cap: raise TimeoutError(f"{self.cap} reads")
+        return super().at(s)
+
+
+def test_the_read_cap_keeps_what_was_read_instead_of_throwing_it_away():
+    words = _words("shift out of the AI-only portfolio into security and resilience defense supply chains " * 6)
+    r = CappedReader(4)
+    pieces, dropped = sp.plan(r, 4.0, 20.0, words, 0.0, [], 600.0)
+    assert r.capped and pieces and pieces[0][0] == 4.0 and len(r.reads) == 4   # stopped, never raised
+    r2 = CappedReader(30)
+    full = sp.best_plan(r2, 4.0, 20.0, words, 0.0, [], 600.0)
+    assert not getattr(r2, "capped", False) and sum(e - a for a, e in full[0]) >= 19.5

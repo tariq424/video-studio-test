@@ -60,7 +60,7 @@ class Reader:
         self.f = Path(job) / "qc" / "source_panels.json"; self.cfg, self.local = cfg, Path(local)
         try: self.cache = json.loads(self.f.read_text(encoding="utf-8"))
         except Exception: self.cache = {}
-        self.dirty = False; self.reads = 0
+        self.dirty = False; self.reads = 0; self.capped = False
 
     @staticmethod
     def _key(text):
@@ -125,12 +125,20 @@ def plan(reader, s0, need, words, offset, others, total):
         return bool(t) and not getattr(reader, "branding", lambda _t: False)(t) and not matches(t, near)
     while kept < need and s < stop:
         n = min(STEP, stop - s)   # whole steps: a dropped stretch never shrinks the reads that follow it
-        text = reader.at(s + n / 2)
-        at = offset + kept   # where this stretch lands in the beat
-        near = said_near(words, at, at + n)
-        # a graphic still animating in reads as anything (2026-12-06: a blurred "CREDIT SPREAD" panel read as "global
-        # temperatures"): a mismatch counts only when a second read, a second later, doesn't match either
-        if bad(text, near) and bad(reader.at(min(s + n, stop) - 0.2) or "", near):
+        # 2026-12-09 (job 20261209_164758 s4): at the read cap the whole walk used to be thrown away ("not read") and the clip
+        # kept unchecked. The walk now stops where it is and the stretches already read decide (check() keeps the clip
+        # only when they are not enough)
+        try:
+            text = reader.at(s + n / 2)
+            at = offset + kept   # where this stretch lands in the beat
+            near = said_near(words, at, at + n)
+            # a graphic still animating in reads as anything (2026-12-06: a blurred "CREDIT SPREAD" panel read as "global
+            # temperatures"): a mismatch counts only when a second read, a second later, doesn't match either
+            mismatch = bad(text, near) and bad(reader.at(min(s + n, stop) - 0.2) or "", near)
+        except TimeoutError:
+            reader.capped = True
+            break
+        if mismatch:
             dropped.append((round(s, 2), round(s + n, 2), text)); cur = None
         else:
             take = min(n, need - kept)
@@ -148,9 +156,12 @@ def best_plan(reader, s0, need, words, offset, others, total):
     start = s0
     for _ in range(RETRIES):
         short = need - sum(e_ - a for a, e_ in pieces)
-        if not dropped or short < 0.5 or start <= floor: break
+        if not dropped or short < 0.5 or start <= floor or getattr(reader, "capped", False): break
         start = max(floor, start - short - STEP)
-        pieces, dropped = plan(reader, start, need, words, offset, others, total)
+        p2, d2 = plan(reader, start, need, words, offset, others, total)
+        if getattr(reader, "capped", False) and sum(e_ - a for a, e_ in p2) < sum(e_ - a for a, e_ in pieces):
+            break   # the cap cut this retry short: the earlier, complete walk stands
+        pieces, dropped = p2, d2
     return pieces, dropped
 
 
@@ -186,7 +197,8 @@ def check(b, bg, slot, pub, job, cfg, log, done, tail=1.15):
             remember(None); return False
         finally:
             reader.save()
-            if reader.reads: log(f"  source panels {b.get('id')}: {reader.reads} read(s) in {time.time() - t0:.0f}s")
+            if reader.reads: log(f"  source panels {b.get('id')}: {reader.reads} read(s) in {time.time() - t0:.0f}s"
+                                 + (f" (read cap {MAX_READS} reached: decided on what was read)" if getattr(reader, "capped", False) else ""))
         if not dropped or sum(e_ - a for a, e_ in pieces) < need - 0.5:
             if dropped:
                 for a, e_, t in dropped:

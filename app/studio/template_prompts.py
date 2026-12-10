@@ -18,6 +18,11 @@ Start each section with a line "## SECTION <number>", then its scenes in the ord
 template's exact format. Never show a real, named person's face (show the place, the object, the document or the scene
 instead); no on-screen text, logos or watermarks.
 
+Never make readable text the subject: no code, terminal, console, chat window, spreadsheet, web page or document filling
+the frame - a picture that is mostly text is thrown away. For a line about software, code or an AI tool, show the people,
+the place and the result instead: the developer's face lit by the monitor seen from the side (the screen's content out of
+frame or out of focus), the machine room, the finished video playing on a big screen across a room, streams of light.
+
 Every visual prompt shows what its line MEANS in THIS story - its specific subject, place and stakes - never the literal
 noun or a figure of speech, and never a generic stock shot. If the narration calls something "the crown jewels", show the
 story's own treasure (the classified plans, the weapon, the vault it sits in), not jewels; if it mentions a phone, show who
@@ -33,6 +38,19 @@ ATTACHED TEMPLATE:
 {template}"""
 
 _HEAD = re.compile(r"^#+\s*SECTION\s+(\d+)", re.I)
+# 2026-12-09 (job 20261209_164758, a video about coding): "code on screen, hands typing", "code and terminal output" - every
+# picture made from such a prompt failed the text check (mostly big text, no scene). A prompt whose subject is a text
+# surface gets the screen turned away / out of focus, so the picture shows the scene around it.
+TEXTY = re.compile(r"\b(code|coding|terminal|console|command line|source file|script editor|text editor|spreadsheet|"
+                   r"lines of text|chat window|web page|document page)\b", re.I)
+DEFOCUS = (" The screen is seen at a steep side angle and out of focus - no readable code or text anywhere; the people, the "
+           "room and the light carry the shot.")
+
+
+def defocus_text(prompt):
+    """-> the prompt, with the no-readable-text clause added when it shows a text surface (code, terminal, documents)."""
+    p = str(prompt or "")
+    return p + DEFOCUS if TEXTY.search(p) and DEFOCUS.strip() not in p else p
 
 
 def parse(text):
@@ -47,7 +65,7 @@ def parse(text):
         nar = next((l for l in lines if l.upper().startswith("NARRATION:")), "")
         vis = " ".join(l for l in lines if not l.upper().startswith("NARRATION:")).strip().strip("*").strip()
         if vis:
-            out[k].append((vis, nar.split(":", 1)[1].strip() if nar else ""))
+            out[k].append((defocus_text(vis), nar.split(":", 1)[1].strip() if nar else ""))
     return out
 
 
