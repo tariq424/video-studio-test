@@ -6,7 +6,9 @@ from pathlib import Path
 from studio import atlas_beats, rung_walk, stage_rung, scene_beats, camera_moves
 
 
-def test_action_lines_trigger_stage_first():
+def test_action_lines_trigger_stage_first(monkeypatch):
+    from studio import postmortem   # live postmortem demotions (e.g. a failing Meta rung) reorder the walk: not this test's concern
+    monkeypatch.setattr(postmortem, "demoted", lambda cfg=None: set())
     for line in ("The plane took off at dawn.", "Workers are hauling seaweed onto the boat.", "The wings sweep down and forward."):
         assert atlas_beats.action(line), line
         w = rung_walk.walk_names(line)   # owner 2026-12-04 eve: Rapier and .js (atlas STAGE = "blender", three.js, motion) first
