@@ -175,7 +175,25 @@ def test_low_res_is_asked_for_and_upscaled_not_refused(tmp_path, exch, monkeypat
     monkeypatch.setattr(media, "ff", lambda *a, **k: Path(a[-1]).write_bytes(b"cut"))
     monkeypatch.setattr(grok_rung, "upscale", lambda c, p, w, l, W, H, job=None: seen.setdefault("up", (W, H)) and Path(p).with_name("up.mp4"))
     monkeypatch.setattr(grok_rung, "fit_frame", lambda s, o, l, W, H: seen.setdefault("fit", Path(s).name) and Path(o))
-    out = sx._fit(cfg, job, "long", e, 7.5, lambda m: None)
+    out = sx._fit(cfg, job, "long", e, 7.5, lambda m: None, "Public domain")
     assert out.name == "fit.mp4" and seen == {"up": (1920, 1080), "fit": "up.mp4"}
     monkeypatch.setattr(grok_rung, "_dims", lambda p: (1920, 1080, 30.0))
-    assert sx._fit(cfg, job, "long", e, 7.5, lambda m: None) == src      # full size: used as it is
+    assert sx._fit(cfg, job, "long", e, 7.5, lambda m: None, "Pexels License") == src      # full size: used as it is
+
+
+def test_upscale_only_when_the_licence_allows_changes(tmp_path, exch, monkeypatch):
+    """owner 2026-12-10: upscaling may break a licence - ND / SA / unknown: shown as it is in a framed window; NC refused."""
+    for lic, ok in [("Public domain (U.S. federal government work)", True), ("CC BY 4.0", True), ("Pexels License", True),
+                    ("CC0 1.0", True), ("CC BY-SA 4.0", False), ("CC BY-ND 3.0", False), ("", False), ("CC BY-NC 2.0", False)]:
+        assert sx.may_modify(lic) is ok, lic
+    cfg, _, _ = exch; job = _job(tmp_path)
+    sx.note(job, "long", "s1_4", "flow_batch", cfg=cfg)
+    e = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][f"{job.name}_s1_4"]
+    from studio import grok_rung, media
+    Path(e["target_path"]).write_bytes(b"x")
+    monkeypatch.setattr(grok_rung, "_dims", lambda p: (654, 480, 30.0))
+    monkeypatch.setattr(media, "ff", lambda *a, **k: Path(a[-1]).write_bytes(b"f" * 6000))
+    monkeypatch.setattr(grok_rung, "upscale", lambda *a, **k: pytest.fail("must not upscale"))
+    assert sx._fit(cfg, job, "long", e, 7.5, lambda m: None, "CC BY-SA 4.0").name == "framed.mp4"
+    res = {"schema": sx.RESULT, "target_path": e["target_path"], "licence": "CC BY-NC 2.0"}
+    assert sx.verify(e, res)[0] is False

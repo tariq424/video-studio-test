@@ -26,7 +26,8 @@ RESULT = "stock-result/1"
 LEDGER = "stock_exchange.json"     # <job>/build/stock_exchange.json
 # owner 2026-12-10: an OPEN search - no list of sites ("If the best result is on Pexels, great. If it's on Archive.org, DVIDS,
 # or a random open-source site, that is also fine"): any free / public-domain / Creative Commons clip whose licence allows commercial use
-LICENCE = "any licence that allows commercial use: free stock licence, public domain, CC0 or CC BY (credit given)"
+LICENCE = ("any licence that allows commercial use: free stock licence, public domain, CC0 or CC BY (credit given); "
+           "report its exact name and version (e.g. 'CC BY-SA 4.0') - a clip whose licence does not allow changes is shown unchanged")
 # owner 2026-12-10: "do not demand 1080p ... a lower-res video is always better than a fallback image or a card" -
 # any height from MIN_H is taken; smaller than the frame -> Real-ESRGAN (else Lanczos), shown whole over a blurred fill
 MIN_H = 240
@@ -190,6 +191,19 @@ def _sha256(p):
     return h.hexdigest()
 
 
+NONCOMMERCIAL = re.compile(r"\bNC\b|non-?commercial|personal use only|editorial use only", re.I)
+# owner 2026-12-10: upscaling is a change to the clip - only where the licence clearly allows changes
+MODIFIABLE = re.compile(r"public domain|\bPDM?\b|CC0|cc-?zero|federal government work|pexels|pixabay|mixkit|coverr|"
+                        r"\bCC[ -]?BY\b(?![ -]?(?:\d\.\d )?-?(?:NC|ND|SA))|attribution(?! ?- ?(?:noncommercial|noderiv|sharealike))", re.I)
+NO_CHANGES = re.compile(r"\bND\b|no ?deriv|\bSA\b|share ?alike", re.I)
+
+
+def may_modify(licence):
+    """True only when the licence clearly allows changing the clip (public domain, CC0, CC BY, the free stock licences)."""
+    t = str(licence or "")
+    return bool(MODIFIABLE.search(t)) and not NO_CHANGES.search(t) and not NONCOMMERCIAL.search(t)
+
+
 def verify(entry, res):
     """A delivered result -> (ok, why): the file is at the request's target_path, its bytes and sha256 match, it decodes."""
     p = Path(res.get("target_path") or "")
@@ -197,6 +211,7 @@ def verify(entry, res):
     if str(p).lower().replace("/", "\\") != str(entry["target_path"]).lower().replace("/", "\\"):
         return False, f"delivered to {p}, not the requested {entry['target_path']}"
     if not p.is_file(): return False, "the file is not at target_path"
+    if NONCOMMERCIAL.search(str(res.get("licence") or "")): return False, f"the licence does not allow commercial use ({res.get('licence')})"
     if res.get("bytes") and p.stat().st_size != int(res["bytes"]): return False, "byte count differs"
     if res.get("sha256") and _sha256(p) != str(res["sha256"]).lower(): return False, "sha256 differs"
     try:
@@ -212,24 +227,46 @@ def _tag(res):
     return f"STOCK · {src}"[:40]
 
 
-def _fit(cfg, job, k, entry, secs, log):
+def _framed(src, out, W, H, keep):
+    """The clip unchanged (never upscaled, never cropped) in a framed window on a plain backdrop. -> out or None."""
+    from . import media
+    vf = (f"scale='min(iw,{W - 40})':'min(ih,{H - 40})':force_original_aspect_ratio=decrease,"
+          f"pad=iw+6:ih+6:3:3:color=0xd8d8d8,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x24262c,fps=30,format=yuv420p")
+    try:
+        media.ff("-i", src, "-t", f"{keep:.2f}", "-vf", vf, "-an", "-c:v", "libx264", "-crf", 16, out, timeout=300)
+        return out if Path(out).is_file() and Path(out).stat().st_size > 5000 else None
+    except Exception:
+        return None
+
+
+def _fit(cfg, job, k, entry, secs, log, licence=""):
     """A delivered clip smaller than the frame: the beat's stretch of it, Real-ESRGAN (Lanczos when that can't run),
-    whole over a blurred fill - never a crop of an archival 4:3 picture. A full-size clip is used as it is."""
+    whole over a blurred fill - never a crop of an archival 4:3 picture. A full-size clip is used as it is.
+    owner 2026-12-10: only when the licence allows changes; otherwise the clip is shown as it is, in a framed window."""
     from . import grok_rung, media
     src = Path(entry["target_path"])
     W, H = (1080, 1920) if k == "short" else (1920, 1080)
     w, h, _ = grok_rung._dims(src)
+    keep = max(6.0, float(secs or 8) + 2.0)   # never Real-ESRGAN on a whole 8-minute archive clip
+    work = Path(job) / "assets" / f"{src.stem}_fit"
+    if w and not may_modify(licence):
+        work.mkdir(parents=True, exist_ok=True)
+        out = _framed(src, work / "framed.mp4", W, H, keep)
+        if out:
+            log(f"  stock exchange {entry['beat']}: licence '{str(licence)[:60]}' may not allow changes - shown as it is "
+                f"({w}x{h}) in a framed window, not upscaled or cropped")
+            return out
+        raise RuntimeError("could not frame the clip without changing it")
     if not w or (w >= W and h >= H) or (k == "short" and h >= H) or (k != "short" and w >= W):
         return src
-    work = Path(job) / "assets" / f"{src.stem}_fit"; work.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
     cut = work / "cut.mp4"
-    keep = max(6.0, float(secs or 8) + 2.0)   # never Real-ESRGAN on a whole 8-minute archive clip
     media.ff("-i", src, "-t", f"{keep:.2f}", "-an", "-c:v", "libx264", "-crf", 16, "-pix_fmt", "yuv420p", cut, timeout=300)
     up = grok_rung.upscale(cfg, cut, work, log, W=W, H=H, job=job) or cut
     out = work / "fit.mp4"
     if grok_rung.fit_frame(up, out, log, W=W, H=H):
         log(f"  stock exchange {entry['beat']}: {w}x{h} clip {'Real-ESRGAN upscaled' if up != cut else 'Lanczos upscaled'}"
-            f" to {W}x{H}, whole over a blurred fill")
+            f" to {W}x{H}, whole over a blurred fill (licence allows changes)")
         return out
     return src
 
@@ -246,7 +283,7 @@ def apply_one(cfg, job, entry, res, log=print):
         if (ek == "short") != (k == "short"): raise RuntimeError(f"this job has no {entry['kind']} to edit")
         ws = edit.workspace(job, ek)
         rv = edit.open_beat(job, entry["beat"], cfg, log)
-        src = _fit(cfg, job, k, entry, (((rv or {}).get("beats") or {}).get(entry["beat"]) or {}).get("secs"), log)
+        src = _fit(cfg, job, k, entry, (((rv or {}).get("beats") or {}).get(entry["beat"]) or {}).get("secs"), log, res.get("licence"))
         with gpu_lock.holder(desc=f"stock-exchange:{job.name}:{entry['beat']}"):
             cid = review.supply(ws, entry["beat"], str(src), _tag(res), cfg, log)
             edit.apply(job, entry["beat"], [cid], "auto", cfg, log)
