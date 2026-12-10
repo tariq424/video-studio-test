@@ -275,10 +275,14 @@ def test_the_source_budget_follows_the_sources_length(tmp_path):
     assert source_visuals.max_uses({"source_visual_max_uses": "auto"}) == 6
 
 
-def test_a_named_persons_appearance_reaches_the_prompts():
+def test_a_named_persons_appearance_stays_out_of_picture_prompts():
+    """2026-11-30 put "looks like" into every prompt; superseded (owner 2026-12-04 / 12-07: never AI look-alikes of real
+    people; 2026-12-10 Nvidia job drew Huang and Trump look-alikes into unrelated beats). Kept only on request."""
     facts = {"cast": [{"role": "Donald Trump", "sex": "man", "origin": "American", "look": "",
                        "appearance": "white man in his late 70s, blond swept-back hair, dark suit, long red tie"}]}
-    assert "looks like: white man in his late 70s, blond swept-back hair" in story_facts.line_of(story_facts._clean(facts))
+    f = story_facts._clean(facts)
+    assert "looks like" not in story_facts.line_of(f) and "looks like" not in story_facts.line_of(f, vo="Donald Trump said")
+    assert "looks like: white man in his late 70s" in story_facts.line_of(f, appearance=True)
 
 
 def test_a_3d_scene_with_no_geometry_broken_geometry_or_not_the_idea_is_rejected(tmp_path, monkeypatch):

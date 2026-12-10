@@ -52,6 +52,8 @@ def _facts():
     """owner 2026-11-30 (story_facts.py): the story's cast, vehicle and outcome, so a line about "the crash team" doesn't draw
     wreckage of a plane that landed safely, and two male pilots don't become a man and a woman."""
     from . import story_facts
+    if _PPL.get("obj"):   # 2026-12-10: only the cast this beat's line names, never their looks (no look-alikes)
+        return story_facts.prompt_tail(story_facts.line_of(_PPL["obj"], vo=_PPL.get("vo") or ""))
     return story_facts.prompt_tail(_PPL.get("facts", ""))
 NARRATION = "Write a prompt for a photorealistic image that illustrates this narration, without brands or text: "
 GENERATE = "Generate an image: "
@@ -1009,6 +1011,7 @@ def generate_many(cfg, sd, sec, key, log, aspect="9:16", image=None, count=1):
     from . import people
     sec = people.with_people(sec, sd); _PPL["now"] = list(sec.get("people") or [])
     _PPL["facts"] = cfg.get("story_facts") or ""
+    _PPL["obj"] = cfg.get("story_facts_obj"); _PPL["vo"] = str(sec.get("vo") or sec.get("still_prompt") or "")
     if _PPL["facts"]:   # the fact sheet says who they are; "Ukrainian pilot" from an early source must not override it
         _PPL["now"] = [p for p in _PPL["now"] if not people.is_role(p)]
     _PPL["snap"] = bool(image and Path(str(image)).is_file())   # described from a real frame: any person in it is real (sketch)

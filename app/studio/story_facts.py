@@ -154,24 +154,40 @@ def load(cfg, job, log=print):
     return facts
 
 
-def line_of(facts):
-    """One paragraph for a prompt."""
+def _names(c):
+    """The words a line would use for this cast member: the name before the appearance's colon, and the role."""
+    name = str(c.get("appearance") or "").split(":", 1)[0] if ":" in str(c.get("appearance") or "") else ""
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", f"{name} {c.get('role') or ''}")
+             if w.lower() not in {"the", "and", "former", "host", "commentator", "member"}]
+    return words
+
+
+def named_in(c, text):
+    t = str(text or "").lower()
+    return any(re.search(rf"\b{re.escape(w.lower())}", t) for w in _names(c))
+
+
+def line_of(facts, vo=None, appearance=False):
+    """One paragraph for a prompt. vo given (a picture prompt): only the cast members that line names (2026-12-10: the
+    whole cast in every prompt drew Jensen Huang and Donald Trump into a beat about a LinkedIn inbox). appearance: the
+    "looks like" of a named real person - never in a picture prompt (a real person is never a photo-real look-alike)."""
     if not facts: return ""
     bits = []
     who = []
     for c in facts.get("cast") or []:
+        if vo is not None and not named_in(c, vo): continue
         sex = c.get("sex", "")
         sex = sex if sex in ("man", "woman") else ""
         desc = " ".join(x for x in (c.get("origin", ""), sex) if x).strip()
-        look = (f", {c['look']}" if c.get("look") else "") + (f"; looks like: {c['appearance']}" if c.get("appearance") else "")
+        look = (f", {c['look']}" if c.get("look") else "") + (f"; looks like: {c['appearance']}" if appearance and c.get("appearance") else "")
         if c.get("role"): who.append(f"{c['role']}: {desc or 'as the source shows'}{look}")
-    if facts.get("looks"): bits.append("Looks: " + facts["looks"].rstrip(".") + ".")
-    if facts.get("count_people"): bits.append(f"People: {facts['count_people']}" + (f" ({'; '.join(who)})" if who else "") + ".")
+    if appearance and facts.get("looks"): bits.append("Looks: " + facts["looks"].rstrip(".") + ".")
+    if vo is None and facts.get("count_people"): bits.append(f"People: {facts['count_people']}" + (f" ({'; '.join(who)})" if who else "") + ".")
     elif who: bits.append("People: " + "; ".join(who) + ".")
     if facts.get("vehicles"): bits.append("Vehicle: " + "; ".join(facts["vehicles"]) + ".")
     if facts.get("interiors"): bits.append("Inside: " + "; ".join(facts["interiors"]) + ".")
     if facts.get("places"): bits.append("Places: " + "; ".join(facts["places"]) + ".")
-    if facts.get("outcome"): bits.append("Outcome: " + facts["outcome"].rstrip(".") + ".")
+    if facts.get("outcome") and (vo is None or who): bits.append("Outcome: " + facts["outcome"].rstrip(".") + ".")
     if facts.get("never"): bits.append("Never show: " + ", ".join(facts["never"]) + ".")
     return " ".join(bits)
 
@@ -189,8 +205,9 @@ def prompt_tail(cfg_or_line):
 def with_facts(cfg, job, log=print):
     """cfg with "story_facts" set (the line), for the walks to hand down to every rung."""
     if (cfg or {}).get("story_facts"): return cfg
-    s = line(cfg, job, log)
-    return dict(cfg, story_facts=s) if s else cfg
+    f = load(cfg, job, log)
+    s = line_of(f)
+    return dict(cfg, story_facts=s, story_facts_obj=f) if s else cfg
 
 
 # owner 2026-12-06: no overhead shots and no camera going round people, unlike the Video factory's "The Visitor". The factory's
