@@ -493,6 +493,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
             at = names.index("source") + 1 if "source" in names else 0
             names[at:at] = ["flow_batch", "archive"]
         names = rung_walk.atlas_first(names, vo)   # owner 2026-12-07: narrative beat -> Atlas scene first, then Flow; card last
+        names = rung_walk.stock_early(names, vo)    # owner 2026-12-10: real stock footage before the made pictures
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,
                                guard=rung_guard.for_job(job))
@@ -1024,7 +1025,8 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                     return rung_walk.picture_attempt(ctx, pic, "Flow batch picture")
                 return attempt(name)
             first = (["asset_bible"] if bible.get("entities") else []) + ["flow_batch"]
-            rung = rung_walk.climb(bid, vo, vo, budgeted(bid, limited(second)), log, stop, names=rest if bid in planned else first + rest, guard=rung_guard.for_job(job))
+            walk = rung_walk.stock_early(rest if bid in planned else first + rest, vo)   # owner 2026-12-10: stock before Flow
+            rung = rung_walk.climb(bid, vo, vo, budgeted(bid, limited(second)), log, stop, names=walk, guard=rung_guard.for_job(job))
             _finish_long(job, visual, bid, rung, log, save, plan)
         _run_beats(cfg, log, [(it, None) for it in pending], lambda it, _: beat2(it), abort, kind="pass2")
     if kept:

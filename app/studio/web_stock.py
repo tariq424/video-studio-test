@@ -11,8 +11,8 @@ How it works, per stock query:
 
 Tested 2026-12-10 (G:/claude_work/plantest/edge_stock_matrix.py): 6 of 6 site:-filtered searches gave single-clip links;
 an unfiltered search gave only category pages half the time; Mixkit's free file is 720p "personal use only" (not used).
-A human check (CAPTCHA / "verify you are human") is never touched: the rung stops searching for BLOCK_H hours and the
-keyword APIs carry on. Searches are spaced (GAP_S) and one at a time, like a person searching."""
+A human check (CAPTCHA / "verify you are human") is never touched: it is logged, searching stops for the rest of THIS job
+(owner 2026-12-10: no waiting, no retry later in the job; reset() at the next job's start) and the ladder moves on. Searches are spaced (GAP_S) and one at a time, like a person searching."""
 import base64
 import re
 import threading
@@ -28,10 +28,14 @@ TERM = {"pexels.com": re.compile(r"https?://(?:www\.)?pexels\.com/(?:[a-z-]+/)?s
 CHECK = re.compile(r"captcha|unusual traffic|verify you are (a )?human|are you a robot|checking your browser|"
                    r"performing security verification|press and hold", re.I)
 GAP_S = 6.0        # seconds between two searches
-BLOCK_H = 6.0      # a human check: no searches for this long
 PER_SITE = 4       # clips taken from each site's results
 _lock = threading.Lock()
-_state = {"last": 0.0, "blocked_until": 0.0, "rr": 0}
+_state = {"last": 0.0, "blocked": False, "rr": 0}
+
+
+def reset():
+    """A new job: searching is on again (a block lasts only for the job it happened in)."""
+    _state["blocked"] = False
 
 
 def real_url(h):
@@ -88,8 +92,9 @@ def _search(queries, log, timeout_s=45):
                 try: body = page.inner_text("body", timeout=5000)[:3000]
                 except Exception: body = ""
                 if CHECK.search(page.title() or "") or CHECK.search(body):
-                    _state["blocked_until"] = time.time() + BLOCK_H * 3600
-                    log(f"  web stock: the search engine showed a human check - not touched; searches off for {BLOCK_H:g} h")
+                    _state["blocked"] = True
+                    log("  web stock: the search engine showed a human check - not touched; no more web stock searches in "
+                        "this job, the ladder moves on")
                     return None
                 found[site] = [a.get_attribute("href") or "" for a in page.query_selector_all("a[href]")]
         finally:
@@ -125,7 +130,7 @@ def find(q, orient, log, want_long_side, sites=SITES):
     """Stock candidates for one query (the footage.py candidate format), search-engine curated, best first. [] on any trouble.
     owner 2026-12-10 ("don't just rely on Pexels ... rotate the target stock sites ... if one is broken, skip it and try the
     next"): each query goes to ONE site, taking turns; a site that gives nothing usable is skipped for the next one."""
-    if not q or time.time() < _state["blocked_until"]: return []
+    if not q or _state["blocked"]: return []
     from . import footage
     keys = footage._keys()
     sites = [s for s in sites if s in CLIP_ID and keys.get("PEXELS_API_KEY" if s == "pexels.com" else "PIXABAY_API_KEY")]

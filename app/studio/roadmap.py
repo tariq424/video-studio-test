@@ -62,16 +62,16 @@ def chain(vo, src=None, ent=None, person=False, has_source=False, job=None):
             names = dyn + evid + bible + ["flow_batch", "archive", "grok"]
         else:
             names = evid + bible + ["flow_batch", "archive", "grok"] + plan_b
-        from .rung_walk import static_first, atlas_first
-        return [n for n in atlas_first(static_first(_uniq(names + shared_tail(vo, names)), vo), vo) if n != "snapshot"]
+        from .rung_walk import static_first, atlas_first, stock_early
+        return stock_early([n for n in atlas_first(static_first(_uniq(names + shared_tail(vo, names)), vo), vo) if n != "snapshot"], vo)
     if src:
         names = ["source"] + bible + dyn + ["flow_batch", "grok"] + plan_b
     elif dyn:
         names = dyn + (["source"] if person else []) + bible + ["flow_batch", "grok"] + src_b
     else:
         names = (["source"] if person else []) + bible + ["flow_batch", "grok"] + src_b + plan_b
-    from .rung_walk import static_first, atlas_first
-    return atlas_first(static_first(_uniq(names + shared_tail(vo, names)), vo), vo)
+    from .rung_walk import static_first, atlas_first, stock_early
+    return stock_early(atlas_first(static_first(_uniq(names + shared_tail(vo, names)), vo), vo), vo)
 
 
 def legal_head(walk, job=None):

@@ -669,6 +669,11 @@ class Studio:
         if s.get("audience") in writer.AUDIENCE: cfg["audience"] = s["audience"]; cfg["_audience_from"] = "job"   # the job's own audience (script prompts)
         if s.get("cancelled") and s.get("status") == "stopped": return   # cancelled while it waited in the queue
         self.current = jid
+        try:   # owner 2026-12-10: a stock-search block lasts for the job it happened in, never into the next one
+            from . import web_stock
+            web_stock.reset()
+        except Exception:
+            pass
         stop = lambda: jid in self.cancel
         wg = WanGP(cfg); log = j.log
         try:

@@ -49,4 +49,11 @@ def _no_real_atlas(monkeypatch, request):
             monkeypatch.setattr(_ft, "cfg_web_stock", lambda: False)
         except Exception:
             pass
+    # 2026-12-10: stock right after the source (rung_walk.stock_early); the older ladder-order tests check the other rules
+    if "stock_early" not in str(request.node.fspath):
+        try:
+            from studio import rung_walk as _rw
+            monkeypatch.setattr(_rw, "stock_early", lambda names, text=None: list(names))
+        except Exception:
+            pass
     yield

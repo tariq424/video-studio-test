@@ -88,6 +88,31 @@ def static_first(names, text):
     return names
 
 
+def stock_early(names, text=None):
+    """owner 2026-12-10 ("maybe you should try stock video first, if you find the prompt did not give you exactly what you
+    were looking for"): real stock footage (web_stock: a private-window search, Pexels / Pixabay in turn) is tried right
+    after the source moment, before STAGE, Flow and the AI pictures; a clip still has to pass the fit check, else the ladder
+    goes on. A beat about figures keeps its chart first (stock cannot draw numbers). Setting stock_early (default on)."""
+    names = list(names)
+    try:
+        from . import config
+        if not config.load().get("stock_early", True): return names
+    except Exception:
+        pass
+    if "stock" not in names: return names
+    if text:
+        try:
+            from . import atlas_beats
+            if atlas_beats.kind(text): return names
+        except Exception:
+            pass
+    names.remove("stock")
+    at = 0
+    while at < len(names) and names[at] in ("source", "snapshot"): at += 1   # the source moment (or its evidence) stays first
+    names.insert(at, "stock")
+    return names
+
+
 def walk_names(text=None):
     """Shared rungs, with illustration logged once, immediately before the card.
     Owner 2026-11-30: a beat about figures (statistics, a ranking, a table, a series) is rendered out of band: the Blender
