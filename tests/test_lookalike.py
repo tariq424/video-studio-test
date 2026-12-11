@@ -62,3 +62,17 @@ def test_a_short_never_cuts_away_to_a_flow_picture_of_a_real_person(tmp_path):
         "bgs": [{"type": "image", "src": "img/s0_4_pic.jpg", "from": 0}, {"type": "image", "src": "img/s0_9_pic.jpg", "from": 4}]}]}), encoding="utf-8")
     pool = short_variety._pool(job, job / "short" / "public")
     assert [Path(p["src"]).name for p in pool] == ["s0_9_pic.jpg"]
+
+
+import pytest as _pt
+
+
+@_pt.fixture(autouse=True)
+def _renditions_off(monkeypatch):
+    """These tests pin the "never an AI lookalike" mode, now behind ai_renditions_of_people (off here; on by default since
+    the owner's 2026-12-10 "DO render real people ... in keeping with our youtube legal document guidelines")."""
+    import importlib
+    for name in ("studio.people", "app.studio.people"):
+        try: mod = importlib.import_module(name)
+        except ImportError: continue
+        monkeypatch.setattr(mod, "renditions_ok", lambda cfg=None: bool((cfg or {}).get("ai_renditions_of_people", False)))

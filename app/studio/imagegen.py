@@ -53,7 +53,8 @@ def _facts():
     wreckage of a plane that landed safely, and two male pilots don't become a man and a woman."""
     from . import story_facts
     if _PPL.get("obj"):   # 2026-12-10: only the cast this beat's line names, never their looks (no look-alikes)
-        return story_facts.prompt_tail(story_facts.line_of(_PPL["obj"], vo=_PPL.get("vo") or ""))
+        # owner 2026-12-10: AI renditions of real people allowed - their looks too, still only for the cast this line names
+        return story_facts.prompt_tail(story_facts.line_of(_PPL["obj"], vo=_PPL.get("vo") or "", appearance=bool(_PPL.get("look_ok"))))
     return story_facts.prompt_tail(_PPL.get("facts", ""))
 NARRATION = "Write a prompt for a photorealistic image that illustrates this narration, without brands or text: "
 GENERATE = "Generate an image: "
@@ -1011,6 +1012,7 @@ def generate_many(cfg, sd, sec, key, log, aspect="9:16", image=None, count=1):
     from . import people
     sec = people.with_people(sec, sd); _PPL["now"] = list(sec.get("people") or [])
     _PPL["facts"] = cfg.get("story_facts") or ""
+    from . import people as _ppl; _PPL["look_ok"] = _ppl.renditions_ok(cfg)
     _PPL["obj"] = cfg.get("story_facts_obj"); _PPL["vo"] = str(sec.get("vo") or sec.get("still_prompt") or "")
     if _PPL["facts"]:   # the fact sheet says who they are; "Ukrainian pilot" from an early source must not override it
         _PPL["now"] = [p for p in _PPL["now"] if not people.is_role(p)]

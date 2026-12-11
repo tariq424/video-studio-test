@@ -214,14 +214,25 @@ HARMFUL = re.compile(r"\b(arrest\w*|handcuff\w*|in (?:a )?(?:jail|prison) cell|b
                      r"humiliat\w*|kneeling in chains|spy(?:ing)? on|passing secrets|in an affair|in bed with)\b", re.I)
 ROLE_PERSON = re.compile(r"(?i)\b\w*(?:m[ae]n|wom[ae]n|person|people)\b|\b(ceo|executive|politician|president|senator|"
                          r"minister|official|founder|billionaire|journalist|reporter|diplomat|leader|lawmaker|congressman)s?\b")
+FULL_NAME = re.compile(r"\b[A-Z][a-z]+(?:\s[A-Z]\.)?\s[A-Z][a-z]{2,}\b")   # "Jensen Huang": a named (real) person
 NEUTRAL = " Shown in a neutral, everyday public setting (speaking, at a desk or at an event); no invented actions, no captions."
+
+
+def renditions_ok(cfg=None):
+    """owner 2026-12-10: "DO render real people as long as it is in keeping with our youtube legal document guidelines" -
+    AI renditions of real/known people are on (setting ai_renditions_of_people), always through policy_safe + GENERATED tag."""
+    if cfg and "ai_renditions_of_people" in cfg: return bool(cfg["ai_renditions_of_people"])
+    try:
+        from . import config
+        return bool(config.load().get("ai_renditions_of_people", True))
+    except Exception: return False
 
 
 def policy_safe(prompt):
     """A prompt that shows a person: clauses with an invented harmful act are dropped and a neutral setting is asked for.
     Prompts without a person are left alone (a car crash or a storm is fine)."""
     p = str(prompt or "")
-    if not ((shows_person(p) or ROLE_PERSON.search(p)) and HARMFUL.search(p)): return p
+    if not ((shows_person(p) or ROLE_PERSON.search(p) or FULL_NAME.search(p)) and HARMFUL.search(p)): return p
     parts = [c for c in re.split(r"(?<=[.;,])\s+", p) if not HARMFUL.search(c)]
     kept = " ".join(parts).strip()
     return (kept + NEUTRAL).strip()

@@ -31,3 +31,17 @@ def test_real_persons_look_reaches_flow_without_the_name(tmp_path):
     assert b["entities"] == []   # still no picture of her
     out = asset_bible.with_look(b, "what she assumed was a migraine", "A person standing unsteadily by a wall")
     assert "late 30s to early 40s" in out and "Heather" not in out
+
+
+import pytest as _pt
+
+
+@_pt.fixture(autouse=True)
+def _renditions_off(monkeypatch):
+    """These tests pin the "never an AI lookalike" mode, now behind ai_renditions_of_people (off here; on by default since
+    the owner's 2026-12-10 "DO render real people ... in keeping with our youtube legal document guidelines")."""
+    import importlib
+    for name in ("studio.people", "app.studio.people"):
+        try: mod = importlib.import_module(name)
+        except ImportError: continue
+        monkeypatch.setattr(mod, "renditions_ok", lambda cfg=None: bool((cfg or {}).get("ai_renditions_of_people", False)))

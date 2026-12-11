@@ -100,3 +100,17 @@ def test_a_flow_scene_carries_the_look_of_the_bible_entity_it_names():
     # 2026-12-10: a real person (no picture, by rule) gets their look without their name - never a likeness request
     assert p.startswith("A man at a desk.") and "greying hair, glasses" in p and "Eisman" not in p and "data centers: server halls" in p
     assert ab.with_look(bible, "Moody's projects a shortfall.", "A chart.") == "A chart."
+
+
+import pytest as _pt
+
+
+@_pt.fixture(autouse=True)
+def _renditions_off(monkeypatch):
+    """These tests pin the "never an AI lookalike" mode, now behind ai_renditions_of_people (off here; on by default since
+    the owner's 2026-12-10 "DO render real people ... in keeping with our youtube legal document guidelines")."""
+    import importlib
+    for name in ("studio.people", "app.studio.people"):
+        try: mod = importlib.import_module(name)
+        except ImportError: continue
+        monkeypatch.setattr(mod, "renditions_ok", lambda cfg=None: bool((cfg or {}).get("ai_renditions_of_people", False)))

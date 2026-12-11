@@ -143,7 +143,10 @@ def _fill(b, a, n, pool, used, pub, probe, atlas=None):
 # The Flow factory's still shots (Video_Factory_Spec: "establishing wide, dolly-in, tracking pan, telephoto zoom, top view, low
 # angle, crane, hero push", <= 14 s each; the Visitor's approved framed moves). Rigid: the whole picture moves, nothing bends.
 FACTORY_MOVES = ("wide", "dolly", "pan-lr", "push", "tilt-down", "low-angle", "pull", "spin", "crane-down", "pan-rl", "hero", "close")
-FACE_MOVES = ("push", "close", "hold", "dolly")        # a face: stay on it, no spin, no keystone
+# 2026-12-10 (owner: "in this video you only do zooms. what happened to other camera moves?"): most stills now show people,
+# and this pool was four zooms. Faces get the whole shot list except spin/overhead; the subject box keeps every head in frame.
+FACE_MOVES = ("push", "pan-lr", "low-angle", "pull", "tilt-down", "dolly", "pan-rl", "hero", "close", "crane-down")
+ZOOMS = {"push", "close", "hold", "dolly", "pull", "wide"}
 SUB_SHOT = 7.0   # owner 2026-12-08 "more spice": a new move every ~7 s, one continuous path (was 14)                                        # the factory's longest sub-shot
 
 
@@ -157,9 +160,15 @@ def _framed(cfg, pub, log):
         try:
             img = pub / cb["src"]; secs = max(2.0, n + 0.3)
             segs = [(m, secs / len(moves)) for m in moves]
-            key = hashlib.sha1(f"{cb['src']}|{b.get('id')}|{cb.get('from')}|{n:.2f}|{','.join(moves)}".encode()).hexdigest()[:10]
+            key = hashlib.sha1(f"{cb['src']}|{b.get('id')}|{cb.get('from')}|{n:.2f}|{','.join(moves)}|v2".encode()).hexdigest()[:10]
             out = pub / "media" / "xa" / f"framed_{img.stem}_{key}.mp4"
-            clip = out if out.is_file() and out.stat().st_size > 10000 else camera_moves.render_path(img, segs, out, size=size, rigid=True)
+            box = None
+            try:
+                import cv2
+                im = cv2.imread(str(img))
+                box = camera_moves.faces_box(im) if im is not None else None   # every head stays in frame, the move centres on them
+            except Exception: pass
+            clip = out if out.is_file() and out.stat().st_size > 10000 else camera_moves.render_path(img, segs, out, size=size, rigid=True, box=box)
             if clip:
                 return {**cb, "type": "video", "src": str(Path(clip).relative_to(pub)).replace("\\", "/"), "rate": 1.0,
                         "tag": cb.get("tag", "GENERATED") + " · CAMERA", "still": cb["src"], "moves": list(moves)}
@@ -229,7 +238,10 @@ def atlas_stills(data, pub, job, cfg, log=print, done=None):
                 moves = []
                 for j in range(subs):
                     m = pool[(k + j * 5) % len(pool)]
-                    if m == (moves[-1] if moves else last): m = pool[(k + j * 5 + 1) % len(pool)]
+                    p_ = moves[-1] if moves else last
+                    step = 1
+                    while (m == p_ or (m in ZOOMS and p_ in ZOOMS)) and step < len(pool):   # never two zooms in a row
+                        m = pool[(k + j * 5 + step) % len(pool)]; step += 1
                     moves.append(m)
                 nb = framed(dict(bg), b, e - a, moves)
                 if nb.get("type") == "video": last = moves[-1]

@@ -111,6 +111,11 @@ def shot_names(e, shot):
     return any(_has(shot, w) for w in words if w and len(w) >= 3)
 
 
+def _renditions_ok():
+    from . import people
+    return people.renditions_ok()
+
+
 def with_look(bible, vo, prompt):
     """A scene prompt with the look of the bible person/place its line names, so a Flow picture matches the bible."""
     out, seen = str(prompt or "").strip(), set()
@@ -118,7 +123,7 @@ def with_look(bible, vo, prompt):
         if e["id"] in seen or not e.get("look") or not any(_has(vo or "", w) for w in e.get("words", [])):
             continue
         seen.add(e["id"])
-        if e.get("kind") == "character" and not e.get("file"):
+        if e.get("kind") == "character" and not e.get("file") and not _renditions_ok():
             # a real person with no picture: their age / build / clothes so the stand-in fits the story, never their name
             # (a name asks Flow for a likeness - owner 2026-12-04: real people are never AI lookalikes)
             out += f" The person in frame (not a likeness of anyone real): {e['look']}"
@@ -230,14 +235,20 @@ def build(cfg, job, plan, log=print, stop=lambda: False):
     # owner 2026-12-07 (India explainer): the people of a true story are real people - named or only by role ("the Wing
     # Commander") - and never AI lookalikes. Flow got 15 portraits of the accused officers in uniform and made nothing;
     # characters now come only from the source (stills of them) or a licensed photo (real_people), places/objects from Flow.
-    ai_people = cfg.get("bible_ai_characters", False)
+    # owner 2026-12-10: AI renditions of real people are allowed within YouTube rules (ai_renditions_of_people) - a
+    # character with no source still / licensed photo gets an AI reference sheet, its prompt made policy-safe
+    ai_people = cfg.get("bible_ai_characters", False) or cfg.get("ai_renditions_of_people", _renditions_ok())
     skipped = [e["name"] for e in ents if e["kind"] == "character" and not ai_people]
     if skipped:
         log("Asset Bible: no AI reference pictures of people (real people, never lookalikes): " + "; ".join(skipped))
     for e in ents:
         if e["kind"] == "character" and not ai_people: continue
         for k, (a, _) in enumerate(angles_of(cfg, e["kind"])):
-            sheet.append({"id": e["id"] if k == 0 else f"{e['id']}__{a}", "prompt": prompt_of(e, a), "narration": e["look"]})
+            pr = prompt_of(e, a)
+            if e["kind"] == "character":
+                from . import people
+                pr = people.policy_safe(pr)
+            sheet.append({"id": e["id"] if k == 0 else f"{e['id']}__{a}", "prompt": pr, "narration": e["look"]})
     pics = flow_batch.run(dict(cfg, flow_batch_min=1), job, sheet, log, stop, sub="asset_bible") if sheet else {}
     for e in ents:
         for k, (a, _) in enumerate(angles_of(cfg, e["kind"])):
@@ -263,7 +274,7 @@ def real_people(cfg, job, ents, log=print):
     else an openly licensed photo (credited); else no picture (their beats use the source clip or other rungs)."""
     if not cfg.get("bible_real_people", True): return
     job = Path(job); adir = job / "assets"
-    ai_people = cfg.get("bible_ai_characters", False)
+    ai_people = cfg.get("bible_ai_characters", False) or cfg.get("ai_renditions_of_people", _renditions_ok())
     for e in ents:
         if e["kind"] != "character": continue
         if not PROPER.match(e.get("name") or ""):   # known only by role: no photo search by name, and no AI picture of them

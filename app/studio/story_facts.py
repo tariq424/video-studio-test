@@ -181,7 +181,7 @@ def line_of(facts, vo=None, appearance=False):
         desc = " ".join(x for x in (c.get("origin", ""), sex) if x).strip()
         look = (f", {c['look']}" if c.get("look") else "") + (f"; looks like: {c['appearance']}" if appearance and c.get("appearance") else "")
         if c.get("role"): who.append(f"{c['role']}: {desc or 'as the source shows'}{look}")
-    if appearance and facts.get("looks"): bits.append("Looks: " + facts["looks"].rstrip(".") + ".")
+    if appearance and facts.get("looks") and (vo is None or who): bits.append("Looks: " + facts["looks"].rstrip(".") + ".")
     if vo is None and facts.get("count_people"): bits.append(f"People: {facts['count_people']}" + (f" ({'; '.join(who)})" if who else "") + ".")
     elif who: bits.append("People: " + "; ".join(who) + ".")
     if facts.get("vehicles"): bits.append("Vehicle: " + "; ".join(facts["vehicles"]) + ".")

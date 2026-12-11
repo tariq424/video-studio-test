@@ -1036,6 +1036,8 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
         scenes = [_scene(v, vo) for v, vo, _a, rest, _c in pending
                   if v["id"] not in planned or "flow_batch" in rest]   # roadmap: only the beats whose plan uses Flow
         if cfg.get("flow_no_source_people", True) and not source_visuals.own(job):
+            from . import people as _ppl
+            people_ok = _ppl.renditions_ok(cfg)
             # owner 2026-12-04 (Katt explainer: all 18 Flow pictures were AI drawings of Katt and Bartlett): a picture that would
             # show a real person the source shows plays a face-checked clip of them instead; when none is found, Flow gets the
             # beat's own planned shot if that names nobody, else the beat skips Flow
@@ -1058,6 +1060,11 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                 if plain and not any(re.search(r"\b" + re.escape(n) + r"\b", plain, re.I) for n in cast):
                     log(f"  {bid}: no clip of {who[0]} for this line; Flow draws the planned shot (no people named)")
                     keep_p.append(item); keep_s.append({**scene, "prompt": asset_bible.with_look(bible, vo, plain) + " No recognisable people."})
+                elif people_ok:
+                    # owner 2026-12-10: an AI rendition of the person is fine within YouTube rules (policy-safe prompt, GENERATED tag)
+                    from . import people
+                    log(f"  {bid}: no clip of {who[0]} for this line; Flow draws them (AI rendition, policy-safe prompt)")
+                    keep_p.append(item); keep_s.append({**scene, "prompt": people.policy_safe(scene["prompt"])})
                 else:
                     log(f"  {bid}: no clip of {who[0]} for this line; no Flow picture of a real person - the rest of the ladder")
                     keep_p.append(item)

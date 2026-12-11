@@ -28,7 +28,7 @@ FPS = 30
 XF = 14                      # dissolve frames (0.47 s at 30 fps)
 TAIL = 0.5                   # seconds a framed shot keeps playing under the next one (>= the dissolve)
 DEFAULT_FOCUS = (0.5, 0.45)
-VERSION = 5                  # 5 (2026-12-04): no depth mesh on faces, zoom capped by resolution; 4: sub-shots are Atlas plates; bump to invalidate cached renders when the maths changes (3: depth parallax, continuous paths)
+VERSION = 6                  # 6 (2026-12-10): drift easing, no dead stops; 5 (2026-12-04): no depth mesh on faces, zoom capped by resolution; 4: sub-shots are Atlas plates; bump to invalidate cached renders when the maths changes (3: depth parallax, continuous paths)
 
 # (start width, end width) of the window as a fraction of the full frame; path type. Owner-approved values (spec 2.2).
 MOVES = {
@@ -40,7 +40,7 @@ MOVES = {
     "pan-rl":    (0.60, 0.60, "pan"),
     "tilt-down": (0.62, 0.55, "tilt"),     # from the top of the frame down onto the subject
     "dolly":     (1.00, 0.58, "dolly"),    # push in with a sideways drift
-    "hold":      (0.42, 0.36, "zoom"),     # tight, slow creep (viewfinder POV)
+    "hold":      (0.44, 0.34, "zoom"),     # tight, slow creep (viewfinder POV); 2026-12-10: wider travel, never reads as frozen
     "spin":      (0.76, 0.50, "spin"),     # overhead drone: rotate while descending
     # owner 2026-11-29: the Flow factory's Blender shot list, as real perspective on the still (keystone), not flat zooms
     "low-angle": (0.70, 0.64, "low"),      # camera low, pitched up: the top recedes, a slow rise toward the subject
@@ -92,6 +92,13 @@ def ease(p):
     return 0.5 - 0.5 * math.cos(math.pi * p)
 
 
+def drift(p):
+    """owner-approved plan 2026-12-10 (G3): a pure cosine ease stops the camera dead at the end of every move - a two-move
+    shot froze for 1-1.8 s mid-shot and at its end (Nvidia explainer, 9 freezes). 70 % constant speed + 30 % ease: the
+    camera slows into a move change but never stops."""
+    return 0.7 * p + 0.3 * ease(p)
+
+
 # ------------------------------------------------------------------ geometry
 def need(box, img_w, img_h, W, H):
     """The window width (fraction of the full frame) that shows the whole subject box with a margin, in master pixels."""
@@ -131,7 +138,7 @@ def windows(move, n, img_w, img_h, W, H, focus=None, box=None, energy=1.0):
         w0 = w1 = max(w0, min(floor, 0.9))
     out = []
     for i in range(n):
-        p = ease(i / max(1, n - 1))
+        p = drift(i / max(1, n - 1))   # 2026-12-10: never a dead stop (G3)
         w = w0 + (w1 - w0) * p
         ww, wh = MW * w, MH * w
         if kind == "pan":
@@ -180,6 +187,10 @@ def windows(move, n, img_w, img_h, W, H, focus=None, box=None, energy=1.0):
                 x0, y0 = cx - ww / 2, cy - wh / 2
         x0 = min(max(x0, 0.0), max(0.0, img_w - ww))   # the frame never shifts for the perspective (it would crop the subject):
         y0 = min(max(y0, 0.0), max(0.0, img_h - wh))
+        if box and kind != "whole":   # 2026-12-10 (Nvidia s5_11): heads are never cut - the window's top stays above the faces
+            bt, bb = box[1] * img_h, box[3] * img_h
+            if y0 > bt: y0 = bt
+            elif wh >= bb - bt and y0 + wh < bb: y0 = min(bb - wh, max(0.0, img_h - wh))
         ang = min(e, 1.3) * (-9.0 * p if kind == "spin" else (-2.5 + 1.5 * p if kind == "hero" else (6.0 - 10.0 * p if kind == "overhead" else 0.0)))
         out.append((x0, y0, ww, ang))
     return out
@@ -323,7 +334,7 @@ def render_path(still, segs, out_mp4, focus=None, size=(1920, 1080), fps=FPS, bo
         if far > lim: z = [a[0] + dx * lim / far, a[1] + dy * lim / far] + z[2:]
         for i in range(n):
             if prev is not None and i == 0: continue   # the joint frame belongs to the move before
-            p = ease(i / (n - 1))
+            p = drift(i / (n - 1))
             states.append([a[j] + (z[j] - a[j]) * p for j in range(8)])
         prev = z
     out_mp4 = Path(out_mp4); out_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -484,7 +495,11 @@ def faces_box(img):
     import cv2
     try:
         if _FACES[0] is None:
-            _FACES[0] = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            # 2026-12-10: OpenCV 5 ships no cascades under cv2.data - this silently found no face, so camera moves cut
+            # heads off (Nvidia s5_11). reframe._cascade loads the bundled copy.
+            from . import reframe
+            _FACES[0] = reframe._cascade()
+        if not _FACES[0]: return None
         h, w = img.shape[:2]; sc = 640 / max(h, w)
         g = cv2.cvtColor(cv2.resize(img, (int(w * sc), int(h * sc))), cv2.COLOR_BGR2GRAY)
         m = max(24, int(min(g.shape) * 0.06))

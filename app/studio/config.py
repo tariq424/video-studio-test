@@ -126,6 +126,7 @@ DEFAULTS = {
     "seam_variety": True,
     "stock_exchange": True,   # owner 2026-12-10: beats stock could not fill go to Muse in one batch per job (claude-exchange)
     "claude_exchange_dir": "F:/code/claude-exchange",
+    "ai_renditions_of_people": True,   # owner 2026-12-10: AI pictures of real/known people are fine (\"i like this rendition\") within YouTube rules: policy_safe prompt, GENERATED tag, altered-content disclosure; supersedes 12-04/12-07 "never lookalikes"
     "own_stock_search": False,   # owner 2026-12-10: "i don't see why we do our own stock search at all" - Koda finds stock
     "koda_max_per_job": 12,   # owner 2026-12-10: "dont send zillions of stock requests to koda"
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)

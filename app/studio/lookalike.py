@@ -26,6 +26,9 @@ def _cast(job):
 
 def flagged(job):
     """{Flow beat id: (the person named, its narration)} for every Flow scene whose prompt named a person of the cast."""
+    from . import people
+    if people.renditions_ok():
+        return {}   # owner 2026-12-10: AI renditions of real people are allowed (within YouTube rules) - nothing to swap
     names = _cast(job)
     if not names: return {}
     out = {}

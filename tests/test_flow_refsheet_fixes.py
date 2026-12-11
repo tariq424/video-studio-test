@@ -79,3 +79,17 @@ def test_driver_keeps_flows_refusal_and_stops_early(monkeypatch):
     got = d._wait_stall(Page(), set(), 15, 15, "our message", first_wait=5, stall=3, video=True, said=said)
     assert got == [] and "real people" in said["refusal"]
     assert clock["t"] < 5 * 60   # did not wait out the 5 minutes
+
+
+import pytest as _pt
+
+
+@_pt.fixture(autouse=True)
+def _renditions_off(monkeypatch):
+    """These tests pin the "never an AI lookalike" mode, now behind ai_renditions_of_people (off here; on by default since
+    the owner's 2026-12-10 "DO render real people ... in keeping with our youtube legal document guidelines")."""
+    import importlib
+    for name in ("studio.people", "app.studio.people"):
+        try: mod = importlib.import_module(name)
+        except ImportError: continue
+        monkeypatch.setattr(mod, "renditions_ok", lambda cfg=None: bool((cfg or {}).get("ai_renditions_of_people", False)))
