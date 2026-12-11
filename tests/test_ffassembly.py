@@ -68,3 +68,28 @@ def test_join_keeps_every_frame_across_mixed_timebases(tmp_path):
     assert abs(ffassembly.video_secs(out) - 3.5) < 0.05
     assert beat_smoke.av_drift(out, print) == 0.0
     assert "av-drift" in beat_smoke.CATALOG and "head-cut" in beat_smoke.CATALOG
+
+
+def test_portal_and_held_shots_cut_frame_exact_with_rising_timestamps(tmp_path):
+    """2026-12-11 explainer: every plain piece failed on the studio's FFmpeg 7.1 (xfade 'rate 1/0' after a portal shot's
+    split/overlay, then backwards timestamps and extra frames) and Remotion drew all 19 min (178 min). Each shot is pinned to
+    30 fps and the pieces are cut by FFmpeg 8+ when the PC has it."""
+    import subprocess
+    pub, d = _tl(tmp_path)
+    b1 = d["beats"][0]["bgs"]
+    b1[0].update({"fit": "portal", "aspect": 0.5625, "freezeAt": 4.0})
+    b1.append({"type": "video", "src": "media/c.mp4", "from": 14.0, "rate": 1.0, "freezeAt": 3.0})
+    out = tmp_path / "p2.mp4"
+    fa.cut_plain(d, pub, 0, 19 * 30 - 1, out)
+    pts = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "v", "-show_entries", "packet=dts",
+                          "-of", "csv=p=0", str(out)], capture_output=True, text=True).stdout.split()
+    assert len(pts) == 19 * 30
+    dts = [int(x) for x in pts if x.lstrip("-").isdigit()]
+    assert all(a < b for a, b in zip(dts, dts[1:]))
+
+
+def test_cutter_prefers_ffmpeg_8(monkeypatch):
+    fa._CUTTER.clear()
+    exe = fa.cutter(lambda *_: None)
+    if exe: assert fa._version(exe) >= (8, 0)
+    fa._CUTTER.clear()

@@ -9,8 +9,8 @@ def _bin(n):
         except Exception: pass
     d = config.load()["ffmpeg_dir"]; p = os.path.join(d, n + (".exe" if os.name == "nt" else ""))
     return p if os.path.exists(p) else n
-def ff(*a, check=True, timeout=900, cwd=None):
-    cmd = [_bin("ffmpeg"), "-v", "error", "-y", "-nostdin", *map(str, a)]
+def ff(*a, check=True, timeout=900, cwd=None, binary=None):
+    cmd = [binary or _bin("ffmpeg"), "-v", "error", "-y", "-nostdin", *map(str, a)]
     for attempt in range(2):   # a stuck ffmpeg is killed and retried once
         try: return subprocess.run(cmd, check=check, capture_output=True, text=True, timeout=timeout, cwd=cwd)
         except subprocess.TimeoutExpired:

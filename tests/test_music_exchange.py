@@ -38,6 +38,8 @@ def test_one_batch_per_job_with_a_hook_and_bed_per_video(tmp_path, monkeypatch):
     assert "instrumental" in r["prompt"] and "no vocals" in r["prompt"] and "Gold Is Leaving New York" in r["prompt"]
     assert r["target_path"].endswith("music_long_bed.mp3") and r["duration_sec"] == 90
     assert any("made with: [Gemini via Koda]" in l for l in lines)
+    assert "Short" in b["requests"][3]["prompt"] and "explainer" not in b["requests"][3]["prompt"]
+    assert "explainer" in b["requests"][0]["prompt"]
     assert mx.send(cfg, job, {"long": "again"}, lines.append) is None   # each video asked once
     log = subprocess.run(["git", "-C", str(rp), "log", "--oneline"], capture_output=True, text=True).stdout
     assert "music requests" in log

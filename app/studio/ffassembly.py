@@ -122,7 +122,7 @@ def _shot_filter(bg, t0, t1, idx):
     L = max(1.0 / FPS, t1 - t0)
     if bg.get("type") == "image":   # (the fallback view only: a still shown whole-frame)
         chain = (f"[{idx}:v]fps={FPS},trim=duration={L:.4f},setpts=PTS-STARTPTS,scale={W}:{H}:force_original_aspect_ratio=increase,"
-                 f"crop={W}:{H},setsar=1,format=yuv420p,settb=1/30")
+                 f"crop={W}:{H},setsar=1,format=yuv420p,fps={FPS},settb=1/30")
         return ["-loop", "1", "-t", f"{L + 1:.3f}", "-i"], chain
     rate = float(bg.get("rate") or 0.85); st = float(bg.get("start") or 0)
     fa = bg.get("freezeAt")
@@ -141,20 +141,56 @@ def _shot_filter(bg, t0, t1, idx):
         chain += (f",split[pa{idx}][pb{idx}];[pa{idx}]scale={int(W * 1.18)}:{int(H * 1.18)}:force_original_aspect_ratio=increase,"
                   f"crop={W}:{H},boxblur=42:2,eq=brightness=-0.3:saturation=1.1[pg{idx}];[pb{idx}]scale={bw - 6}:{bh - 6}:force_original_aspect_ratio=decrease,"
                   f"pad={bw - 6}:{bh - 6}:(ow-iw)/2:(oh-ih)/2:black,pad={bw}:{bh}:3:3:color=0xD9D9D9[pc{idx}];[pg{idx}][pc{idx}]overlay={left}:{top}")
-        return ["-ss", f"{ss:.3f}", "-i"], chain + ",setsar=1,format=yuv420p,settb=1/30"
+        return ["-ss", f"{ss:.3f}", "-i"], chain + f",setsar=1,format=yuv420p,fps={FPS},settb=1/30"
     if bg.get("fit") == "frame" and not p:   # Background.tsx: the clip whole, over a blurred enlarged copy of itself
         fh = int(W * 9 / 16) // 2 * 2
         chain += (f",split[fa{idx}][fb{idx}];[fa{idx}]scale={int(W * 1.15)}:{int(H * 1.15)}:force_original_aspect_ratio=increase,"
                   f"crop={W}:{H},boxblur=38:2,eq=brightness=-0.25[fg{idx}];[fb{idx}]scale={W}:{fh}:force_original_aspect_ratio=decrease,"
                   f"pad={W}:{fh}:(ow-iw)/2:(oh-ih)/2:black[fc{idx}];[fg{idx}][fc{idx}]overlay=0:(H-h)/2+40")
-        return ["-ss", f"{ss:.3f}", "-i"], chain + ",setsar=1,format=yuv420p,settb=1/30"
+        return ["-ss", f"{ss:.3f}", "-i"], chain + f",setsar=1,format=yuv420p,fps={FPS},settb=1/30"
     chain += f",scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
     if p:
         s = float(p.get("s") or 1.0); x = float(p.get("x", 0.5)); y = float(p.get("y", 0.5))
         cw, ch = int(W / s) // 2 * 2, int(H / s) // 2 * 2
         chain += f",crop={cw}:{ch}:{int((W - cw) * x)}:{int((H - ch) * y)},scale={W}:{H}"
-    chain += ",setsar=1,format=yuv420p,settb=1/30"   # one timebase for every xfade input
+    chain += f",setsar=1,format=yuv420p,fps={FPS},settb=1/30"   # one timebase for every xfade input
+    # FFmpeg 7.1 (the build the studio runs) refuses xfade on an input whose frame rate a portal/framed shot's split+overlay left
+    # unset ("current rate of 1/0 is invalid"): every piece of the 2026-12-11 explainer fell back to Remotion (178 min). fps=
+    # pins every shot to a constant 30 fps.
     return ["-ss", f"{ss:.3f}", "-i"], chain
+
+
+_CUTTER = {}
+
+
+def _version(exe):
+    import subprocess
+    try:
+        o = subprocess.run([exe, "-hide_banner", "-version"], capture_output=True, text=True, timeout=30).stdout
+        m = __import__("re").search(r"version\D*(\d+)\.(\d+)", o)
+        return (int(m.group(1)), int(m.group(2))) if m else None
+    except Exception:
+        return None
+
+
+def cutter(log=print):
+    """The FFmpeg that cuts plain pieces: 8.0 or newer when the PC has one. 2026-12-11: the studio's FFmpeg 7.1 crossfade emits
+    timestamps that run backwards ("non monotonically increasing dts") and ~30 extra frames per piece, so its pieces came out the
+    wrong length; 8.1 cuts the same graph frame-exact. Order: cfg ffmpeg_assembly, ffmpeg on PATH, a WinGet FFmpeg, the default."""
+    if "exe" in _CUTTER: return _CUTTER["exe"]
+    import glob, os, shutil
+    from . import config
+    cands = [str(config.load().get("ffmpeg_assembly") or ""), shutil.which("ffmpeg") or ""]
+    cands += sorted(glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Packages", "*FFmpeg*",
+                                           "*", "bin", "ffmpeg.exe")), reverse=True)
+    best = None
+    for c in cands:
+        v = _version(c) if c and os.path.isfile(c) else None
+        if v and v >= (8, 0) and (best is None or v > best[1]): best = (c, v)
+    _CUTTER["exe"] = best[0] if best else None
+    log(f"  plain pieces cut by FFmpeg {'.'.join(map(str, best[1]))} ({best[0]})" if best else
+        "  plain pieces cut by the default FFmpeg (no FFmpeg 8 found; 7.x may cut crossfades short)")
+    return _CUTTER["exe"]
 
 
 def cut_plain(data, pub, f0, f1, out, log=print):
@@ -213,7 +249,7 @@ def cut_plain(data, pub, f0, f1, out, log=print):
             last = f"o{k_in}"; k_in += 1
     flt.append(f"[{last}]trim=end_frame={nfr},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=2[v]")
     media.ff(*ins, "-filter_complex", ";".join(flt), "-map", "[v]", "-an", "-frames:v", nfr, "-r", FPS,
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", out, timeout=1800)
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", out, timeout=1800, binary=cutter(log))
     if not media.ok(out, 0.1): raise RuntimeError("no output")
     return out
 

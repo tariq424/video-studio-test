@@ -35,13 +35,14 @@ def _write(job, led):
     p.write_text(json.dumps(led, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
-def prompt_for(kind, mood, palette, topic, secs):
+def prompt_for(kind, mood, palette, topic, secs, video="long"):
     """The exact Gemini prompt: style, mood, tempo, instruments, instrumental, what it underscores."""
     from .music import MOODS
     base = MOODS.get(mood, ("bed", "calm, unobtrusive instrumental underscore, loopable"))[1]
-    role = ("the opening cue of a narrated news explainer: it plays under the first lines and ends on a clean hit"
+    what = "a short vertical news video (a YouTube Short, under 3 minutes)" if video == "short" else "a narrated news explainer"
+    role = (f"the opening cue of {what}: it plays under the first lines and ends on a clean hit"
             if kind == "hook" else
-            "quiet background music under a narrator for a whole news explainer: steady, no sudden loud peaks, loops cleanly")
+            f"quiet background music under a narrator for the whole of {what}: steady, no sudden loud peaks, loops cleanly")
     return (f"Make an instrumental music track, no vocals, about {secs} seconds long. Style and mood: {base}, {palette}. "
             f"It is {role}. The video is about: {topic[:220]}.")
 
@@ -73,7 +74,7 @@ def send(cfg, job, videos, log=print):
                 for kind, mood in (("hook", hm), ("bed", bm)):
                     rid = f"{job.name}_music_{vid}_{kind}"
                     pal = music.PALETTES[rng.randrange(len(music.PALETTES))]
-                    e = {"request_id": rid, "prompt": prompt_for(kind, mood, pal, topic, SECS[kind]), "duration_sec": SECS[kind],
+                    e = {"request_id": rid, "prompt": prompt_for(kind, mood, pal, topic, SECS[kind], vid), "duration_sec": SECS[kind],
                          "target_path": str(job / "assets" / f"music_{vid}_{kind}.mp3")}
                     reqs.append(e)
                     led.setdefault("tracks", {})[f"{vid}_{kind}"] = {"request_id": rid, "mood": mood, "prompt": e["prompt"],
