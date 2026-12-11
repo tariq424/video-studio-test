@@ -25,6 +25,8 @@ CATALOG = {
                     "cutting.split(clip_cuts): the piece moves inside one source shot, else is split at the edit with our transition"),
     "av-drift": ("2026-12-10 Nvidia rebuild: the video stream was 23 s shorter than the voice, so pictures ran ahead of the narration "
                  "(wrong shot frozen at 0:40)", "concat filter restamps every frame; checked on the finished file (av_drift)"),
+    "voice-whine": ("2026-12-10 Nvidia explainer: a distinct whine under the VoiceStudio narrator (4.8 kHz vocoder tone)",
+                    "tts.dewhine notches the 2.4 kHz series out of every VoiceStudio narration part"),
     "head-cut": ("2026-12-10 Nvidia 6:00: a close-up of a speaker at a podium showed only his chest (Haar missed the face)",
                  "YuNet face box keeps every head in frame; tall pictures with no face found keep their top (camera_moves)"),
     "silent-hook": ("2026-12-10 Nvidia explainer: 16.7 s of silence at the start (music-only cold open, mixed only after render)",

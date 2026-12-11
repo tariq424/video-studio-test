@@ -468,6 +468,27 @@ def _takes(text, limit=3800):
     return out
 
 
+WHINE_HZ = 2400   # VoxCPM2 vocoder tones sit on a 2.4 kHz series (2.4 / 4.8 / 7.2 / 9.6 kHz)
+
+
+def dewhine(path):
+    """owner 2026-12-10 ("distinct whine in the background"): the VoiceStudio narrators carry steady tones on a 2.4 kHz series
+    (4.8 kHz up to 15x its surroundings on the Nvidia narration; Kokoro voices 2-5x). Eight narrow notches (Q 40) take them to
+    the noise floor and leave the voice alone. In place; -> 1 when done, 0 when skipped."""
+    import shutil
+    from . import media
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size < 1000: return 0
+    tmp = path.with_name(path.stem + ".dewhine" + path.suffix)
+    af = ",".join(f"equalizer=f={k * WHINE_HZ}:t=q:w=40:g=-28" for k in range(1, 9))
+    try:
+        media.ff("-i", path, "-af", af, tmp)
+        if tmp.is_file() and tmp.stat().st_size > 1000: shutil.move(str(tmp), str(path)); return 1
+    except Exception:
+        pass
+    tmp.unlink(missing_ok=True); return 0
+
+
 def studio_voice_batch(cfg, items, log, tag="voice", stop=lambda: False):
     """A VoiceStudio narrator from VOICE_MENU (its profile). Any failure -> every part is read again by its Kokoro stand-in, so
     the video never mixes two narrators."""
@@ -477,7 +498,8 @@ def studio_voice_batch(cfg, items, log, tag="voice", stop=lambda: False):
         why = cloned_ready(vcfg)
         if why: raise RuntimeError(why)
         cloned_batch(vcfg, items, log, tag, stop)
-        log(f"  {tag}: read by the VoiceStudio narrator {v['profile']}")
+        n = sum(dewhine(o) for _, o in items)
+        log(f"  {tag}: read by the VoiceStudio narrator {v['profile']}" + (f" (vocoder whine notched out of {n} part(s))" if n else ""))
     except Exception as e:
         if str(e) == "cancelled": raise
         for _, o in items: Path(o).unlink(missing_ok=True)
