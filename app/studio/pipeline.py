@@ -69,7 +69,7 @@ def finish_partial(j, cfg, log):
         if cfg.get("music_long", True):
             co_b = next((x for x in data["beats"] if x.get("id") == "cold_open"), None)
             music.mix(final, cfg, log, max(float(cfg.get("music_long_hook_secs", 8)), (float(co_b["dur"]) + 3.0) if co_b else 0.0),
-                      seed=j.dir.name, timeline=tl)
+                      seed=j.dir.name, timeline=tl, kind="long")
             if co_b: music.hits(final, co_b.get("hits") or [], log)
         j.save(status="finished", stage="done", output=str(final), cancelled=False, partial=True, edit_target="long")
         log(f"FINISHED (partial, as far as it went): {final.name} ({media.dur(final) / 60:.1f} min)")
@@ -146,6 +146,16 @@ def _send_plan_batch(j, cfg, log):
         threading.Thread(target=stock_exchange.send_plan, args=(cfg, j.dir, log), daemon=True).start()
     except Exception as e_:
         log(f"Stock requests not sent ({str(e_)[:100]})")
+    try:   # owner 2026-12-11: the music too - one batch to Koda (Gemini desktop app), planned now, mixed at the end
+        from . import music_exchange
+        vids = {}
+        for kind, p in (("long", j.plan()), ("short", j.short_plan())):
+            if p and p.get("sections"):
+                vids[kind] = (p.get("title") or "") + ": " + " ".join(str(x.get("vo") or "") for x in p["sections"])[:3000]
+        if cfg.get("music_long", True) is False: vids.pop("long", None)
+        if vids: threading.Thread(target=music_exchange.send, args=(cfg, j.dir, vids, log), daemon=True).start()
+    except Exception as e_:
+        log(f"Music requests not sent ({str(e_)[:100]})")
 
 
 def _plan_long_stock(j, mode, cfg, log, stop):
@@ -928,7 +938,7 @@ class Studio:
                     # player opened it at once and Windows refused the music swap (two Shorts went out silent)
                     out = short.do_render(j.dir, sp, cfg, meta, log, stop)
                     from . import music
-                    if not s.get("smoke") or cfg.get("music_in_smoke", False): music.mix(out, cfg, log, music.hook_secs_short(j.dir), seed=jid, timeline=j.dir / "short" / "public" / "teaser.json", text=sp.get("title", "") + ": " + " ".join(x["vo"] for x in sp["sections"]))   # hook cue + ducked bed (your tracks)
+                    if not s.get("smoke") or cfg.get("music_in_smoke", False): music.mix(out, cfg, log, music.hook_secs_short(j.dir), seed=jid, kind="short", timeline=j.dir / "short" / "public" / "teaser.json", text=sp.get("title", "") + ": " + " ".join(x["vo"] for x in sp["sections"]))   # hook cue + ducked bed (your tracks)
                     from . import talkinghead
                     if s.get("presenter") and talkinghead.enabled(cfg):   # talking head over the hook (Hugging Face; optional, never fails the job)
                         out = talkinghead.overlay_short(j.dir, sp, cfg, out, log)
@@ -1027,7 +1037,7 @@ class Studio:
                         except Exception: co_b = None
                         # G5: the hook cue covers the whole cold open (music from frame 0) and a little beyond
                         hk = max(float(cfg.get("music_long_hook_secs", 8)), (float(co_b["dur"]) + 3.0) if co_b else 0.0)
-                        music.mix(final, cfg, log, hk, seed=jid,
+                        music.mix(final, cfg, log, hk, seed=jid, kind="long",
                                   timeline=tl, text=plan.get("title", "") + ": " + " ".join(x["vo"] for x in plan["sections"])[:3000])
                         if co_b and cfg.get("cold_open_hits", True): music.hits(final, co_b.get("hits") or [], log)
                     try:

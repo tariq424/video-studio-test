@@ -10,6 +10,7 @@ Settings: music_on (true), music_dir, music_hook_db (-4), music_bed_db (-6): the
 music_long (true: explainers get it too)."""
 import json
 import random
+import shutil
 import time
 from pathlib import Path
 
@@ -133,7 +134,9 @@ def choose(cfg, kind, mood, rng, log):
     grow = len(fit) < want and _grown_today(cfg) < int(cfg.get("music_grow_per_day", 3) or 0)
     # owner 2026-11-30 (time sinks): Gemini made no track twice in one job, 5 min each; after one timeout the library is used
     # for the next _GEN_COOL seconds instead of waiting again
-    if mood in MOODS and (not fit or grow) and music_gen.allowed(cfg) and time.time() >= _GEN_FAIL.get("until", 0):
+    # owner 2026-12-11: new tracks come from Koda (music_exchange); our own Gemini browser is denied, so it is not tried
+    if mood in MOODS and (not fit or grow) and not cfg.get("music_exchange", True) and music_gen.allowed(cfg) \
+            and time.time() >= _GEN_FAIL.get("until", 0):
         desc = MOODS[mood][1] + ", " + PALETTES[(len(fit) + rng.randrange(len(PALETTES))) % len(PALETTES)]
         out = folder(cfg) / kind / f"{mood}_{time.strftime('%Y%m%d_%H%M%S')}.mp3"
         try:
@@ -189,7 +192,30 @@ def fade_curve(spans, total, cfg):
     return f"{duck:.4f}+{1 - duck:.4f}*min(1,{lift})", pauses
 
 
-def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None):
+def from_koda(cfg, mp4, kind, log):
+    """owner 2026-12-11: the tracks Koda made for this video (music_exchange) -> (hook, bed, hook mood, bed mood), each None when
+    not delivered. A delivered track also joins the library (source "koda") so later videos can reuse it."""
+    from . import music_exchange as mx
+    job = mx.job_of(mp4) if kind else None
+    if not job or not mx.on(cfg): return None, None, None, None
+    got, wait = {}, float(cfg.get("music_wait_min", 5)) * 60
+    for part in ("hook", "bed"):
+        t0 = time.time()
+        r = mx.ready(cfg, job, f"{kind}_{part}", log, wait=wait)
+        wait = max(0.0, wait - (time.time() - t0))
+        if not r: continue
+        f, mood, prompt = r
+        dst = folder(cfg) / part / f"{mood}_koda_{job.name}_{kind}{Path(f).suffix or '.mp3'}"
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(f, dst)
+            add_to_library(cfg, dst, part, mood, prompt, source="koda"); mark_used(cfg, dst); got[part] = (dst, mood)
+        except OSError:
+            got[part] = (Path(f), mood)
+    h, b = got.get("hook"), got.get("bed")
+    return (h[0] if h else None), (b[0] if b else None), (h[1] if h else None), (b[1] if b else None)
+
+
+def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=None):
     """Lay music under the narration of mp4 (in place). -> True if music was added.
     timeline: the video's teaser.json; with it the music follows the word timings (smooth fades into and out of every
     pause), without it a compressor ducks the music under the voice."""
@@ -203,9 +229,14 @@ def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None):
         hook, bed = (Path(was["hook"]) if was.get("hook") else None), (Path(was["bed"]) if was.get("bed") else None)
         log(f"  music: kept from the last cut ({hook.name if hook else '-'} + {bed.name if bed else '-'})")
     else:
-        hm, bm = moods_for(cfg, text, log)
+        kh, kb, khm, kbm = from_koda(cfg, mp4, kind, log)   # owner 2026-12-11: Koda's Gemini tracks first
+        if kh and kb:
+            hm, bm = khm, kbm
+        else:
+            hm, bm = moods_for(cfg, text, log) if text else (khm or "tense", kbm or "calm")
         log(f"  music: moods hook={hm}, bed={bm}")
-        hook, bed = choose(cfg, "hook", hm, rng, log), choose(cfg, "bed", bm, rng, log)
+        hook = kh or choose(cfg, "hook", hm, rng, log)
+        bed = kb or choose(cfg, "bed", bm, rng, log)
     if not hook and not bed:
         log(f"  music: no tracks in the library ({folder(cfg)}); no music added"); return False
     swells_used = ([], None)

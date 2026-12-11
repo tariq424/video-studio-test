@@ -63,7 +63,7 @@ def test_the_title_card_is_three_seconds_over_the_first_picture(tmp_path):
 
 
 def test_music_rotates_least_recently_used_and_grows_a_thin_mood(tmp_path, monkeypatch):
-    cfg = {"music_dir": str(tmp_path), "music_min_per_mood": 0}
+    cfg = {"music_dir": str(tmp_path), "music_min_per_mood": 0, "music_exchange": False}   # own-browser growth (Koda off)
     for n in ("a", "b", "c"):
         (tmp_path / "bed").mkdir(exist_ok=True); (tmp_path / "bed" / f"somber_{n}.mp3").write_bytes(b"x")
         music.add_to_library(cfg, tmp_path / "bed" / f"somber_{n}.mp3", "bed", "somber", "d")
