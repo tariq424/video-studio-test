@@ -187,3 +187,40 @@ def test_empty_beat_is_filled_and_scanned(tmp_path, monkeypatch):
     assert len(bgs) == 4 and bgs[0]["from"] == 0.0 and all(bg["src"] == "img/a.jpg" for bg in bgs)
     assert done[0][1] == "empty-beat" and "empty-beat" in beat_smoke.CATALOG
     assert data["beats"][1]["bgs"] == []   # the end card is not a picture beat
+
+
+def test_leading_gap_in_a_beat_is_filled(tmp_path, monkeypatch):
+    """2026-12-10 $40 Trillion Short 1:12-1:36: the face rule took out b5's first pictures; a later one stayed at 23.4 s."""
+    from studio import legal_gate, short_variety
+    pub = tmp_path / "short" / "public"; (pub / "img").mkdir(parents=True)
+    (pub / "img" / "a.jpg").write_bytes(b"x")
+    item = {"root": str(pub), "src": "img/a.jpg", "kind": "flow", "type": "image", "tag": "GENERATED", "words": {"gold"}, "beat": None}
+    monkeypatch.setattr(short_variety, "_pool", lambda job, pub: [dict(item)])
+    monkeypatch.setattr(legal_gate, "_extra_pool", lambda data, job, pub: [])
+    monkeypatch.setattr(legal_gate, "_atlas", lambda cfg, pub, log: None)
+    keep = {"type": "video", "src": "media/fb/x.mp4", "from": 23.4, "cut": True}
+    data = {"beats": [{"id": "b5", "start": 72.5, "dur": 37.4, "bgs": [dict(keep)]}]}
+    done = []
+    assert legal_gate.fill_empty(data, pub, tmp_path, {}, lambda m: None, done) == 1
+    bgs = data["beats"][0]["bgs"]
+    assert bgs[0]["from"] == 0.0 and bgs[-1]["src"] == "media/fb/x.mp4" and bgs[-1]["from"] == 23.4
+    assert all(bgs[i]["from"] < bgs[i + 1]["from"] for i in range(len(bgs) - 1))
+    assert max(bgs[i + 1]["from"] - bgs[i]["from"] for i in range(len(bgs) - 1)) <= legal_gate.FILL_MAX + 0.01
+    # a beat that already starts with a picture is left alone
+    assert legal_gate.fill_empty(data, pub, tmp_path, {}, lambda m: None, []) == 0
+
+
+def test_dark_stretch_flags_an_empty_frame_not_a_chart(tmp_path):
+    """2026-12-10 $40 Trillion Short: 22.5 s of dark backdrop passed every check; dark charts must still pass."""
+    import subprocess
+    from studio import media, open_fill
+    empty, chart = tmp_path / "empty.mp4", tmp_path / "chart.mp4"
+    subprocess.run([media._bin("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "color=c=0x0b0e14:s=540x960:d=5:r=30",
+                    "-pix_fmt", "yuv420p", str(empty)], check=True)
+    subprocess.run([media._bin("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "color=c=0x0b0e14:s=540x960:d=5:r=30", "-vf",
+                    "drawgrid=w=40:h=40:t=2:c=white@0.9", "-pix_fmt", "yuv420p", str(chart)], check=True)
+    assert beat_smoke.dark_stretch(empty, lambda m: None)
+    assert beat_smoke.dark_stretch(chart, lambda m: None) == []
+    assert "dark-stretch" in beat_smoke.CATALOG
+    from PIL import Image
+    assert open_fill.blank(Image.new("RGB", (1000, 800))) and not open_fill.blank(Image.effect_noise((1000, 800), 60))

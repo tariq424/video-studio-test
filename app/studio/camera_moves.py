@@ -331,8 +331,6 @@ def render_path(still, segs, out_mp4, focus=None, size=(1920, 1080), fps=FPS, bo
                 energy = float(config.load().get("camera_energy", 1.0) or 1.0)
             except Exception: pass
     fx, fy = focus or DEFAULT_FOCUS
-    if not box and not focus and img_h * W > img_w * H * 1.05:
-        fy = 0.35   # 2026-12-10: a picture taller than the frame with no face found: heads are near the top, never centre-crop them
     if box: fx, fy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     if dep is not None:
         dfoc = float(dep[min(mh - 1, int(fy * mh)), min(mw - 1, int(fx * mw))])

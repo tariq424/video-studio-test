@@ -88,6 +88,18 @@ def _video_ok(p):
         return 0.0
 
 
+def blank(pic):
+    """True for a picture of one flat colour (2026-12-10 $40 Trillion Short 0:02: a 'Wikimedia Commons' photo that was pure
+    black filled 4.4 s with nothing). pic = a path or a PIL image; unreadable counts as blank."""
+    try:
+        from PIL import Image, ImageStat
+        im = pic if hasattr(pic, "convert") else Image.open(pic)
+        g = im.convert("L"); g.thumbnail((256, 256))
+        return ImageStat.Stat(g).stddev[0] < 4.0
+    except Exception:
+        return True
+
+
 def download(cfg, x, d, log, job=None, tall=False):
     """A verified item -> local file (H.264 MP4 or a JPG) or None. Never raises; every failure is logged."""
     import hashlib, io
@@ -99,7 +111,9 @@ def download(cfg, x, d, log, job=None, tall=False):
             from . import dvids
             got, _ = dvids.fetch(cfg, x["page"], d, log, job=job)
             if got and got.suffix.lower() in (".mp4",) and _video_ok(got) > 1: return got
-            if got and got.suffix.lower() in (".jpg", ".jpeg", ".png"): return got
+            if got and got.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                if blank(got): log(f"    blank picture (one flat colour) skipped: {got.name}"); return None
+                return got
             return None
         if x["kind"] == "photo":
             from PIL import Image
@@ -107,9 +121,15 @@ def download(cfg, x, d, log, job=None, tall=False):
             if not p.is_file():
                 r = osrc._get(x["file"], timeout=90)
                 if not r: log(f"    download failed: {x['file'][:90]}"); return None
-                im = Image.open(io.BytesIO(r.content)).convert("RGB")
+                im = Image.open(io.BytesIO(r.content))
+                if im.mode in ("RGBA", "LA", "P") and ("A" in im.mode or "transparency" in im.info):
+                    # a transparent PNG flattened by convert("RGB") turns black: lay it on white instead
+                    im = im.convert("RGBA"); bgw = Image.new("RGBA", im.size, (255, 255, 255, 255)); im = Image.alpha_composite(bgw, im)
+                im = im.convert("RGB")
                 if im.width < 900: log(f"    too small ({im.width} px): {x['file'][:80]}"); return None
+                if blank(im): log(f"    blank picture (one flat colour) skipped: {x['file'][:80]}"); return None
                 im.save(p, "JPEG", quality=92)
+            if blank(p): log(f"    blank picture (one flat colour) skipped: {p.name}"); return None
             return p
         raw, out = d / f"of_{key}_raw.mp4", d / f"of_{key}.mp4"
         if out.is_file() and _video_ok(out) > 1: return out

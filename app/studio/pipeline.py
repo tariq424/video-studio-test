@@ -1032,7 +1032,7 @@ class Studio:
                         if co_b and cfg.get("cold_open_hits", True): music.hits(final, co_b.get("hits") or [], log)
                     try:
                         from . import beat_smoke
-                        beat_smoke.silent_hook(final, log); beat_smoke.av_drift(final, log)
+                        beat_smoke.silent_hook(final, log); beat_smoke.av_drift(final, log); beat_smoke.dark_stretch(final, log)
                     except Exception: pass
                     j.save(output=str(final)); _length_check(j, final, (s.get("minutes") or 0) * 60, "Long video", log)
                     try:   # owner, 2026-11-18: every video gets a designed thumbnail, the explainer too

@@ -23,6 +23,9 @@ CATALOG = {
                     "camera_moves.drift: the move never stops; the hold move travels"),
     "source-jump": ("2026-12-10 Nvidia explainer 0:30, 1:51, 8:16, 9:48, 10:04, 13:08: our excerpt crossed the source's own edit",
                     "cutting.split(clip_cuts): the piece moves inside one source shot, else is split at the edit with our transition"),
+    "dark-stretch": ("2026-12-10 $40 Trillion Short: 22.5 s of dark backdrop under the captions (1:12-1:36) and 4.4 s of a blank "
+                     "'Wikimedia' picture (0:02) passed every check", "leading gaps filled (legal_gate.fill_empty), blank pictures "
+                     "refused (open_fill.blank); every finished file scanned for dark stretches (dark_stretch)"),
     "av-drift": ("2026-12-10 Nvidia rebuild: the video stream was 23 s shorter than the voice, so pictures ran ahead of the narration "
                  "(wrong shot frozen at 0:40)", "concat filter restamps every frame; checked on the finished file (av_drift)"),
     "voice-whine": ("2026-12-10 Nvidia explainer: a distinct whine under the VoiceStudio narrator (4.8 kHz vocoder tone)",
@@ -563,6 +566,47 @@ def _frames(mp4, start=0, end=None):
         prev = g; n += 1
     cap.release()
     return diffs, lumas
+
+
+def _detail(mp4, t, w=270):
+    """Edge density (per mille) of the frame at t, above the captions and below the top tag; None when unreadable."""
+    import subprocess
+    import numpy as np
+    from . import media
+    r = subprocess.run([media._bin("ffmpeg"), "-v", "error", "-nostdin", "-ss", f"{t:.2f}", "-i", str(mp4), "-frames:v", "1",
+                        "-vf", f"scale={w}:-2,format=gray", "-f", "rawvideo", "-"], capture_output=True, timeout=60).stdout
+    if len(r) < w * 10: return None
+    a = np.frombuffer(r, np.uint8)[: (len(r) // w) * w].reshape(-1, w).astype(float)
+    h = a.shape[0]; a = a[int(h * 0.06):int(h * 0.62)]
+    return float((np.abs(np.diff(a, axis=1)) > 25).mean() * 1000)
+
+
+def dark_stretch(mp4, log=print, longest=3.0, empty=10.0):
+    """The finished file never shows an EMPTY dark frame (no picture: backdrop or a blank image) for more than `longest` s.
+    Calibrated 2026-12-10: empty frames score 0-7 edges per mille above the captions, dark charts and stat cards 19-55, so
+    animated charts and cards on dark backgrounds pass. -> [(start, end)] of the empty stretches."""
+    import re, subprocess
+    try:
+        from . import media
+        o = subprocess.run([media._bin("ffmpeg"), "-v", "info", "-nostdin", "-i", str(mp4), "-an", "-vf",
+                            f"scale=240:-2,blackdetect=d={longest}:pic_th=0.90:pix_th=0.10", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=1800).stderr
+        cands = [(float(x), float(y)) for x, y in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", o)]
+        bad = []
+        for a, e in cands:   # within each dark stretch, the runs of frames with no picture detail
+            t, run = a, None
+            while t < e:
+                d = _detail(mp4, t)
+                if d is not None and d < empty: run = run if run is not None else t
+                else:
+                    if run is not None and t - run >= longest: bad.append((run, t))
+                    run = None
+                t += 0.5
+            if run is not None and e - run >= longest: bad.append((run, e))
+    except Exception as x:
+        log(f"  dark-stretch check skipped ({str(x)[:100]})"); return []
+    log("  smoke: [dark-stretch] " + ", ".join(f"{a:.1f}-{e:.1f}s" for a, e in bad) if bad else "  smoke: no empty dark stretch")
+    return bad
 
 
 def av_drift(mp4, log=print, most=0.5):

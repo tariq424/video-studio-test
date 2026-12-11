@@ -1715,6 +1715,10 @@ def assert_short_mp4(out, narration_secs, fps=30, log=print):
         raise RuntimeError(
             f"Short render failed: {path.name} is {got:.2f}s / {frames} frames, narration is {narration_secs:.2f}s / {expected} frames")
     log(f"  Short check: {path.name} {path.stat().st_size} bytes, {got:.2f}s, {frames} frames (narration {narration_secs:.2f}s / {expected} frames)")
+    try:   # 2026-12-10: a Short went out with 22.5 s of dark backdrop; logged for the postmortem, never a failed job
+        from . import beat_smoke
+        beat_smoke.dark_stretch(path, log)
+    except Exception: pass
     return path
 
 

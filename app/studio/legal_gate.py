@@ -166,6 +166,8 @@ def _framed(cfg, pub, log):
             try:
                 import cv2
                 im = cv2.imread(str(img))
+                if im is not None and float(im.std()) < 4.0:   # 2026-12-10: a blank (all-black) picture is never framed
+                    log(f"  camera move skipped for {cb.get('src')}: the picture is one flat colour"); return cb
                 box = camera_moves.faces_box(im) if im is not None else None   # every head stays in frame, the move centres on them
             except Exception: pass
             clip = out if out.is_file() and out.stat().st_size > 10000 else camera_moves.render_path(img, segs, out, size=size, rigid=True, box=box)
@@ -387,7 +389,10 @@ def fill_empty(data, pub, job, cfg, log=print, done=None, probe=None):
     used = {bg.get("src") for b in data.get("beats") or [] for bg in b.get("bgs") or []}
     for b in data.get("beats") or []:
         dur = float(b.get("dur") or 0)
-        if b.get("id") == "end" or dur <= 0 or b.get("bgs"): continue
+        if b.get("id") == "end" or dur <= 0: continue
+        bgs = b.get("bgs") or []
+        lead = float(bgs[0].get("from") or 0) if bgs else dur
+        if bgs and lead <= 0.3: continue
         if pool is None:
             from . import short_variety
             try: pool = short_variety._pool(job, pub)
@@ -395,11 +400,14 @@ def fill_empty(data, pub, job, cfg, log=print, done=None, probe=None):
             try: pool += _extra_pool(data, job, pub)
             except Exception as x: log(f"  empty beat: own pictures not pooled ({str(x)[:100]})")
             atlas = _atlas(cfg, pub, log)
-        k = max(1, math.ceil(dur / FILL_MAX)); step = dur / k
-        b["bgs"] = [_fill(b, j * step, step, pool, used, pub, probe, atlas) for j in range(k)]
+        # 2026-12-10 ($40 Trillion Short 1:12-1:36): the face rule took out a beat's FIRST pictures but a later one stayed, so
+        # the beat opened on 23 s of dark backdrop; a leading gap is filled the same way as an empty beat
+        k = max(1, math.ceil(lead / FILL_MAX)); step = lead / k
+        b["bgs"] = [_fill(b, j * step, step, pool, used, pub, probe, atlas) for j in range(k)] + bgs
         b["bgs"][0]["from"] = 0.0; b["bgs"][0].pop("cut", None)
         n += 1
-        done.append((b.get("id"), "empty-beat", f"no picture left in a {dur:.1f}s beat: {k} of our own filled it"))
+        done.append((b.get("id"), "empty-beat", f"no picture left in a {dur:.1f}s beat: {k} of our own filled it" if not bgs else
+                     f"the first {lead:.1f}s of the beat had no picture: {k} of our own filled it"))
     return n
 
 
