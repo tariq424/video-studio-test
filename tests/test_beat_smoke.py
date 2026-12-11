@@ -224,3 +224,24 @@ def test_dark_stretch_flags_an_empty_frame_not_a_chart(tmp_path):
     assert "dark-stretch" in beat_smoke.CATALOG
     from PIL import Image
     assert open_fill.blank(Image.new("RGB", (1000, 800))) and not open_fill.blank(Image.effect_noise((1000, 800), 60))
+
+
+def test_face_rule_never_empties_a_slot(tmp_path, monkeypatch):
+    """2026-12-10 owner: 'make sure the background picture never gets deleted by the face rule again' ($40 Trillion b5)."""
+    from studio import legal_gate, short_variety
+    b = {"id": "b5", "start": 72.5, "dur": 37.4, "bgs": [
+        {"type": "image", "src": "media/xa/flow_b5.jpg", "from": 0.0},
+        {"type": "image", "src": "media/xa/flow_b6.jpg", "from": 9.0, "cut": True},
+        {"type": "video", "src": "media/fb/x.mp4", "from": 23.4, "cut": True}]}
+    assert short_variety._uncut(b) == 2
+    assert [bg["type"] for bg in b["bgs"]] == ["hole", "video"] and b["bgs"][0]["from"] == 0.0
+    pub = tmp_path / "short" / "public"; (pub / "img").mkdir(parents=True); (pub / "img" / "a.jpg").write_bytes(b"x")
+    item = {"root": str(pub), "src": "img/a.jpg", "kind": "flow", "type": "image", "tag": "GENERATED", "words": set(), "beat": None}
+    monkeypatch.setattr(short_variety, "_pool", lambda job, pub: [dict(item)])
+    monkeypatch.setattr(legal_gate, "_extra_pool", lambda data, job, pub: [])
+    monkeypatch.setattr(legal_gate, "_atlas", lambda cfg, pub, log: None)
+    done = []
+    assert legal_gate.fill_empty({"beats": [b]}, pub, tmp_path, {}, lambda m: None, done) == 1
+    bgs = b["bgs"]
+    assert not any(bg.get("type") == "hole" for bg in bgs) and bgs[0]["from"] == 0.0 and bgs[-1]["src"] == "media/fb/x.mp4"
+    assert max(bgs[i + 1]["from"] - bgs[i]["from"] for i in range(len(bgs) - 1)) <= legal_gate.FILL_MAX + 0.01

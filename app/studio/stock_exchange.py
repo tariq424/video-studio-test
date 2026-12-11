@@ -170,9 +170,14 @@ def plan_requests(job):
     for b in media_plan.beats_of(job):
         if b["source"] or (b["kind"], b["id"]) in filled: continue
         e = media_plan.use(job, b["kind"], b["id"]) if planned else None
-        if planned and (not e or e.get("use") != "stock"): continue
+        # owner 2026-12-10 ("turn the stock search back on ... send requests to the exchange so Koda can download the videos;
+        # if Koda delivers a clip, use it"): every picture beat is asked of Koda, not only the ones the plan judged stock -
+        # a $40 Trillion job judged every beat "ai" and Koda was asked for nothing. Planned animations (charts, physics,
+        # maps) are never asked. Beats judged stock go first under the cap; a delivered clip replaces the beat's picture.
+        if planned and e and e.get("use") == "animate": continue
+        judged = "planned" if (not planned or (e or {}).get("use") == "stock") else "planned_ai"
         r = _entry(job, b["kind"], b["id"], b["shot"], b["vo"], ([e["query"]] if e and e.get("query") else []) + b["queries"],
-                   "planned", person=(e or {}).get("person", ""))
+                   judged, person=(e or {}).get("person", ""))
         if r: out.append(r)
     return out
 
@@ -291,6 +296,7 @@ def _pick(reqs, cap):
         if r.get("person") and per.get(r["person"], 0) < 2 and len(person) < cap:
             person.append(r); per[r["person"]] = per.get(r["person"], 0) + 1
     rest = [r for r in uniq if not r.get("person")]
+    rest.sort(key=lambda r: r.get("fallback_used") == "planned_ai")   # beats the plan judged stock before the ones it gave to AI
     cap -= len(person)
     short = [r for r in rest if r.get("kind") == "short"][:cap]
     longs = [r for r in rest if r.get("kind") != "short"]

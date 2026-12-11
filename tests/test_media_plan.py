@@ -87,7 +87,7 @@ def test_repeated_shot_gets_another_framing(tmp_path):
     assert not sp[1]["template_prompt"].lower().startswith("establishing") and "massive port at dusk" in sp[1]["template_prompt"]
 
 
-def test_plan_writes_once_and_muse_gets_only_stock_beats(tmp_path, monkeypatch):
+def test_plan_writes_once_and_muse_gets_every_picture_beat_stock_first(tmp_path, monkeypatch):
     job = _job(tmp_path)
     monkeypatch.setattr(mp, "route", lambda *a, **k: None)
     monkeypatch.setattr(mp, "judge", lambda cfg, beats, log: {
@@ -98,8 +98,15 @@ def test_plan_writes_once_and_muse_gets_only_stock_beats(tmp_path, monkeypatch):
     monkeypatch.setattr(mp, "judge", lambda *a: pytest.fail("judged twice"))
     mp.plan({}, job, lambda m: None)                                       # a resume keeps the plan
     ids = {r["request_id"]: r for r in sx.plan_requests(job)}
-    assert set(ids) == {f"{job.name}_s1", f"{job.name}_short_b10"}
+    # owner 2026-12-10 ("turn the stock search back on ... so Koda can download the videos"): every picture beat is asked,
+    # planned animations never; the beats judged stock go first under the cap
+    assert set(ids) == {f"{job.name}_s1", f"{job.name}_short_b10", f"{job.name}_short_b8"}
     assert ids[f"{job.name}_s1"]["query"] == "container port at night"
+    assert ids[f"{job.name}_short_b8"]["fallback_used"] == "planned_ai" and ids[f"{job.name}_s1"]["fallback_used"] == "planned"
+    asked, left = sx._pick(list(ids.values()), 1)   # the Short first (owner's rule), and within it the stock beat before the AI one
+    assert [r["beat"] for r in asked] == ["b10"]
+    asked, left = sx._pick(list(ids.values()), 3)
+    assert [r["beat"] for r in asked] == ["b10", "b8", "s1"]
 
 
 def test_explainer_prefetch_only_searches_planned_stock(tmp_path, monkeypatch):

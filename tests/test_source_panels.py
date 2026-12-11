@@ -99,7 +99,7 @@ def test_cold_open_plays_the_slots_remade_clip(tmp_path):
     """2026-12-06: s3_8 was re-made shaded, the cold open still showed the flat blueprint vid/s3_8.mp4."""
     d = {"audio": "v.wav", "total": 30, "tag": "", "beats": [
         {"id": "cold_open", "start": 0, "dur": 16, "words": [], "graphics": [], "icons": [],
-         "bgs": [{"type": "video", "src": "vid/s3_7_dolly.mp4", "from": 8.0, "loop": 4},
+         "bgs": [{"type": "video", "src": "vid/s3_7_dolly.mp4", "from": 0.0, "loop": 4},
                  {"type": "video", "src": "vid/s3_8.mp4", "from": 12.0, "decoder": "browser", "loop": 4}]},
         {"id": "s3", "start": 16, "dur": 14, "words": [], "graphics": [], "icons": [],
          "bgs": [{"type": "image", "src": "img/s3_7_pic.jpg", "from": 0.0, "slot": 7},

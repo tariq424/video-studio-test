@@ -142,7 +142,13 @@ def _uncut(b):
     out, n, last = [], 0, None
     for bg in b.get("bgs") or []:
         if "/xa/" in str(bg.get("src")):
-            n += 1; continue
+            n += 1
+            # owner 2026-12-10 ("make sure the background picture never gets deleted by the face rule again"): with no source
+            # shot running under it, taking a cutaway out left the beat with NO picture ($40 Trillion Short 1:12-1:36). The
+            # slot stays as a hole that legal_gate.fill_empty fills with one of our own pictures before the render.
+            if last is None and not (out and out[-1].get("type") == "hole"):
+                out.append({"type": "hole", "from": bg.get("from") or 0.0})
+            continue
         if last is not None and bg.get("cut") and bg.get("src") == last.get("src") and _source(bg):
             continue   # the source carrying on after a cutaway
         out.append(bg); last = bg if _source(bg) and bg.get("type") == "video" else None

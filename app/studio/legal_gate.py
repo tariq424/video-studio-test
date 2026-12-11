@@ -391,6 +391,25 @@ def fill_empty(data, pub, job, cfg, log=print, done=None, probe=None):
         dur = float(b.get("dur") or 0)
         if b.get("id") == "end" or dur <= 0: continue
         bgs = b.get("bgs") or []
+        holes = [i for i, bg in enumerate(bgs) if bg.get("type") == "hole"]
+        if holes:   # 2026-12-10: slots the face rule emptied (short_variety._uncut) get our own pictures, never nothing
+            if pool is None:
+                from . import short_variety
+                try: pool = short_variety._pool(job, pub)
+                except Exception: pool = []
+                try: pool += _extra_pool(data, job, pub)
+                except Exception as x: log(f"  empty beat: own pictures not pooled ({str(x)[:100]})")
+                atlas = _atlas(cfg, pub, log)
+            new = []
+            for i, bg in enumerate(bgs):
+                if bg.get("type") != "hole": new.append(bg); continue
+                a = float(bg.get("from") or 0); e = float(bgs[i + 1].get("from") or dur) if i + 1 < len(bgs) else dur
+                if e - a < 0.05: continue
+                k = max(1, math.ceil((e - a) / FILL_MAX)); step = (e - a) / k
+                new += [_fill(b, a + j * step, step, pool, used, pub, probe, atlas) for j in range(k)]
+                done.append((b.get("id"), "empty-beat", f"{e - a:.1f}s the face rule emptied: {k} of our own filled it"))
+            b["bgs"] = bgs = new; n += 1
+            if bgs: bgs[0]["from"] = 0.0 if float(bgs[0].get("from") or 0) <= 0.3 else bgs[0]["from"]
         lead = float(bgs[0].get("from") or 0) if bgs else dur
         if bgs and lead <= 0.3: continue
         if pool is None:
