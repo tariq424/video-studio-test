@@ -3,8 +3,11 @@ Prints one JSON line {"site", "state", "evidence"}; state is signed_in, login_wa
 parked off-screen (the routes' own launcher), reads the home page, closes it. Nothing is typed or clicked."""
 import json
 import sys
+import time
 
 from . import routes as R
+
+SETTLE_S = 45
 
 
 def main():
@@ -15,6 +18,14 @@ def main():
         R._goto(page, R.HOME_URLS[site])
         page.wait_for_timeout(3000)
         state, evidence = R._signin_state(page, site)
+        # 2026-12-11: since 2026-12-10 grok.com/imagine stays blank for 10+ s before its signed-in sidebar shows, so every job
+        # skipped a signed-in Grok as "unknown"; keep looking (the Grok step itself waits <= 45 s) until the page answers
+        t0 = time.time()
+        while state == "unknown" and time.time() - t0 < SETTLE_S and "Cloudflare" not in evidence:
+            page.wait_for_timeout(3000)
+            state, evidence = R._signin_state(page, site)
+        if state != "unknown" and time.time() - t0 > 1:
+            evidence += f" (after {time.time() - t0 + 10:.0f}s)"
     except Exception as e:
         state, evidence = "error", f"{type(e).__name__}: {' '.join(str(e).split())[:200]}"
     finally:

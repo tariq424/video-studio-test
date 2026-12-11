@@ -130,6 +130,12 @@ def clips_made(job):
                 if p.stat().st_size > 10000])
 
 
+def has_clip(work):
+    """A Grok clip already made for this beat (prebake), without noting its prompt."""
+    clip = Path(work) / "grok_fit.mp4"
+    return clip.is_file() and clip.stat().st_size > 10000
+
+
 def premade(work):
     """-> (clip, still, why) of what this beat's folder already holds, or None."""
     work = Path(work)

@@ -111,3 +111,22 @@ def test_esrgan_budget_sends_later_clips_to_lanczos(tmp_path, monkeypatch):
     said = []
     assert grok_rung.upscale({"grok_esrgan_budget_s": 600}, clip, tmp_path, said.append, job="jobX") is None
     assert "budget" in said[0]
+
+
+def test_a_grok_clip_made_before_the_walk_is_tried_first_on_the_explainer(tmp_path):
+    """2026-12-10 explainer: Grok's prebake spent ~8 min on clips for s3_4 / s5_0, then the Asset Bible still above Grok fired
+    and both clips were thrown away. A beat with its own premade Grok clip tries Grok first."""
+    w = tmp_path / "grok"; w.mkdir()
+    assert not grok_rung.has_clip(w)
+    (w / "grok_fit.mp4").write_bytes(b"0" * 20000)
+    assert grok_rung.has_clip(w)
+    (w / "grok_fit.jpg").write_bytes(b"0" * 9000)
+    assert grok_rung.has_clip(w)
+    (tmp_path / "s").mkdir(); (tmp_path / "s" / "grok_fit.jpg").write_bytes(b"0" * 9000)
+    assert not grok_rung.has_clip(tmp_path / "s")   # a premade still keeps its place in the ladder
+    src = (ROOT / "app" / "studio" / "director.py").read_text(encoding="utf-8")
+    body = src[src.index("def beat2("):]
+    order = body.index("walk = media_plan.order(")
+    first = body.index('walk = ["grok"] + [n for n in walk if n != "grok"]')
+    climb = body.index("rung_walk.climb(", order)
+    assert order < first < climb and 'grok_rung.has_clip(Path(ctx["work"]) / "grok")' in body

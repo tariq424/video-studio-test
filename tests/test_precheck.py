@@ -65,3 +65,21 @@ def test_a_rung_that_switched_itself_off_is_named(tmp_path, monkeypatch):
 def test_pipeline_runs_the_precheck_before_the_first_stage():
     src = (ROOT / "app" / "studio" / "pipeline.py").read_text(encoding="utf-8")
     assert src.index("precheck.run(") < src.index("for st in stages_for(mode):")
+
+
+def test_the_sign_in_check_waits_for_a_slow_page(monkeypatch):
+    """2026-12-10/11: grok.com/imagine stayed blank past the 3+4 s look, so a signed-in Grok was skipped as 'unknown'."""
+    import sys, types
+    from studio.routelib import check_signin as cs
+    seen = iter([("unknown", "no login wall"), ("unknown", "no login wall"), ("signed_in", "signed-in sidebar (Library) present")])
+    page = types.SimpleNamespace(wait_for_timeout=lambda ms: None)
+    ctx = types.SimpleNamespace(close=lambda: None); pw = types.SimpleNamespace(stop=lambda: None)
+    monkeypatch.setattr(cs.R, "_browser", lambda site: (pw, ctx, page, None))
+    monkeypatch.setattr(cs.R, "_goto", lambda p, u: None)
+    monkeypatch.setattr(cs.R, "_signin_state", lambda p, s: next(seen))
+    monkeypatch.setattr(sys, "argv", ["x", "grok"])
+    out = []
+    monkeypatch.setattr("builtins.print", lambda s, **k: out.append(s))
+    cs.main()
+    import json
+    assert json.loads(out[-1])["state"] == "signed_in"

@@ -1163,6 +1163,12 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
             first = (["asset_bible"] if bible.get("entities") else []) + ["flow_batch"]
             from . import media_plan   # owner 2026-12-10: the plan's judgement (stock on top / animate / AI), else stock early
             walk = media_plan.order(rest if bid in planned else first + rest, vo, media_plan.use(job, "long", bid))
+            from . import grok_rung
+            if "grok" in walk and grok_rung.has_clip(Path(ctx["work"]) / "grok"):
+                # owner 2026-12-11: Grok's prebake made 8-min clips for s3_4 / s5_0 (2026-12-10) and the Asset Bible still above
+                # it fired first, so they were thrown away - a clip already made for this beat goes first
+                walk = ["grok"] + [n for n in walk if n != "grok"]
+                log(f"  {bid}: Grok clip already made for this beat - tried first")
             rung = rung_walk.climb(bid, vo, vo, budgeted(bid, limited(second)), log, stop, names=walk, guard=rung_guard.for_job(job))
             _finish_long(job, visual, bid, rung, log, save, plan)
         _run_beats(cfg, log, [(it, None) for it in pending], lambda it, _: beat2(it), abort, kind="pass2")
