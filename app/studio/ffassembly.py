@@ -309,7 +309,10 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
             if not (media.ok(out, 0.1) and abs(media.dur(out) - (b - a + 1) / FPS) < 0.2): cut_plain(data, pub, a, b, out, log)
             return ab, out, None
         except Exception as e:
-            return ab, None, " ".join(str(e).split())[:160]
+            # 2026-12-10 ($40 Trillion explainer): all 5 pieces failed in 2 s and the log kept only the command's start, so the
+            # cause was lost and Remotion drew the whole video (34 min). The log now carries FFmpeg's own error.
+            why = getattr(e, "stderr", None) or str(e)
+            return ab, None, " ".join(str(why).split())[-300:]
     todo = [(a, b) for a, b, k in ps if k == "plain"]
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
         for n_, (ab, out, err) in enumerate(ex.map(one, todo)):
