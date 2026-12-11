@@ -12,7 +12,9 @@ def test_action_lines_trigger_stage_first(monkeypatch):
     for line in ("The plane took off at dawn.", "Workers are hauling seaweed onto the boat.", "The wings sweep down and forward."):
         assert atlas_beats.action(line), line
         w = rung_walk.walk_names(line)   # owner 2026-12-04 eve: Rapier and .js (atlas STAGE = "blender", three.js, motion) first
-        assert w[:4] == ["physics_react", "blender", "threejs", "motion"], (line, w[:5])
+        assert w[:3] == ["physics_react", "blender", "threejs"], (line, w[:5])
+        # 2026-12-10: drawn motion is the floor - after every picture rung, never in the front group
+        assert all(w.index("motion") > w.index(n) for n in ("grok", "ai_image", "static_image") if n in w), w
     assert not atlas_beats.action("Moody's sees a shortfall.")
 
 

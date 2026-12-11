@@ -40,7 +40,10 @@ def chain(vo, src=None, ent=None, person=False, has_source=False, job=None):
     phys = physics_react.triggered(vo)
     atl = bool(atlas_beats.kind(vo) or atlas_beats.action(vo))
     # owner 2026-12-04 eve: Rapier and .js (atlas, three.js, motion) first for a beat that calls for movement - fastest
-    dyn = (["physics_react"] if phys else []) + (["blender", "threejs", "motion"] if (atl or phys) else [])
+    # 2026-12-10 ($40 Trillion explainer: 11 of 25 beats ended as stat cards): "motion" (drawn cards) rode along here and
+    # stood 4th, ahead of the source, the Flow picture and every AI picture. Drawn motion is the floor (owner: last resort,
+    # just before the card) - shared_tail puts it there.
+    dyn = (["physics_react"] if phys else []) + (["blender", "threejs"] if (atl or phys) else [])
     # "if flow times out then use atlas or rapier" - for a line that calls for movement; a plain line is never forced into a
     # drawn scene (owner 2026-12-04, Iran: flat blueprint sketches stood in for "60 ships attacked", "90% claim")
     plan_b = (["physics_react"] if phys else []) + (["blender"] if (atl or phys) else [])

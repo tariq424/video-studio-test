@@ -134,7 +134,7 @@ def walk_names(text=None):
         if atlas_beats.kind(text) or atlas_beats.action(text):   # figures, and (owner 2026-12-02) physical actions
             # owner 2026-12-04 eve: "no need to pull blender first. Use .js and rapier first because it makes the fastest videos"
             # ("blender" is the atlas STAGE kit - a three.js scene for the beat; real Blender templates are off): .js too
-            front = [n for n in ("physics_react", "blender", "threejs", "motion") if n in names]
+            front = [n for n in ("physics_react", "blender", "threejs") if n in names]   # (never "motion": the floor, 2026-12-10)
             for n in front: names.remove(n)
             names[0:0] = front
         else:   # owner 2026-12-04 eve: "used judiciously when context calls for it ... if nothing fits, don't force it" -
