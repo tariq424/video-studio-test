@@ -107,8 +107,9 @@ def fit_frame(src, out, log=print, W=W, H=H):
         try:
             if still:
                 media.ff("-i", src, "-filter_complex", _graph(upscale_, W, H), "-frames:v", 1, "-q:v", 2, out, timeout=120)
-            else:
-                media.ff("-i", src, "-filter_complex", _graph(upscale_, W, H), "-an", "-c:v", "libx264", "-preset", "veryfast",
+            else:   # 2026-12-11 Short b3: -r 30 on a 25 fps clip repeated every 5th frame (12% stutter): blend up to 30 instead
+                from .source_visuals import to30
+                media.ff("-i", src, "-filter_complex", _graph(upscale_, W, H) + "," + to30(src), "-an", "-c:v", "libx264", "-preset", "veryfast",
                          "-crf", 18, "-g", 30, "-keyint_min", 30, "-r", 30, "-movflags", "+faststart", out, timeout=300)
             if out.is_file() and out.stat().st_size > 5000:
                 return out

@@ -152,3 +152,29 @@ def test_the_join_draws_the_top_label_and_the_progress_bar(tmp_path):
     gold = lambda fr, x: fr[4, x][2] > 200 and fr[4, x][1] > 150 and fr[4, x][0] < 120
     assert gold(frames[900], 1600) and not gold(frames[30], 1600)   # the bar grows with the video
     assert list((tmp_path / "build" / "_assembly").glob("tag_*.png"))
+
+
+def _25fps_moving(p):
+    media.ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-t", 8, "-c:v", "libx264", "-pix_fmt", "yuv420p", p)
+
+
+def test_a_25fps_clip_at_full_speed_is_blended_not_padded(tmp_path):
+    """2026-12-11 Short b3: Koda's 25 fps stock clip at rate 1 came out with every 5th frame repeated (12% stutter)."""
+    from app.studio import beat_smoke as bs
+    pub = tmp_path / "pub"; (pub / "media").mkdir(parents=True)
+    _25fps_moving(pub / "media" / "s.mp4")
+    d = {"audio": "v.wav", "total": 6.0, "w": 1920, "h": 1080,
+         "beats": [{"id": "b1", "start": 0.0, "dur": 6.0, "words": [], "graphics": [], "icons": [],
+                    "bgs": [{"type": "video", "src": "media/s.mp4", "from": 0, "rate": 1.0}]}]}
+    out = tmp_path / "o.mp4"
+    fa.cut_plain(d, pub, 0, 6 * 30 - 1, out)
+    g, _ = bs._frames(out)
+    assert bs.stutter(g) < 0.03
+
+
+def test_a_25fps_stock_clip_is_fitted_without_repeated_frames(tmp_path):
+    from app.studio import grok_rung, beat_smoke as bs
+    src = tmp_path / "s.mp4"; _25fps_moving(src)
+    out = grok_rung.fit_frame(src, tmp_path / "fit.mp4", W=1080, H=1920)
+    g, _ = bs._frames(out)
+    assert bs.stutter(g) < 0.03

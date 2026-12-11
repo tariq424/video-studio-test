@@ -12,7 +12,7 @@ Now:
   - fallbacks both ways: a plain piece FFmpeg fails is rendered by Remotion; a drawn piece Remotion fails is cut by FFmpeg
     (its plain pictures, without the drawing). The job never dies at assembly.
 """
-import json, math, time
+import json, math, subprocess, time
 from pathlib import Path
 
 from . import media
@@ -119,6 +119,25 @@ def pieces(data, total):
 
 
 # ---------------------------------------------------------------- FFmpeg cut of a plain stretch
+_FPS_CACHE = {}
+
+
+def src_fps(path):
+    """A clip's own frame rate (0 when unknown), cached per file."""
+    path = Path(path)
+    try: key = (str(path), path.stat().st_mtime)
+    except OSError: return 0.0
+    if key not in _FPS_CACHE:
+        try:
+            r = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
+                                "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=20)
+            n, d = (r.stdout.strip().split("/") + ["1"])[:2]
+            _FPS_CACHE[key] = float(n) / float(d) if float(d) else 0.0
+        except Exception:
+            _FPS_CACHE[key] = 0.0
+    return _FPS_CACHE[key]
+
+
 def _shot_filter(bg, t0, t1, idx):
     """Input args + filter for one shot shown from its local second t0 to t1 (Background.tsx Vid / cover fit / punch)."""
     L = max(1.0 / FPS, t1 - t0)
@@ -132,7 +151,11 @@ def _shot_filter(bg, t0, t1, idx):
     ss = st + max(0.0, min(t0, float(fa) if fa is not None else t0)) * rate
     # a slowed clip (rate < 1) blends neighbouring frames instead of repeating them (repeats read as judder - the smoke scan's
     # "stutter": 13-60% repeated frames on the Nvidia explainer's 0.85x clips)
-    retime = f"framerate=fps={FPS}:interp_start=0:interp_end=255:scene=100" if rate < 0.98 else f"fps={FPS}"
+    # 2026-12-11 Short b3: a 25 fps stock clip at rate 1 had every 5th frame repeated by fps=30 (12% stutter) - footage whose
+    # played rate is not 30/60 fps is blended up to 30 the same way
+    sf = float(bg.get("_fps") or 0) * rate
+    odd = sf > 0 and not any(abs(sf - k) < 0.5 for k in (30, 60)) and abs(sf - 29.97) >= 0.05 and abs(sf - 59.94) >= 0.05
+    retime = f"framerate=fps={FPS}:interp_start=0:interp_end=255:scene=100" if rate < 0.98 or odd else f"fps={FPS}"
     chain = f"[{idx}:v]setpts=(PTS-STARTPTS)/{rate:.5f},{retime}"
     if fa is not None:
         chain += f",trim=duration={max(1.0 / FPS, play):.4f},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={L + 1:.3f}"
@@ -211,7 +234,9 @@ def cut_plain(data, pub, f0, f1, out, log=print):
         hi = min(b, nxt + SEAM_S) - s["start"] if n + 1 < len(seq) else b - s["start"]
         if s["bg"].get("type") not in ("video", "image") or not s["bg"].get("src"):
             raise RuntimeError(f"shot {s['k']} is a drawing")
-        args, chain = _shot_filter(s["bg"], lo, hi, n)
+        bg = dict(s["bg"])
+        if bg.get("type") == "video": bg["_fps"] = src_fps(pub / bg["src"])
+        args, chain = _shot_filter(bg, lo, hi, n)
         ins += args + [str(pub / s["bg"]["src"])]
         flt.append(chain + f"[s{n}]")
     last, acc = "s0", 0.0
