@@ -476,7 +476,8 @@ def build(job, plan, cfg, log, stop=lambda: False):
             "seams": "varied" if cfg.get("seam_variety", True) else "dissolve"}   # owner 2026-12-10 "add variety"
     if cfg.get("shot_cuts", True):   # owner 2026-11-29: stills cut into sub-shots with different moves; clips at real speed
         from . import cutting
-        cutting.split(data, float(cfg.get("shot_secs_long", 4.0)), lambda src: media.dur(pub / src) or 0, log)
+        cutting.split(data, float(cfg.get("shot_secs_long", 4.0)), lambda src: media.dur(pub / src) or 0, log,
+                      last_frame=cutting.last_frame_maker(pub), clip_cuts=cutting.cuts_maker(pub))
         if cfg.get("source_face_punch", True): cutting.face_punches(data, pub, log)
     from .render_media import sanitize_timeline
     sanitize_timeline(data, pub, log, stop)

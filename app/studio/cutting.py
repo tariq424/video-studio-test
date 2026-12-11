@@ -45,8 +45,60 @@ def clip_ok(bg):
     return bg.get("type") == "video" and not _own(bg) and not designed(bg) and not bg.get("quote") and bool(bg.get("src"))
 
 
-def split(data, sub_secs, clip_len, log=print):
-    """Cut the timeline's shots in place. clip_len(src) -> the clip's length in seconds (0 if unknown). -> number of cuts added."""
+HOLD_MAX = 0.75    # 2026-12-10 (G4): no clip's last frame is held longer than this
+SLOW_MAX = 1.15    # a rung's own render may be slowed this much to fill its slot
+
+
+def last_frame_maker(pub):
+    """-> fn(src) that writes a clip's last frame as img/tail_<stem>.jpg under pub (cached) and returns its relative path."""
+    from pathlib import Path
+    from . import media
+    pub = Path(pub)
+    def go(src):
+        out = pub / "img" / f"tail_{Path(src).stem}.jpg"
+        if not (out.is_file() and out.stat().st_size > 1000):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            media.ff("-sseof", "-0.2", "-i", pub / src, "-frames:v", 1, "-q:v", 2, out, timeout=60)
+        return f"img/{out.name}" if out.is_file() and out.stat().st_size > 1000 else None
+    return go
+
+
+def cuts_maker(pub):
+    """-> fn(src) = the clip's own hard shot changes (s), cached in a .cuts.json beside it."""
+    import json
+    from pathlib import Path
+    from . import source_visuals
+    pub = Path(pub)
+    def go(src):
+        p = pub / src; side = p.with_suffix(".cuts.json")
+        try: return json.loads(side.read_text(encoding="utf-8"))
+        except (OSError, ValueError): pass
+        cuts = source_visuals.shot_cuts(p) if p.is_file() else []
+        try: side.write_text(json.dumps(cuts), encoding="utf-8")
+        except OSError: pass
+        return cuts
+    return go
+
+
+def _segments(cuts, d):
+    """[(start, end)] of the clip's own shots."""
+    edges = [0.0] + [c for c in sorted(cuts or []) if 0.05 < c < d - 0.05] + [d]
+    return [(a, b) for a, b in zip(edges, edges[1:]) if b - a > 0.05]
+
+
+def _inside(segs, length, k, lo=0.0):
+    """A start (s) for a piece of `length` that lies inside one of the clip's own shots (the k-th that fits, cycling), or None."""
+    fit = [(a, b) for a, b in segs if b - max(a, lo) >= length + 0.15]
+    if not fit: return None
+    a, b = fit[k % len(fit)]; a = max(a, lo)
+    return round(a + (b - a - length - 0.15) * STARTS[(k // len(fit)) % len(STARTS)] + 0.04, 2)
+
+
+def split(data, sub_secs, clip_len, log=print, last_frame=None, clip_cuts=None):
+    """Cut the timeline's shots in place. clip_len(src) -> the clip's length in seconds (0 if unknown). last_frame(src) -> a
+    still of the clip's last frame (path relative to the timeline) or None. clip_cuts(src) -> the clip's own shot changes (s):
+    2026-12-10 (G2, owner: "glitchy transitional jumps"): a piece of footage lies inside ONE of the clip's own shots when one is
+    long enough, so the source's edit never jumps in the middle of our shot. -> number of cuts added."""
     added = 0
     for b in data.get("beats", []):
         bgs = b.get("bgs") or []
@@ -56,6 +108,24 @@ def split(data, sub_secs, clip_len, log=print):
             a = float(bg.get("from", 0))
             e = float(bgs[i + 1].get("from", b["dur"])) if i + 1 < len(bgs) else float(b["dur"])
             dur = max(0.1, e - a)
+            if (clip_cuts and bg.get("type") == "video" and "SOURCE" in str(bg.get("tag") or "").upper() and bg.get("src")
+                    and not any(bg.get(k) for k in ("user", "seq", "insert", "framed", "inset", "quote", "loop"))):
+                # G2: the source's own edit inside our shot read as a glitch (Nvidia 0:30, 1:51, 8:16 ...): the piece moves
+                # inside one source shot when one is long enough, else it is split AT the source's edit, which then gets our
+                # seam transition (a "cut" bg) instead of a hard jump mid-shot
+                try: cs = sorted(clip_cuts(bg["src"]) or [])
+                except Exception: cs = []
+                st0 = float(bg.get("start") or 0); rt = float(bg.get("rate") or 1.0)
+                inner = [c for c in cs if st0 + 0.3 < c < st0 + dur * rt - 0.3]
+                if inner:
+                    d = float(clip_len(bg["src"]) or 0)
+                    s2 = _inside(_segments(cs, d), dur * rt, 0) if d > 0 else None
+                    if s2 is not None:
+                        out.append(dict(bg, start=s2)); continue
+                    nb = dict(bg); out.append(nb)
+                    for c in inner:
+                        out.append(dict(bg, **{"from": round(a + (c - st0) / rt, 3), "start": round(c + 0.04, 2), "cut": True}))
+                    added += len(inner); continue
             if still_ok(bg) and dur > sub_secs * 1.5:
                 n = max(2, round(dur / sub_secs))
                 for k in range(n):
@@ -73,7 +143,24 @@ def split(data, sub_secs, clip_len, log=print):
                 d = float(clip_len(bg["src"]) or 0)
                 nb = dict(bg); nb["rate"] = 1.0
                 left = d - float(bg.get("start") or 0)
-                if d > 0 and left < dur + 0.15: nb["freezeAt"] = round(max(0.1, left - 0.12), 2)
+                if d > 0 and left < dur + 0.15:
+                    gap = dur - left
+                    # 2026-12-10 (G4, owner: "pauses of more than a second ... as if the video froze"): a 3-4 s held last frame
+                    # became (a) a slower play, at most 1.15x, or (b) the render once, then its last frame as a still with
+                    # its own camera move for the rest of the slot
+                    if gap > HOLD_MAX and left * SLOW_MAX >= dur - HOLD_MAX:
+                        nb["rate"] = round(max(1 / SLOW_MAX, left / dur), 3); gap = dur - left / nb["rate"]
+                    if gap > HOLD_MAX and last_frame and left > 0.5:
+                        still = None
+                        try: still = last_frame(bg["src"])
+                        except Exception: still = None
+                        if still:
+                            nb["freezeAt"] = round(max(0.1, left - 0.12), 2)
+                            out.append(nb)
+                            out.append({"type": "image", "src": still, "from": round(a + left - 0.12, 3), "cut": True,
+                                        "tail_of": bg["src"]})
+                            added += 1; continue
+                    nb["freezeAt"] = round(max(0.1, left / float(nb.get("rate") or 1.0) - 0.12), 2)
                 elif d > 0: nb.pop("freezeAt", None)
                 out.append(nb); continue
             if clip_ok(bg):
@@ -81,14 +168,25 @@ def split(data, sub_secs, clip_len, log=print):
                 nb = dict(bg); nb.pop("freezeAt", None); nb["rate"] = 1.0   # real speed, never frozen
                 if d <= 0:
                     out.append(dict(bg)); continue
+                segs = None
+                if clip_cuts and bg.get("tag"):
+                    try: segs = _segments(clip_cuts(bg["src"]), d)
+                    except Exception: segs = None
+                    if segs and len(segs) < 2: segs = None   # one shot: nothing to snap to
                 n = max(1, math.ceil(dur / max(0.5, min(d, sub_secs * 1.25))))
                 if n == 1:
+                    if segs:
+                        st = _inside(segs, dur, 0, float(bg.get("start") or 0))
+                        if st is not None: nb["start"] = st
                     out.append(nb); continue
                 sub = dur / n
                 for k in range(n):
                     sb = dict(nb, **{"from": round(a + sub * k, 3)})
                     room = max(0.0, d - sub - 0.15)
                     st = round(room * STARTS[k % len(STARTS)], 2) + float(bg.get("start", 0) or 0) * (k == 0)
+                    if segs:
+                        s2 = _inside(segs, sub, k)
+                        if s2 is not None: st = s2
                     if st > 0: sb["start"] = st
                     else: sb.pop("start", None)
                     p = None if bg.get("fit") in ("frame", "portal") else PUNCH[k % len(PUNCH)]   # a landscape clip shown whole: cut, no crop

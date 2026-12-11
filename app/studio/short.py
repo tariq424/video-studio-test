@@ -1521,7 +1521,8 @@ def build(job, plan, cfg, log, _cut=0):
     (sd / "used.json").write_text(json.dumps(sorted(set(used)), indent=1), encoding="utf-8")
     if cfg.get("shot_cuts", True):   # owner 2026-11-29: faster cuts in Shorts - stills get a new move every ~2.5 s, clips punch in
         from . import cutting
-        cutting.split(data, float(cfg.get("shot_secs_short", 2.5)), lambda src: media.dur(pub / src) or 0, log)
+        cutting.split(data, float(cfg.get("shot_secs_short", 2.5)), lambda src: media.dur(pub / src) or 0, log,
+                      last_frame=cutting.last_frame_maker(pub), clip_cuts=cutting.cuts_maker(pub))
     from .render_media import sanitize_timeline
     sanitize_timeline(data, pub, log)
     if cfg.get("open_fill_on", True):   # owner 2026-12-08: round 2 - public-domain / CC media spliced in between the shots

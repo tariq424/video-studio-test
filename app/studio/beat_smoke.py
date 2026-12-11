@@ -313,9 +313,11 @@ def _same_pose(b, pub, done):
 
 
 def _held(b, bg, slot, d, pub, job, log, done):
-    """A source clip held 2 s+ on its last frame -> re-cut longer from the source. -> the new duration, or None."""
+    """A source clip held over 0.75 s on its last frame -> re-cut longer from the source. -> the new duration, or None.
+    (2026-12-10 G4: was 2 s; a rung's own render is slowed or continued as a still in cutting.split.)"""
+    from .cutting import HOLD_MAX
     rt = float(bg.get("rate") or 1.0); left = d / rt - float(bg.get("start") or 0)
-    if left >= slot + TAIL - 2.0 or not _source_like(bg): return None
+    if left >= slot + TAIL - HOLD_MAX or not _source_like(bg): return None
     ex = _excerpt_of(job, bg["src"])
     if not ex: return None
     from . import source_visuals

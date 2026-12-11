@@ -120,9 +120,10 @@ const Vid: React.FC<{ bg: any; style: React.CSSProperties }> = ({ bg, style }) =
   if (bg.loop) return <Loop durationInFrames={Math.max(1, Math.round(bg.loop * fps))} layout="none">{v}</Loop>;
   if (bg.freezeAt != null) {
     const n = Math.max(0, Math.round(bg.freezeAt * fps) - 1);
-    // owner 2026-12-04: a held last frame never sits dead still - a slow push-in (1.2% a second, at most 8%)
-    if (f > n) { const k = 1 + Math.min(0.08, ((f - n) / fps) * 0.012);
-      return <div style={{ width: "100%", height: "100%", overflow: "hidden" }}><div style={{ width: "100%", height: "100%", transform: `scale(${k})` }}><Freeze frame={n}>{v}</Freeze></div></div>; }
+    // owner 2026-12-04: a held last frame never sits dead still. 2026-12-10 (owner: "pauses of more than a second ... as if
+    // the video froze"): 1.2%/s still read as frozen - now 3.5%/s (at most 18%) with a sideways drift
+    if (f > n) { const t = (f - n) / fps; const k = 1 + Math.min(0.18, t * 0.035); const dx = Math.min(4, t * 0.8);
+      return <div style={{ width: "100%", height: "100%", overflow: "hidden" }}><div style={{ width: "100%", height: "100%", transform: `scale(${k}) translateX(${dx}%)` }}><Freeze frame={n}>{v}</Freeze></div></div>; }
   }
   return v;
 };
