@@ -246,3 +246,15 @@ def test_known_people_are_real_names_and_the_source_host_is_not_asked_for(tmp_pa
              {"id": "s3", "kind": "long", "vo": "Congressman Meeks spoke first", "source": False}]
     names = mp.cast_names(tmp_path, beats)
     assert names == ["Raphael Warnock"]
+
+
+def test_repeats_rotate_framings_and_never_half_strip(tmp_path):
+    """2026-12-10 $40 Trillion Short: every repeat became 'Low angle looking up at view of ...' (a wide-angle lean, five times)."""
+    job = _job(tmp_path)
+    secs = [{"id": f"b{i}", "vo": "x", "template_prompt": "Low angle view of the US Treasury Building at dusk"} for i in range(6)]
+    (job / "short" / "plan.json").write_text(json.dumps({"sections": secs}), encoding="utf-8")
+    assert mp.dedupe_shots(job, lambda m: None) == 5
+    sp = [s["template_prompt"] for s in json.loads((job / "short" / "plan.json").read_text(encoding="utf-8"))["sections"]]
+    assert not any(" at view of" in t or t.lower().startswith("low angle") for t in sp[1:])
+    assert len({t.split(" the US")[0] for t in sp[1:]}) >= 3   # framings rotate, not one angle for every repeat
+    assert all("the US Treasury Building at dusk" in t for t in sp)

@@ -214,8 +214,9 @@ def judge(cfg, beats, log=print):
 
 FRAMINGS = ["Close-up detail of", "Low angle looking up at", "Aerial view from high above of", "Tracking shot alongside",
             "Eye-level medium shot of", "Wide establishing shot of"]
-LEAD = re.compile(r"^\s*((establishing|extreme|wide|medium|close|tight|tracking|dolly|aerial|overhead|low|high|eye)[\w -]{0,30}?"
-                  r"(shot|view|angle|close-up|closeup)( from [\w ]{1,20}?)?( of| at| alongside| on)?|close-?up( detail)?( of| on)?)\s+", re.I)
+LEAD = re.compile(r"^\s*(?:an? )?((establishing|extreme|wide|medium|close|tight|tracking|dolly|aerial|overhead|low|high|eye)[\w -]{0,30}?"
+                  r"(shot|view|angle|close-up|closeup)( (shot|view))?( from [\w ]{1,20}?)?( looking (up|down))?( of| at| alongside| on)?"
+                  r"|close-?up( detail)?( of| on)?)\s+", re.I)
 
 
 def _norm(t):
@@ -240,7 +241,11 @@ def dedupe_shots(job, log=print):
                 k = (field, _norm(t))
                 if k[1] and k in seen:
                     used = LEAD.match(t).group(0).strip().lower() if LEAD.match(t) else ""
-                    alt = next(f for f in FRAMINGS[seen[k] % len(FRAMINGS):] + FRAMINGS if f.lower() not in used)
+                    # 2026-12-10 ($40 Trillion Short): every repeat became "Low angle looking up at" (always index 1) - a
+                    # wide-angle lean on five Treasury shots, and "low angle looking up at view of" where the old framing was
+                    # only half stripped. The framing now rotates by beat and never repeats the shot's own angle.
+                    free = [f for f in FRAMINGS if f.lower().split()[0] not in used] or FRAMINGS
+                    alt = free[(seen[k] - 1) % len(free)]   # 1st repeat, 2nd repeat ... each its own framing
                     body = LEAD.sub("", t, count=1).strip()
                     it[field] = f"{alt} {body[0].lower() + body[1:] if body else body}"
                     seen[k] += 1; changed = True; n += 1
