@@ -183,6 +183,7 @@ DEFAULTS = {
     "seconds_per_visual": 7,
     "motion_share": 0.10,
     "still_model": "flux2_klein_9b",
+    "long_assembly": "ffmpeg",        # owner 2026-12-10: ffmpeg = FFmpeg cuts plain stretches, Remotion draws only cards/windows it must (ffassembly.py); remotion = the old whole-video render
     "long_renderer": "remotion",      # explainer: remotion (one timeline, the Short's captions) | ffmpeg (old stitcher; used when the presenter is on)
     "cloud_on": True,                 # visual ladder: cloud stills before WanGP (only if a provider is listed below)
     "cloud_providers": [],            # provider names from cloudgen.PROVIDERS, tried in order; [] = none (straight to WanGP)

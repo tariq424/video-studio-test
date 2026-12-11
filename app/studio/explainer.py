@@ -530,6 +530,29 @@ def render(job, plan, cfg, meta, log, stop=lambda: False, out_name=None):
            # same 600 frames (126 s -> 106 s); 6 workers instead of 4 gained nothing (108 s)
            f"--jpeg-quality={int(cfg.get('remotion_jpeg_quality', 90))}", f"--x264-preset={cfg.get('remotion_x264_preset', 'veryfast')}",
            "--crf=16", "--log=info", f"--gl={short._gl(cfg)}"]
+    if cfg.get("long_assembly", "ffmpeg") == "ffmpeg":
+        # owner 2026-12-10 (plan items 16-20): FFmpeg cuts the plain stretches, Remotion only draws what must be drawn
+        try:
+            from . import ffassembly
+            t_a = time.time()
+            pf = Path(next(a.split("=", 1)[1] for a in cmd if a.startswith("--props=")))
+            data = json.loads(pf.read_text(encoding="utf-8")); data["captions"] = False
+            nocap = pf.with_name("teaser_render_nocap.json"); nocap.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            dcmd = [f"--props={nocap}" if a.startswith("--props=") else a for a in cmd]
+            def drawn(ranges):
+                return _render_chunked(job, cfg, log, stop, rdir, tmp, total, max(1, parallel_parts(cfg, 9999)), dcmd,
+                                       cdir=job / "build" / "_chunks_drawn", only=ranges)
+            joined = ffassembly.assemble(job, data, nocap, total, drawn, log, stop)
+            if final.exists(): final.unlink()
+            media.ff("-i", joined, "-c", "copy", "-movflags", "+faststart", final)
+            if not out_name: _srt_and_description(job, plan, meta, o, slug, log)
+            log(f"FINAL: {final} ({media.dur(final) / 60:.1f} min, assembled in {(time.time() - t_a) / 60:.1f} min)")
+            return final
+        except RuntimeError as e:
+            if "cancelled" in str(e): raise
+            log(f"  FFmpeg assembly failed ({' '.join(str(e).split())[:240]}); Remotion renders the whole video")
+        except Exception as e:
+            log(f"  FFmpeg assembly failed ({type(e).__name__}: {' '.join(str(e).split())[:240]}); Remotion renders the whole video")
     log(f"Rendering the explainer with Remotion ({total / 60:.1f} min of video)...")
     t_render = time.time()
     k = parallel_parts(cfg, total)
@@ -736,8 +759,10 @@ def piece_flags(flags, cfg, k_now):
     return out + [f"{key}{int(per * 2**30)}"]
 
 
-def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdir=None):
-    """`pub` / `cdir`: the public folder and the pieces folder (default: the explainer's; the Short passes its own)."""
+def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdir=None, only=None):
+    """`pub` / `cdir`: the public folder and the pieces folder (default: the explainer's; the Short passes its own).
+    only: [(first, last)] frame ranges to render (ffassembly's drawn pieces); then nothing is joined and the result is
+    {(first, last): piece mp4}."""
     from . import llm
     llm.release_ollama(cfg, log)   # 2026-12-10: a vision model left loaded starved the first pieces (VRAM + RAM)
     import shutil, threading
@@ -748,8 +773,15 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
     pub = Path(pub) if pub else job / "build" / "public"
     cdir = Path(cdir) if cdir else job / "build" / "_chunks"; cdir.mkdir(parents=True, exist_ok=True)
     props = Path(next(a.split("=", 1)[1] for a in cmd if a.startswith("--props=")))
-    parts = (shot_segments(json.loads(props.read_text(encoding="utf-8")), nframes, k) if cfg.get("beat_clips", True)
-             else segments(nframes, k))
+    if only:
+        parts = []
+        for a0, b0 in only:   # long drawn stretches still render as parallel pieces of at most SEG_SECS
+            n_ = max(1, -(-(b0 - a0 + 1) // (SEG_SECS * FPS)))
+            e_ = [a0 + round(i * (b0 - a0 + 1) / n_) for i in range(n_ + 1)]
+            parts += [(e_[i], e_[i + 1] - 1) for i in range(n_)]
+    else:
+        parts = (shot_segments(json.loads(props.read_text(encoding="utf-8")), nframes, k) if cfg.get("beat_clips", True)
+                 else segments(nframes, k))
     audio_sig = _file_sig(pub / "voice.wav") if (pub / "voice.wav").exists() else ""
 
     def sigs():
@@ -847,6 +879,19 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
                 t_log = time.time()
             time.sleep(2)
     cur = sigs()
+    if only:
+        out = {}
+        for a0, b0 in only:
+            mine = [(a, b) for a, b in parts if a0 <= a and b <= b0]
+            if len(mine) == 1: out[(a0, b0)] = files(*mine[0][:1], cur[mine[0]])[0]; continue
+            lst = cdir / f"only_{a0}.txt"
+            lst.write_text("".join(f"file '{files(a, cur[(a, b)])[0].name}'\n" for a, b in mine), encoding="utf-8")
+            o = cdir / f"only_{a0:06}_{b0:06}.mp4"
+            media.ff("-f", "concat", "-safe", 0, "-i", lst, "-c", "copy", o, timeout=1800); lst.unlink(missing_ok=True)
+            out[(a0, b0)] = o
+        shutil.rmtree(cdir / "bundle", ignore_errors=True); stamp.unlink(missing_ok=True)
+        cleanup_remotion_temp(t_start - 120, log)
+        return out
     vl, al = cdir / "v.txt", cdir / "a.txt"
     vl.write_text("".join(f"file '{files(a, cur[(a, b)])[0].name}'\n" for a, b in parts), encoding="utf-8")
     al.write_text("".join(f"file '{files(a, cur[(a, b)])[1].name}'\n" for a, b in parts), encoding="utf-8")

@@ -550,7 +550,11 @@ def _frames(mp4, start=0, end=None):
         if not ok: break
         # float: a slow camera move changes each frame by a fraction of a grey level - rounded to whole levels it read as frozen
         g = cv2.resize(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32), (160, 90), interpolation=cv2.INTER_AREA)
-        diffs.append(0.0 if prev is None else float(np.abs(g - prev).mean())); lumas.append(float(g.mean()) if g.max() < 40 else 255.0)   # 'black' = dark AND nothing lit (a dark neon scene is not black); prev = g; n += 1
+        diffs.append(0.0 if prev is None else float(np.abs(g - prev).mean()))
+        lumas.append(float(g.mean()) if g.max() < 40 else 255.0)   # 'black' = dark AND nothing lit (a dark neon scene is not black)
+        # 2026-12-10: "prev = g; n += 1" had slid into the comment above (474f7be, 12-05): every diff was 0, so the flash and
+        # stutter checks never fired and a scan with an end frame never stopped counting
+        prev = g; n += 1
     cap.release()
     return diffs, lumas
 

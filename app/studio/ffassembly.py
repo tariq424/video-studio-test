@@ -51,8 +51,8 @@ def seam_style(bi, i, k, varied):
 def drawn_bg(bg):
     """True when Remotion must draw this shot (anything beyond a full-frame clip)."""
     if bg.get("type") != "video" or not bg.get("src"): return True
-    if bg.get("fit") in ("portal", "frame", "still") and not (bg.get("punch") and bg.get("fit") == "frame"): return True
-    return any(bg.get(x) for x in ("inset", "side_credit", "framed", "quote", "loop", "credit", "user"))
+    if bg.get("fit") == "still": return True
+    return any(bg.get(x) for x in ("inset", "framed", "quote", "loop", "credit", "user"))
 
 
 def drawn_ranges(data, total):
@@ -65,8 +65,7 @@ def drawn_ranges(data, total):
             nxt = gs[n + 1]["at"] if n + 1 < len(gs) else b["dur"]
             d = (nxt - g["at"]) if (g.get("g") or {}).get("kind") == "cta" else min(nxt - g["at"], 4.6)
             rs.append((st + g["at"], st + g["at"] + d))
-        for ic in b.get("icons") or []:
-            rs.append((st + ic["at"], st + ic["at"] + ic.get("dur", 1.5)))
+        # icons (emoji pop-ins) and side credits are drawn by FFmpeg too (overlay PNGs)
     for s in shots(data):
         if drawn_bg(s["bg"]): rs.append((s["start"], s["start"] + s["dur"] + OVERLAP_S))
     rs = sorted((max(0.0, a - MARGIN_S), min(total, b + MARGIN_S)) for a, b in rs)
@@ -119,6 +118,18 @@ def _shot_filter(bg, t0, t1, idx):
         chain += f",trim=duration={max(1.0 / FPS, play):.4f},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={L + 1:.3f}"
     chain += f",trim=duration={L:.4f},setpts=PTS-STARTPTS"
     p = bg.get("punch")
+    if bg.get("fit") == "portal":   # Background.tsx: the clip in its own window over a blurred, enlarged copy of itself
+        bw, bh, left, top = portal_box(bg.get("aspect"))
+        chain += (f",split[pa{idx}][pb{idx}];[pa{idx}]scale={int(W * 1.18)}:{int(H * 1.18)}:force_original_aspect_ratio=increase,"
+                  f"crop={W}:{H},boxblur=42:2,eq=brightness=-0.3:saturation=1.1[pg{idx}];[pb{idx}]scale={bw - 6}:{bh - 6}:force_original_aspect_ratio=decrease,"
+                  f"pad={bw - 6}:{bh - 6}:(ow-iw)/2:(oh-ih)/2:black,pad={bw}:{bh}:3:3:color=0xD9D9D9[pc{idx}];[pg{idx}][pc{idx}]overlay={left}:{top}")
+        return ["-ss", f"{ss:.3f}", "-i"], chain + ",setsar=1,format=yuv420p"
+    if bg.get("fit") == "frame" and not p:   # Background.tsx: the clip whole, over a blurred enlarged copy of itself
+        fh = int(W * 9 / 16) // 2 * 2
+        chain += (f",split[fa{idx}][fb{idx}];[fa{idx}]scale={int(W * 1.15)}:{int(H * 1.15)}:force_original_aspect_ratio=increase,"
+                  f"crop={W}:{H},boxblur=38:2,eq=brightness=-0.25[fg{idx}];[fb{idx}]scale={W}:{fh}:force_original_aspect_ratio=decrease,"
+                  f"pad={W}:{fh}:(ow-iw)/2:(oh-ih)/2:black[fc{idx}];[fg{idx}][fc{idx}]overlay=0:(H-h)/2+40")
+        return ["-ss", f"{ss:.3f}", "-i"], chain + ",setsar=1,format=yuv420p"
     chain += f",scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
     if p:
         s = float(p.get("s") or 1.0); x = float(p.get("x", 0.5)); y = float(p.get("y", 0.5))
@@ -155,6 +166,33 @@ def cut_plain(data, pub, f0, f1, out, log=print):
         flt.append(f"[{last}][s{n}]xfade=transition={kind}:duration={SEAM_S}:offset={max(0.0, off):.4f}[x{n}]")
         last = f"x{n}"
     nfr = f1 - f0 + 1
+    # overlays: side credits while their shot plays, emoji icons popping in above the captions
+    k_in = len(seq); wd = Path(out).parent
+    for s in sh:
+        txt = s["bg"].get("side_credit")
+        if not txt: continue
+        x0, x1 = max(0.0, s["start"] - a), min(b - a, s["start"] + s["dur"] - a)
+        if x1 - x0 < 0.05: continue
+        if s["bg"].get("fit") == "portal":   # CreditChip on the window's top-right corner
+            png = _chip_png(txt, wd); bw, bh, left, top = portal_box(s["bg"].get("aspect"))
+            fs = round(max(18, min(W, H) * 0.026))
+            pos = f"x={left + bw - round(fs * 0.6)}-w:y={top + round(fs * 0.6)}"
+        else:
+            png = _credit_png(txt, wd); fs = max(16, round(min(W, H) * 0.02))
+            pos = f"x=W-w-{round(fs * 0.6)}:y={round(H * 0.08)}"
+        ins += ["-loop", "1", "-t", f"{b - a + 1:.3f}", "-i", str(png)]
+        flt.append(f"[{last}][{k_in}:v]overlay={pos}:enable='between(t,{x0:.3f},{x1:.3f})'[o{k_in}]")
+        last = f"o{k_in}"; k_in += 1
+    for bt in data.get("beats") or []:
+        for ic in bt.get("icons") or []:
+            x0 = float(bt["start"]) + float(ic["at"]) - a; x1 = x0 + float(ic.get("dur", 1.5))
+            if x1 <= 0 or x0 >= b - a: continue
+            png = _emoji_png(ic.get("e") or "", wd)
+            if not png: continue
+            ins += ["-loop", "1", "-t", f"{b - a + 1:.3f}", "-i", str(png)]
+            flt.append(f"[{k_in}:v]format=rgba,fade=t=in:st={max(0.0, x0):.3f}:d=0.12:alpha=1,fade=t=out:st={max(0.0, x1 - 0.15):.3f}:d=0.15:alpha=1[e{k_in}]")
+            flt.append(f"[{last}][e{k_in}]overlay=x=W-w-60:y=H-300:enable='between(t,{x0:.3f},{x1:.3f})'[o{k_in}]")
+            last = f"o{k_in}"; k_in += 1
     flt.append(f"[{last}]trim=end_frame={nfr},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=2[v]")
     media.ff(*ins, "-filter_complex", ";".join(flt), "-map", "[v]", "-an", "-frames:v", nfr, "-r", FPS,
              "-c:v", "libx264", "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", out, timeout=1800)
@@ -272,6 +310,77 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
     if abs(media.dur(joined) - total) > 1.0: raise RuntimeError(f"joined video is {media.dur(joined):.1f}s, expected {total:.1f}s")
     log(f"  one FFmpeg join + {n} caption event(s) burned in {time.time() - t1:.0f}s")
     return joined
+
+
+def portal_box(aspect):
+    """Background.tsx portalBox (wide frame): -> (bw, bh, left, top) in pixels, even sizes."""
+    asp = float(aspect or 0) or 16 / 9
+    bw = min(W * 0.78, H * 0.78 * asp); bh = bw / asp
+    bw, bh = int(bw) // 2 * 2, int(bh) // 2 * 2
+    return bw, bh, (W - bw) // 2, int((H - bh) / 2 - round(H * 0.03))
+
+
+def _chip_png(text, wd):
+    """Background.tsx CreditChip: [red play box] [name in a white-bordered box]. -> png (cached by text)."""
+    import hashlib, re
+    from PIL import Image, ImageDraw, ImageFont
+    p = Path(wd) / f"chip_{hashlib.sha1(text.encode()).hexdigest()[:10]}.png"
+    if p.is_file(): return p
+    fs = round(max(18, min(W, H) * 0.026))
+    m = re.match(r"^Clip:\s*(.*?)(?:\s*·\s*(.+))?$", text) or None
+    name = (m.group(1) if m else text).strip(); site = ((m.group(2) if m else "") or "").strip()
+    try: font = ImageFont.truetype("C:/Windows/Fonts/segoeuib.ttf", fs)
+    except OSError: font = ImageFont.load_default()
+    pad = round(fs * 0.6); nh = fs + 2 * round(fs * 0.3); nw = int(font.getlength(name)) + 2 * pad
+    yt = bool(re.search("youtube", site, re.I))
+    sw = (round(fs * 0.6) + 2 * round(fs * 0.45)) if yt else (int(font.getlength(site)) + 2 * round(fs * 0.45) if site else 0)
+    gap = round(fs * 0.35) if site else 0
+    im = Image.new("RGBA", (sw + gap + nw + 4, nh + 4), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    if site:
+        d.rounded_rectangle((0, 0, sw, nh), radius=round(fs * 0.25), fill=(255, 0, 51, 255) if yt else (10, 10, 12, 217))
+        if yt:
+            cx, cy, r = sw / 2, nh / 2, fs * 0.36
+            d.polygon([(cx - r * 0.7, cy - r), (cx - r * 0.7, cy + r), (cx + r, cy)], fill=(255, 255, 255, 255))
+        else: d.text((round(fs * 0.45), round(fs * 0.3) - 2), site, font=font, fill=(255, 255, 255, 255))
+    x = sw + gap
+    d.rounded_rectangle((x, 0, x + nw, nh), radius=round(fs * 0.2), fill=(10, 10, 12, 200), outline=(255, 255, 255, 235), width=2)
+    d.text((x + pad, round(fs * 0.3) - 2), name, font=font, fill=(255, 255, 255, 255))
+    im.save(p); return p
+
+
+def _credit_png(text, wd):
+    """Background.tsx SideCredit: small vertical text, white 72%, read top to bottom. -> png (cached by text)."""
+    import hashlib
+    from PIL import Image, ImageDraw, ImageFont
+    p = Path(wd) / f"credit_{hashlib.sha1(text.encode()).hexdigest()[:10]}.png"
+    if p.is_file(): return p
+    fs = max(16, round(min(W, H) * 0.02))
+    try: font = ImageFont.truetype("C:/Windows/Fonts/segoeuib.ttf", fs)
+    except OSError: font = ImageFont.load_default()
+    tw = int(font.getlength(text)) + 8; th = fs + 10
+    im = Image.new("RGBA", (tw, th), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.text((5, 4), text, font=font, fill=(0, 0, 0, 200)); d.text((4, 3), text, font=font, fill=(255, 255, 255, 184))
+    im = im.rotate(-90, expand=True)
+    if im.height > H * 0.5: im = im.crop((0, 0, im.width, int(H * 0.5)))
+    im.save(p); return p
+
+
+def _emoji_png(e, wd):
+    """Teaser.tsx Icon: an 80 px colour emoji with a soft drop shadow. -> png or None."""
+    import hashlib
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter
+    if not e: return None
+    p = Path(wd) / f"emoji_{hashlib.sha1(e.encode()).hexdigest()[:10]}.png"
+    if p.is_file(): return p
+    try: font = ImageFont.truetype("C:/Windows/Fonts/seguiemj.ttf", 80)
+    except OSError: return None
+    im = Image.new("RGBA", (150, 150), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.text((20, 15), e, font=font, embedded_color=True)
+    sh = Image.new("RGBA", im.size, (0, 0, 0, 0)); sh.putalpha(im.split()[3].point(lambda v: int(v * 0.6)))
+    sh = sh.filter(ImageFilter.GaussianBlur(7)); out = Image.new("RGBA", (150, 160), (0, 0, 0, 0))
+    out.alpha_composite(sh, (0, 6)); out.alpha_composite(im, (0, 0))
+    bbox = out.getbbox()
+    (out.crop(bbox) if bbox else out).save(p); return p
 
 
 def _ffpath(p):

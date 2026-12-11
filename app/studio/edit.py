@@ -374,6 +374,7 @@ def _vis_source(v):
     """Editor-only note: where a long/explainer slot's picture came from (type, prompt, file, credit)."""
     if not v:
         return ""
+    v = _stock_plain(v)
     if v.get("stock"):   # owner 2026-11-29: a stock / source clip won; the plan's AI prompt was only its search
         return _planned({"stock": v["stock"]}) + (f" · searched for: {str(v['prompt'])[:100]}" if v.get("prompt") else "")
     t = str(v.get("type") or v.get("kind") or "")
@@ -488,9 +489,20 @@ def _split_why(why):
     return out
 
 
+def _stock_plain(v):
+    """2026-12-10 (owner screenshot "Source: {'rung': 'archive', 'status': 'failed', ...}"): a slot's stock record can be a
+    rung's result dict; a failed one is no stock at all, a found one is its file."""
+    st = v.get("stock")
+    if isinstance(st, dict):
+        v = dict(v)
+        v["stock"] = "" if st.get("status") in ("failed", "skipped", None) and not st.get("file") else str(st.get("file") or st.get("src") or "")
+    return v
+
+
 def _planned(v):
     """What a slot shows when no rung ran for it (planned by the script, or a source/stock match): one plain line."""
     if not v: return ""
+    v = _stock_plain(v)
     if v.get("id") == "_title": return "Title card (designed from the video's title and first picture)"
     t = str(v.get("type") or "")
     if t == "chart":

@@ -46,6 +46,38 @@ def _fetch_title_later(j, url):
         except Exception: pass
     threading.Thread(target=run, daemon=True).start()
 
+
+def finish_partial(j, cfg, log):
+    """owner 2026-12-10 ("why this job says cancelled. it should say completed ... i want to see it as far as it went"): a
+    stopped or aborted explainer whose timeline and narration exist is cut by FFmpeg as it stands (drawn stretches shown with
+    their plain pictures), music laid under it, and the job shows FINISHED (partial) in the scrubber. Only an empty or corrupt
+    result leaves it stopped. -> the video or None."""
+    if not cfg.get("finish_stopped_jobs", True) or j.state.get("output"): return None
+    pub = j.dir / "build" / "public"; tl = pub / "teaser.json"
+    if not (tl.is_file() and (pub / "voice.wav").is_file()): return None
+    try:
+        from . import ffassembly, music
+        data = json.loads(tl.read_text(encoding="utf-8")); data["captions"] = False
+        total = float(data.get("total") or media.dur(pub / "voice.wav"))
+        log("Stopped: assembling what was built so far with FFmpeg (no new rendering)")
+        joined = ffassembly.assemble(j.dir, data, tl, total, lambda ranges: {}, log)
+        o = j.dir / "output"; o.mkdir(exist_ok=True)
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", str((j.plan() or {}).get("title") or "explainer"))[:60].strip("_") or "explainer"
+        final = o / f"{slug}_explainer_partial.mp4"
+        media.ff("-i", joined, "-c", "copy", "-movflags", "+faststart", final)
+        if not media.ok(final, 5): raise RuntimeError("the cut came out empty")
+        if cfg.get("music_long", True):
+            co_b = next((x for x in data["beats"] if x.get("id") == "cold_open"), None)
+            music.mix(final, cfg, log, max(float(cfg.get("music_long_hook_secs", 8)), (float(co_b["dur"]) + 3.0) if co_b else 0.0),
+                      seed=j.dir.name, timeline=tl)
+            if co_b: music.hits(final, co_b.get("hits") or [], log)
+        j.save(status="finished", stage="done", output=str(final), cancelled=False, partial=True, edit_target="long")
+        log(f"FINISHED (partial, as far as it went): {final.name} ({media.dur(final) / 60:.1f} min)")
+        return final
+    except Exception as e:
+        log(f"  could not assemble the stopped job ({' '.join(str(e).split())[:200]}); it stays stopped, Resume continues")
+        return None
+
 class _StudioQueue:
     """Priority queue: editor-owned work, then Newsroom jobs, then hand jobs.
 
@@ -593,6 +625,7 @@ class Studio:
                 rendering = j.state.get("stage") in ("charts", "voice", "captions", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render")
                 if jid in self.cancel and "cancelled" in str(e):   # hard stop (Abort) interrupted a step: stopped, not an error
                     self.cancel.discard(jid); j.save(status="stopped", cancelled=True); j.log("Stopped")
+                    finish_partial(j, config.load(), j.log)
                 elif rendering and n < 3 and jid not in self.cancel:
                     j.save(status="queued", error="", auto_retries=n + 1)
                     j.log(f"Retrying automatically in 60s (attempt {n + 1} of 3); finished work is kept")
@@ -769,7 +802,7 @@ class Studio:
 
             if stop():
                 release_gpu()
-                j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); return
+                j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); finish_partial(j, cfg, log); return
 
             if st in GPU_STAGES:
                 if self.live and not j.state.get("editor_owned"):
@@ -928,7 +961,12 @@ class Studio:
             else:
                 plan = j.plan()
                 if st == "charts": render.do_charts(j.dir, plan, cfg, log)
-                elif st == "voice": _need_tts(wg, cfg); render.do_voice(j.dir, plan, cfg, wg, log, stop)
+                elif st == "voice":
+                    try:   # owner 2026-12-10 (plan item 10): the web picture rungs work while the narrator reads
+                        from . import prefetch
+                        prefetch.start(j.dir, plan, cfg, log, stop)
+                    except Exception as e: log(f"  pictures beside narration skipped ({str(e)[:120]})")
+                    _need_tts(wg, cfg); render.do_voice(j.dir, plan, cfg, wg, log, stop)
                 elif st == "captions":
                     if s.get("captions", True):
                         from . import captions as C
@@ -947,6 +985,10 @@ class Studio:
                                 "the explainer continues without it")
                             s["presenter"] = False; j.save(presenter=False)
                 elif st == "broll":
+                    try:   # the walk never drives the image services' browser while the side thread does
+                        from . import prefetch
+                        prefetch.wait(j.dir, log, int(cfg.get("prefetch_wait_secs", 900)))
+                    except Exception: pass
                     if plan.get("director_version") or cfg.get("own_source"):
                         from . import director
                         director.long_assets(j.dir, plan, cfg, wg, log, stop, save=j.save_plan)
@@ -999,7 +1041,7 @@ class Studio:
                     except Exception as e: log(f"  explainer thumbnail failed ({str(e)[:200]})")
             if stop():
                 release_gpu()
-                j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); return
+                j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); finish_partial(j, cfg, log); return
             d = j.state.get("done", []); d.append(st); j.save(done=d)
         try:   # owner 2026-12-05: every beat of every finished video scanned for the bugs already fixed once (beat_smoke.CATALOG)
             from . import beat_smoke
