@@ -1,0 +1,48 @@
+"""Plan items 16-20: FFmpeg cuts the plain stretches, Remotion only draws what must be drawn, captions burned as .ass."""
+import json
+from app.studio import ffassembly as fa, media
+
+
+def _tl(tmp_path):
+    pub = tmp_path / "build" / "public"; (pub / "media").mkdir(parents=True)
+    for n in ("a", "b", "c"):
+        media.ff("-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-t", 12, "-c:v", "libx264", "-pix_fmt", "yuv420p", pub / "media" / f"{n}.mp4")
+    beats = [{"id": "b1", "start": 0.0, "dur": 20.0, "words": [["Hello", 0.5, 0.9], ["world.", 1.0, 1.5]], "graphics": [], "icons": [],
+              "bgs": [{"type": "video", "src": "media/a.mp4", "from": 0, "rate": 1.0},
+                      {"type": "video", "src": "media/b.mp4", "from": 8.0, "rate": 0.85, "cut": True}]},
+             {"id": "b2", "start": 20.0, "dur": 12.0, "words": [], "icons": [],
+              "graphics": [{"at": 1.0, "g": {"kind": "hook", "lines": ["A card"]}}],
+              "bgs": [{"type": "video", "src": "media/c.mp4", "from": 0, "rate": 1.0, "freezeAt": 9.0}]}]
+    return pub, {"audio": "voice.wav", "total": 32.0, "beats": beats, "w": 1920, "h": 1080, "seams": "varied"}
+
+
+def test_pieces_cover_the_video_and_split_drawn_from_plain(tmp_path):
+    _, d = _tl(tmp_path)
+    ps = fa.pieces(d, 32.0)
+    assert ps[0][0] == 0 and ps[-1][1] == 32 * 30 - 1
+    assert all(ps[i][1] + 1 == ps[i + 1][0] for i in range(len(ps) - 1))
+    assert {k for _, _, k in ps} == {"plain", "drawn"}
+    drawn = [(a, b) for a, b, k in ps if k == "drawn"]
+    assert any(a <= 21 * 30 <= b for a, b in drawn)          # the card's stretch is drawn
+
+
+def test_plain_cut_has_the_exact_frames(tmp_path):
+    pub, d = _tl(tmp_path)
+    out = tmp_path / "p.mp4"
+    fa.cut_plain(d, pub, 0, 15 * 30 - 1, out)
+    assert abs(media.dur(out) - 15.0) < 0.05
+
+
+def test_captions_ass_highlights_words(tmp_path):
+    _, d = _tl(tmp_path)
+    n = fa.captions_ass(d, tmp_path / "c.ass")
+    txt = (tmp_path / "c.ass").read_text(encoding="utf-8")
+    assert n >= 3 and "Hello" in txt and fa.GOLD[4:10] in txt
+
+
+def test_assemble_survives_remotion_failing(tmp_path):
+    pub, d = _tl(tmp_path)
+    media.ff("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", 32, pub / "voice.wav")
+    def boom(ranges): raise RuntimeError("remotion down")
+    j = fa.assemble(tmp_path, d, pub / "teaser.json", 32.0, boom, lambda *a: None)
+    assert abs(media.dur(j) - 32.0) < 0.5

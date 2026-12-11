@@ -115,3 +115,16 @@ def test_stale_render_leftovers_are_swept_and_fresh_ones_kept(tmp_path, monkeypa
     for d in (old, other): os.utime(d, (t, t))
     assert explainer.sweep_render_leftovers(log=lambda *_: None) == 150   # the job temp AND the system temp
     assert not old.exists() and not leftover.exists() and new.exists() and other.exists()
+
+
+import pytest as _pt
+
+
+@_pt.fixture(autouse=True)
+def _renditions_off(monkeypatch):
+    """Pins the 12-04 "never an AI lookalike" mode, now behind ai_renditions_of_people (on by default since 2026-12-10)."""
+    import importlib
+    for name in ("studio.people", "app.studio.people"):
+        try: mod = importlib.import_module(name)
+        except ImportError: continue
+        monkeypatch.setattr(mod, "renditions_ok", lambda cfg=None: bool((cfg or {}).get("ai_renditions_of_people", False)))

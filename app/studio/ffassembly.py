@@ -22,7 +22,8 @@ W, H = 1920, 1080
 SEAM_S = 0.9          # Teaser.tsx SEAM_DISSOLVE_S
 OVERLAP_S = 1.0       # Teaser.tsx OVERLAP_S: a shot plays on under the next one
 MARGIN_S = 1.0        # a drawing's entrance / exit around its stretch
-MIN_PLAIN_S = 4.0     # a plain stretch shorter than this stays in Remotion (a Remotion piece start costs ~3-5 s)
+MIN_PLAIN_S = 4.0
+PLAIN_MAX_S = 45.0    # one FFmpeg cut covers at most this much (they run side by side)     # a plain stretch shorter than this stays in Remotion (a Remotion piece start costs ~3-5 s)
 SEAM_STYLES = ["zoom", "whip", "rotate", "flash", "slide", "dissolve"]
 XFADE = {"dissolve": "fade", "zoom": "zoomin", "rotate": "fade", "whip": "slideleft", "slide": "slideup", "flash": "fadewhite"}
 
@@ -98,7 +99,21 @@ def pieces(data, total):
     if cur < nf:
         if nf - cur >= int(MIN_PLAIN_S * FPS) or not out: out.append((cur, nf - 1, "plain"))
         else: out[-1] = (out[-1][0], nf - 1, out[-1][2])
-    return [(a, b, k) for a, b, k in out if b >= a]
+    out = [(a, b, k) for a, b, k in out if b >= a]
+    # a plain stretch is cut in pieces of at most PLAIN_MAX_S, split where the picture has settled (not inside a seam), so
+    # several FFmpeg cuts run side by side and none holds hundreds of inputs open
+    seam = [(x, x + int(OVERLAP_S * FPS) + 1) for x in starts]
+    def settled(f): return not any(x <= f < y for x, y in seam)
+    res = []
+    for a, b, k in out:
+        if k != "plain" or b - a + 1 <= PLAIN_MAX_S * FPS: res.append((a, b, k)); continue
+        cur = a
+        while b - cur + 1 > PLAIN_MAX_S * FPS:
+            want = cur + int(PLAIN_MAX_S * FPS)
+            cut = next((f for f in range(want, cur + int(MIN_PLAIN_S * FPS), -1) if settled(f)), want)
+            res.append((cur, cut - 1, "plain")); cur = cut
+        res.append((cur, b, "plain"))
+    return res
 
 
 # ---------------------------------------------------------------- FFmpeg cut of a plain stretch
@@ -107,13 +122,16 @@ def _shot_filter(bg, t0, t1, idx):
     L = max(1.0 / FPS, t1 - t0)
     if bg.get("type") == "image":   # (the fallback view only: a still shown whole-frame)
         chain = (f"[{idx}:v]fps={FPS},trim=duration={L:.4f},setpts=PTS-STARTPTS,scale={W}:{H}:force_original_aspect_ratio=increase,"
-                 f"crop={W}:{H},setsar=1,format=yuv420p")
+                 f"crop={W}:{H},setsar=1,format=yuv420p,settb=1/30")
         return ["-loop", "1", "-t", f"{L + 1:.3f}", "-i"], chain
     rate = float(bg.get("rate") or 0.85); st = float(bg.get("start") or 0)
     fa = bg.get("freezeAt")
     play = L if fa is None else max(0.0, min(L, float(fa) - t0))
     ss = st + max(0.0, min(t0, float(fa) if fa is not None else t0)) * rate
-    chain = f"[{idx}:v]setpts=(PTS-STARTPTS)/{rate:.5f},fps={FPS}"
+    # a slowed clip (rate < 1) blends neighbouring frames instead of repeating them (repeats read as judder - the smoke scan's
+    # "stutter": 13-60% repeated frames on the Nvidia explainer's 0.85x clips)
+    retime = f"framerate=fps={FPS}:interp_start=0:interp_end=255:scene=100" if rate < 0.98 else f"fps={FPS}"
+    chain = f"[{idx}:v]setpts=(PTS-STARTPTS)/{rate:.5f},{retime}"
     if fa is not None:
         chain += f",trim=duration={max(1.0 / FPS, play):.4f},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={L + 1:.3f}"
     chain += f",trim=duration={L:.4f},setpts=PTS-STARTPTS"
@@ -123,19 +141,19 @@ def _shot_filter(bg, t0, t1, idx):
         chain += (f",split[pa{idx}][pb{idx}];[pa{idx}]scale={int(W * 1.18)}:{int(H * 1.18)}:force_original_aspect_ratio=increase,"
                   f"crop={W}:{H},boxblur=42:2,eq=brightness=-0.3:saturation=1.1[pg{idx}];[pb{idx}]scale={bw - 6}:{bh - 6}:force_original_aspect_ratio=decrease,"
                   f"pad={bw - 6}:{bh - 6}:(ow-iw)/2:(oh-ih)/2:black,pad={bw}:{bh}:3:3:color=0xD9D9D9[pc{idx}];[pg{idx}][pc{idx}]overlay={left}:{top}")
-        return ["-ss", f"{ss:.3f}", "-i"], chain + ",setsar=1,format=yuv420p"
+        return ["-ss", f"{ss:.3f}", "-i"], chain + ",setsar=1,format=yuv420p,settb=1/30"
     if bg.get("fit") == "frame" and not p:   # Background.tsx: the clip whole, over a blurred enlarged copy of itself
         fh = int(W * 9 / 16) // 2 * 2
         chain += (f",split[fa{idx}][fb{idx}];[fa{idx}]scale={int(W * 1.15)}:{int(H * 1.15)}:force_original_aspect_ratio=increase,"
                   f"crop={W}:{H},boxblur=38:2,eq=brightness=-0.25[fg{idx}];[fb{idx}]scale={W}:{fh}:force_original_aspect_ratio=decrease,"
                   f"pad={W}:{fh}:(ow-iw)/2:(oh-ih)/2:black[fc{idx}];[fg{idx}][fc{idx}]overlay=0:(H-h)/2+40")
-        return ["-ss", f"{ss:.3f}", "-i"], chain + ",setsar=1,format=yuv420p"
+        return ["-ss", f"{ss:.3f}", "-i"], chain + ",setsar=1,format=yuv420p,settb=1/30"
     chain += f",scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
     if p:
         s = float(p.get("s") or 1.0); x = float(p.get("x", 0.5)); y = float(p.get("y", 0.5))
         cw, ch = int(W / s) // 2 * 2, int(H / s) // 2 * 2
         chain += f",crop={cw}:{ch}:{int((W - cw) * x)}:{int((H - ch) * y)},scale={W}:{H}"
-    chain += ",setsar=1,format=yuv420p"
+    chain += ",setsar=1,format=yuv420p,settb=1/30"   # one timebase for every xfade input
     return ["-ss", f"{ss:.3f}", "-i"], chain
 
 
@@ -261,7 +279,7 @@ def captions_ass(data, out):
 
 
 # ---------------------------------------------------------------- the whole video
-def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda: False):
+def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda: False, workers=3):
     """Cut the explainer: plain pieces by FFmpeg, drawn pieces by render_drawn([(f0, f1)]) -> {(f0, f1): mp4}, one join with the
     narration and burned captions. -> the joined mp4 (build/_assembly/joined.mp4)."""
     job = Path(job); pub = job / "build" / "public"; wd = job / "build" / "_assembly"; wd.mkdir(parents=True, exist_ok=True)
@@ -271,16 +289,24 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
         f"{len(ps) - nplain} drawn by Remotion ({(total - plain_s) / 60:.1f} min)")
     files, failed_plain = {}, []
     t0 = time.time()
-    for a, b, k in ps:
-        if k != "plain": continue
-        if stop(): raise RuntimeError("cancelled")
+    from concurrent.futures import ThreadPoolExecutor
+    def one(ab):
+        a, b = ab
+        if stop(): return ab, None, "cancelled"
         out = wd / f"plain_{a:06}_{b:06}.mp4"
         try:
             if not (media.ok(out, 0.1) and abs(media.dur(out) - (b - a + 1) / FPS) < 0.2): cut_plain(data, pub, a, b, out, log)
-            files[(a, b)] = out
+            return ab, out, None
         except Exception as e:
-            log(f"  plain piece {a}-{b}: FFmpeg failed ({' '.join(str(e).split())[:160]}); Remotion draws it instead")
-            failed_plain.append((a, b))
+            return ab, None, " ".join(str(e).split())[:160]
+    todo = [(a, b) for a, b, k in ps if k == "plain"]
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+        for n_, (ab, out, err) in enumerate(ex.map(one, todo)):
+            if out: files[ab] = out
+            elif err == "cancelled": raise RuntimeError("cancelled")
+            else:
+                log(f"  plain piece {ab[0]}-{ab[1]}: FFmpeg failed ({err}); Remotion draws it instead"); failed_plain.append(ab)
+            if (n_ + 1) % 5 == 0: log(f"  FFmpeg cut {n_ + 1}/{len(todo)} plain piece(s) ({time.time() - t0:.0f}s)")
     log(f"  FFmpeg cut {len(files)} plain piece(s) in {time.time() - t0:.0f}s")
     want = [(a, b) for a, b, k in ps if k == "drawn"] + failed_plain
     if want:
