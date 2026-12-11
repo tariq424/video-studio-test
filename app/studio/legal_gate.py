@@ -160,7 +160,7 @@ def _framed(cfg, pub, log):
         try:
             img = pub / cb["src"]; secs = max(2.0, n + 0.3)
             segs = [(m, secs / len(moves)) for m in moves]
-            key = hashlib.sha1(f"{cb['src']}|{b.get('id')}|{cb.get('from')}|{n:.2f}|{','.join(moves)}|v3".encode()).hexdigest()[:10]
+            key = hashlib.sha1(f"{cb['src']}|{b.get('id')}|{cb.get('from')}|{n:.2f}|{','.join(moves)}|v4".encode()).hexdigest()[:10]
             out = pub / "media" / "xa" / f"framed_{img.stem}_{key}.mp4"
             box = None
             try:

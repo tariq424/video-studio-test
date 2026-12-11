@@ -279,6 +279,17 @@ def captions_ass(data, out):
 
 
 # ---------------------------------------------------------------- the whole video
+def video_secs(mp4):
+    """Length of the video stream alone (decoded frame count / fps), 0.0 when unreadable."""
+    import subprocess
+    try:
+        o = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
+                            "stream=nb_read_packets", "-of", "csv=p=0", str(mp4)], capture_output=True, text=True, timeout=300).stdout
+        return int(o.strip().strip(",")) / FPS
+    except Exception:
+        return 0.0
+
+
 def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda: False, workers=3):
     """Cut the explainer: plain pieces by FFmpeg, drawn pieces by render_drawn([(f0, f1)]) -> {(f0, f1): mp4}, one join with the
     narration and burned captions. -> the joined mp4 (build/_assembly/joined.mp4)."""
@@ -330,10 +341,20 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
     joined = wd / "joined.mp4"
     vf = f"fps={FPS},format=yuv420p" + (f",ass='{_ffpath(ass)}'" if n else "")
     t1 = time.time()
-    media.ff("-f", "concat", "-safe", 0, "-i", lst, "-i", pub / (data.get("audio") or "voice.wav"), "-map", "0:v", "-map", "1:a",
-             "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k",
+    # 2026-12-10 (owner: Nvidia rebuild showed the wrong picture at 0:40, frozen): the concat DEMUXER dropped 2453 frames where
+    # Remotion pieces (1/90000, yuvj420p) met FFmpeg pieces (1/15360, yuv420p), so pictures ran up to 30 s ahead of the voice.
+    # The concat FILTER decodes every piece and restamps each frame by its count: frame N is always at N/30 s.
+    ins, chains = [], []
+    for i, f in enumerate(order):
+        ins += ["-i", f]
+        chains.append(f"[{i}:v]settb=1/{FPS},setpts=N/({FPS}*TB),format=yuv420p,setsar=1[p{i}]")
+    k = len(order)
+    flt = ";".join(chains) + ";" + "".join(f"[p{i}]" for i in range(k)) + f"concat=n={k}:v=1:a=0,{vf}[v]"
+    media.ff(*ins, "-i", pub / (data.get("audio") or "voice.wav"), "-filter_complex", flt, "-map", "[v]", "-map", f"{k}:a",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k",
              "-t", f"{total:.3f}", "-movflags", "+faststart", joined, timeout=7200)
-    if abs(media.dur(joined) - total) > 1.0: raise RuntimeError(f"joined video is {media.dur(joined):.1f}s, expected {total:.1f}s")
+    vdur = video_secs(joined)   # the VIDEO stream: the container's length follows the audio and hid the dropped frames
+    if abs(vdur - total) > 1.0: raise RuntimeError(f"joined video stream is {vdur:.1f}s, expected {total:.1f}s")
     log(f"  one FFmpeg join + {n} caption event(s) burned in {time.time() - t1:.0f}s")
     return joined
 

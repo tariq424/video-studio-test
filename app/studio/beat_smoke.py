@@ -23,6 +23,10 @@ CATALOG = {
                     "camera_moves.drift: the move never stops; the hold move travels"),
     "source-jump": ("2026-12-10 Nvidia explainer 0:30, 1:51, 8:16, 9:48, 10:04, 13:08: our excerpt crossed the source's own edit",
                     "cutting.split(clip_cuts): the piece moves inside one source shot, else is split at the edit with our transition"),
+    "av-drift": ("2026-12-10 Nvidia rebuild: the video stream was 23 s shorter than the voice, so pictures ran ahead of the narration "
+                 "(wrong shot frozen at 0:40)", "concat filter restamps every frame; checked on the finished file (av_drift)"),
+    "head-cut": ("2026-12-10 Nvidia 6:00: a close-up of a speaker at a podium showed only his chest (Haar missed the face)",
+                 "YuNet face box keeps every head in frame; tall pictures with no face found keep their top (camera_moves)"),
     "silent-hook": ("2026-12-10 Nvidia explainer: 16.7 s of silence at the start (music-only cold open, mixed only after render)",
                     "7 s fast-cut cold open, hook cue from frame 0, whoosh/impact hits; checked on the finished file (silent_hook)"),
     "short-crop": ("2026-12-05 'look at how badly the shorts are clipped': a wide source clip cropped down the middle of the tall "
@@ -557,6 +561,22 @@ def _frames(mp4, start=0, end=None):
         prev = g; n += 1
     cap.release()
     return diffs, lumas
+
+
+def av_drift(mp4, log=print, most=0.5):
+    """The finished file's video stream is as long as its audio (within `most` s). -> the gap in s (0.0 when fine/unknown)."""
+    try:
+        from . import ffassembly, media
+        import subprocess
+        v = ffassembly.video_secs(mp4)
+        o = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration",
+                            "-of", "csv=p=0", str(mp4)], capture_output=True, text=True, timeout=120).stdout.strip().strip(",")
+        a = float(o) if o and o != "N/A" else media.dur(mp4)
+    except Exception as e:
+        log(f"  av-drift check skipped ({str(e)[:100]})"); return 0.0
+    gap = abs(a - v) if v else 0.0
+    log(f"  smoke: [av-drift] video {v:.1f}s vs audio {a:.1f}s" if gap > most else "  smoke: picture and voice the same length")
+    return gap if gap > most else 0.0
 
 
 def silent_hook(mp4, log=print, secs=30.0, longest=1.5):

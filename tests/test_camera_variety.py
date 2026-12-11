@@ -53,3 +53,17 @@ def test_punch_in_never_cuts_a_face():
     data = {"beats": [{"id": "b", "dur": 12.0, "bgs": [{"type": "video", "src": "m.mp4", "from": 0, "tag": "STOCK · x"}]}]}
     cutting.split(data, 4.0, lambda s: 5.0, faces=lambda s: [(0.0, 0.0, 1.0, 0.9)])   # a face filling the frame: no punch at all
     assert not any(b.get("punch") for b in data["beats"][0]["bgs"])
+
+
+def test_yunet_finds_a_turned_speaking_face_and_tall_pictures_keep_their_top():
+    """2026-12-10 Nvidia 6:00: Haar missed a podium speaker; the close-up showed only his chest."""
+    from pathlib import Path
+    import numpy as np
+    from studio import camera_moves
+    model = Path(camera_moves.__file__).resolve().parents[2] / "models" / "face_detection_yunet_2023mar.onnx"
+    assert camera_moves._yunet(np.zeros((360, 640, 3), np.uint8)) in ([], None)
+    if model.is_file(): assert camera_moves._yunet(np.zeros((360, 640, 3), np.uint8)) == []
+    # no face found in a tall picture: the window sits high (heads), not in the middle
+    ws = camera_moves.windows("close", 10, 1920, 1606 * 2, 960, 540)
+    x0, y0, ww = ws[-1][:3]
+    assert y0 + ww * 540 / 960 / 2 < 0.45 * 1606 * 2

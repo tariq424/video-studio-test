@@ -28,7 +28,7 @@ FPS = 30
 XF = 14                      # dissolve frames (0.47 s at 30 fps)
 TAIL = 0.5                   # seconds a framed shot keeps playing under the next one (>= the dissolve)
 DEFAULT_FOCUS = (0.5, 0.45)
-VERSION = 7                  # 6 (2026-12-10): drift easing, no dead stops; 5 (2026-12-04): no depth mesh on faces, zoom capped by resolution; 4: sub-shots are Atlas plates; bump to invalidate cached renders when the maths changes (3: depth parallax, continuous paths)
+VERSION = 8                  # 8 (2026-12-10): YuNet faces + tall-picture headroom; 6 (2026-12-10): drift easing, no dead stops; 5 (2026-12-04): no depth mesh on faces, zoom capped by resolution; 4: sub-shots are Atlas plates; bump to invalidate cached renders when the maths changes (3: depth parallax, continuous paths)
 
 # (start width, end width) of the window as a fraction of the full frame; path type. Owner-approved values (spec 2.2).
 MOVES = {
@@ -120,6 +120,8 @@ def windows(move, n, img_w, img_h, W, H, focus=None, box=None, energy=1.0):
         w0, w1 = (hi, lo) if w0 > w1 else (lo, hi)
     if e > 1 and kind == "pan": w0 = w1 = max(0.45, w0 / e ** 0.35)   # a tighter window sweeps further across the picture
     fx, fy = focus or DEFAULT_FOCUS
+    if not box and not focus and img_h * W > img_w * H * 1.05:
+        fy = 0.35   # 2026-12-10: a picture taller than the frame with no face found: heads are near the top, never centre-crop them
     if box: fx, fy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     if kind == "whole": fx, fy, box = 0.5, 0.5, None   # (the picture was already fitted whole on a blurred canvas)
     MW, MH = 2 * W, 2 * H                         # the full-frame window in master pixels
@@ -329,6 +331,8 @@ def render_path(still, segs, out_mp4, focus=None, size=(1920, 1080), fps=FPS, bo
                 energy = float(config.load().get("camera_energy", 1.0) or 1.0)
             except Exception: pass
     fx, fy = focus or DEFAULT_FOCUS
+    if not box and not focus and img_h * W > img_w * H * 1.05:
+        fy = 0.35   # 2026-12-10: a picture taller than the frame with no face found: heads are near the top, never centre-crop them
     if box: fx, fy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     if dep is not None:
         dfoc = float(dep[min(mh - 1, int(fy * mh)), min(mw - 1, int(fx * mw))])
@@ -502,6 +506,20 @@ def _box_of(mask):
 _FACES = [None]
 
 
+def _yunet(small):
+    """Faces [(x, y, w, h), ...] in `small` by YuNet, [] when it sees none, None when the model can't run."""
+    import cv2
+    try:
+        model = Path(__file__).resolve().parents[2] / "models" / "face_detection_yunet_2023mar.onnx"
+        if not model.is_file(): return None
+        h, w = small.shape[:2]
+        det = cv2.FaceDetectorYN.create(str(model), "", (w, h), 0.6, 0.3, 50)
+        _, fs = det.detect(small)
+        return [] if fs is None else [tuple(float(v) for v in r[:4]) for r in fs if r[2] >= 0.03 * min(w, h)]
+    except Exception:
+        return None
+
+
 def faces_box(img):
     """Head-and-shoulders box around the faces in a picture (fractions), or None - for stills without a cut-out."""
     import cv2
@@ -513,9 +531,14 @@ def faces_box(img):
             _FACES[0] = reframe._cascade()
         if not _FACES[0]: return None
         h, w = img.shape[:2]; sc = 640 / max(h, w)
-        g = cv2.cvtColor(cv2.resize(img, (int(w * sc), int(h * sc))), cv2.COLOR_BGR2GRAY)
-        m = max(24, int(min(g.shape) * 0.06))
-        fs = _FACES[0].detectMultiScale(g, 1.1, 6, minSize=(m, m))
+        small = cv2.resize(img, (int(w * sc), int(h * sc)))
+        g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        # 2026-12-10 (owner, Nvidia 6:00 "head cutoff"): Haar missed a speaker with an open mouth and a turned head, so the
+        # close-up cut his head off. YuNet (already used by shots.py) finds it at 0.91; Haar is only the fallback.
+        fs = _yunet(small)
+        if not fs:   # YuNet unavailable or saw nothing: Haar may still find one
+            m = max(24, int(min(g.shape) * 0.06))
+            fs = _FACES[0].detectMultiScale(g, 1.1, 6, minSize=(m, m))
     except Exception:
         return None
     if len(fs) == 0: return None

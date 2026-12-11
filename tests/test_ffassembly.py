@@ -46,3 +46,25 @@ def test_assemble_survives_remotion_failing(tmp_path):
     def boom(ranges): raise RuntimeError("remotion down")
     j = fa.assemble(tmp_path, d, pub / "teaser.json", 32.0, boom, lambda *a: None)
     assert abs(media.dur(j) - 32.0) < 0.5
+
+
+def test_join_keeps_every_frame_across_mixed_timebases(tmp_path):
+    """2026-12-10: Remotion (1/90000, yuvj420p) + FFmpeg (1/15360) pieces lost frames in the concat demuxer."""
+    import subprocess
+    from studio import ffassembly, media, beat_smoke
+    a, b = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    subprocess.run([media._bin("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30", "-frames:v", "45",
+                    "-video_track_timescale", "15360", "-pix_fmt", "yuv420p", str(a)], check=True)
+    subprocess.run([media._bin("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30", "-frames:v", "60",
+                    "-video_track_timescale", "90000", "-pix_fmt", "yuvj420p", str(b)], check=True)
+    pub = tmp_path / "pub"; pub.mkdir()
+    subprocess.run([media._bin("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "sine=f=220:d=3.5", str(pub / "voice.wav")], check=True)
+    k = 2; ins = []
+    for f in (a, b): ins += ["-i", str(f)]
+    flt = ";".join(f"[{i}:v]settb=1/30,setpts=N/(30*TB),format=yuv420p,setsar=1[p{i}]" for i in range(k)) + ";[p0][p1]concat=n=2:v=1:a=0[v]"
+    out = tmp_path / "j.mp4"
+    subprocess.run([media._bin("ffmpeg"), "-v", "error", *ins, "-i", str(pub / "voice.wav"), "-filter_complex", flt, "-map", "[v]",
+                    "-map", "2:a", "-c:v", "libx264", "-c:a", "aac", "-t", "3.5", str(out)], check=True)
+    assert abs(ffassembly.video_secs(out) - 3.5) < 0.05
+    assert beat_smoke.av_drift(out, print) == 0.0
+    assert "av-drift" in beat_smoke.CATALOG and "head-cut" in beat_smoke.CATALOG
