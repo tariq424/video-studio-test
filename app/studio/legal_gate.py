@@ -158,6 +158,10 @@ def _framed(cfg, pub, log):
         from . import camera_moves
         import hashlib
         try:
+            if cb.get("tail_of"):
+                # 2026-12-10 ($40 Trillion explainer 0:20): the last frame of a short clip continued as a still got pan moves -
+                # on a stat card that zoomed in 2x and cut the text off. A continued last frame stays whole and only eases in.
+                moves = ["whole"]   # the full frame, a 6% ease in
             img = pub / cb["src"]; secs = max(2.0, n + 0.3)
             segs = [(m, secs / len(moves)) for m in moves]
             key = hashlib.sha1(f"{cb['src']}|{b.get('id')}|{cb.get('from')}|{n:.2f}|{','.join(moves)}|v4".encode()).hexdigest()[:10]

@@ -67,3 +67,22 @@ def test_yunet_finds_a_turned_speaking_face_and_tall_pictures_keep_their_top():
     ws = camera_moves.windows("close", 10, 1920, 1606 * 2, 960, 540)
     x0, y0, ww = ws[-1][:3]
     assert y0 + ww * 540 / 960 / 2 < 0.45 * 1606 * 2
+
+
+def test_a_continued_last_frame_keeps_the_whole_frame(tmp_path, monkeypatch):
+    """2026-12-10 $40 Trillion 0:20: a stat card's last frame got pan moves - 2x zoom, text cut off."""
+    from pathlib import Path
+    legal_gate, camera_moves = lg, cm
+    got = {}
+    def fake(img, segs, out, **k):
+        got["segs"] = segs; Path(out).parent.mkdir(parents=True, exist_ok=True); Path(out).write_bytes(b"x" * 20000); return out
+    monkeypatch.setattr(camera_moves, "render_path", fake)
+    pub = tmp_path / "public"; (pub / "img").mkdir(parents=True)
+    from PIL import Image
+    Image.effect_noise((640, 360), 60).convert("RGB").save(pub / "img" / "tail_s0_0.jpg")
+    go = legal_gate._framed({}, pub, lambda m: None)
+    cb = {"type": "image", "src": "img/tail_s0_0.jpg", "tail_of": "vid/s0_0.mp4", "from": 10.9}
+    go(cb, {"id": "s0"}, 11.0, ["pan-lr", "pan-rl"])
+    assert [m for m, _ in got["segs"]] == ["whole"]
+    ws = camera_moves.windows("whole", 10, 3840, 2160, 1920, 1080)
+    assert min(w[2] for w in ws) >= 0.93 * 3840 - 1
