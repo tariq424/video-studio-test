@@ -25,7 +25,9 @@ MARGIN_S = 1.0        # a drawing's entrance / exit around its stretch
 MIN_PLAIN_S = 4.0
 PLAIN_MAX_S = 45.0    # one FFmpeg cut covers at most this much (they run side by side)     # a plain stretch shorter than this stays in Remotion (a Remotion piece start costs ~3-5 s)
 SEAM_STYLES = ["zoom", "whip", "rotate", "flash", "slide", "dissolve"]
-XFADE = {"dissolve": "fade", "zoom": "zoomin", "rotate": "fade", "whip": "slideleft", "slide": "slideup", "flash": "fadewhite"}
+# 2026-12-11 (job 20261211_021013): FFmpeg's zoomin / slide / fadewhite seams jump far harder than Teaser.tsx's (frame
+# differences up to 63 against Remotion's 6) and read as 31 flashes; every seam is a soft dissolve, as Remotion draws it.
+XFADE = {'dissolve': 'fade', 'zoom': 'fade', 'rotate': 'fade', 'whip': 'fade', 'slide': 'fade', 'flash': 'fade'}
 
 
 # ---------------------------------------------------------------- the timeline
@@ -326,10 +328,10 @@ def video_secs(mp4):
         return 0.0
 
 
-def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda: False, workers=3):
+def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda: False, workers=3, pub=None, wd=None):
     """Cut the explainer: plain pieces by FFmpeg, drawn pieces by render_drawn([(f0, f1)]) -> {(f0, f1): mp4}, one join with the
     narration and burned captions. -> the joined mp4 (build/_assembly/joined.mp4)."""
-    job = Path(job); pub = job / "build" / "public"; wd = job / "build" / "_assembly"; wd.mkdir(parents=True, exist_ok=True)
+    job = Path(job); pub = Path(pub or job / "build" / "public"); wd = Path(wd or job / "build" / "_assembly"); wd.mkdir(parents=True, exist_ok=True)
     ps = pieces(data, total)
     nplain = sum(1 for p in ps if p[2] == "plain"); plain_s = sum(b - a + 1 for a, b, k in ps if k == "plain") / FPS
     log(f"Assembly: {len(ps)} piece(s) - {nplain} plain cut by FFmpeg ({plain_s / 60:.1f} min), "
@@ -399,9 +401,9 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
 
 
 def portal_box(aspect):
-    """Background.tsx portalBox (wide frame): -> (bw, bh, left, top) in pixels, even sizes."""
-    asp = float(aspect or 0) or 16 / 9
-    bw = min(W * 0.78, H * 0.78 * asp); bh = bw / asp
+    """Background.tsx portalBox: -> (bw, bh, left, top) in pixels, even sizes (a tall Short: 90% wide, at most 60% high)."""
+    asp = float(aspect or 0) or 16 / 9; tall = H > W
+    bw = min(W * (0.9 if tall else 0.78), H * (0.6 if tall else 0.78) * asp); bh = bw / asp
     bw, bh = int(bw) // 2 * 2, int(bh) // 2 * 2
     return bw, bh, (W - bw) // 2, int((H - bh) / 2 - round(H * 0.03))
 

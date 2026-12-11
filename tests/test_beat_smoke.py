@@ -245,3 +245,21 @@ def test_face_rule_never_empties_a_slot(tmp_path, monkeypatch):
     bgs = b["bgs"]
     assert not any(bg.get("type") == "hole" for bg in bgs) and bgs[0]["from"] == 0.0 and bgs[-1]["src"] == "media/fb/x.mp4"
     assert max(bgs[i + 1]["from"] - bgs[i]["from"] for i in range(len(bgs) - 1)) <= legal_gate.FILL_MAX + 0.01
+
+
+def test_captions_changing_on_a_still_are_not_stutter_but_real_repeats_are(tmp_path):
+    """2026-12-11: karaoke captions changing on a still camera move read as 28-60% stutter and as flashes; the scan now
+    ignores the caption band. 24 fps footage padded to 30 (every 5th frame repeated) is still caught."""
+    from app.studio import beat_smoke as bs, media
+    cap = tmp_path / "cap.mp4"
+    media.ff("-f", "lavfi", "-i", "color=c=0x406080:s=1920x1080:r=30", "-t", 4,
+             "-vf", "drawbox=x=400:y=950:w=800:h=80:c=white@1:t=fill:enable='lt(mod(n,9),3)'",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", cap)
+    d, _ = bs._frames(cap)
+    assert bs.stutter(d[30:]) == 0.0
+    assert not [p for p in bs.measure(d, [100.0] * len(d), 0, len(d), {"type": "video"}) if p[0] in ("flash", "stutter")]
+    rep = tmp_path / "rep.mp4"
+    media.ff("-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24", "-t", 4, "-vf", "fps=30",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", rep)
+    d, _ = bs._frames(rep)
+    assert bs.stutter(d[30:]) >= 0.10

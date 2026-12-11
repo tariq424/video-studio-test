@@ -548,6 +548,17 @@ def measure(diffs, lumas, a, e, bg):
     return probs
 
 
+def _no_captions(g):
+    """The frame without its caption / icon band. 2026-12-11 (job 20261211_021013): burned karaoke captions change a word's
+    colour on an otherwise still picture, and the scan read that as stutter (28-60% on camera moves measuring 0-2% without
+    captions) and the page turns as flashes. Wide: the bottom 30% (captions + emoji); tall: 62-94% of the height."""
+    h, w = g.shape[:2]
+    if h > w:
+        import numpy as np
+        return np.concatenate([g[: int(h * 0.62)], g[int(h * 0.94):]], axis=0)
+    return g[: int(h * 0.70)]
+
+
 def _frames(mp4, start=0, end=None):
     """-> (diffs, lumas): mean absolute difference to the previous frame and mean brightness, per frame (160x90 grey)."""
     import cv2, numpy as np
@@ -558,7 +569,8 @@ def _frames(mp4, start=0, end=None):
         ok, fr = cap.read()
         if not ok: break
         # float: a slow camera move changes each frame by a fraction of a grey level - rounded to whole levels it read as frozen
-        g = cv2.resize(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32), (160, 90), interpolation=cv2.INTER_AREA)
+        g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        g = cv2.resize(_no_captions(g), (160, 90), interpolation=cv2.INTER_AREA)
         diffs.append(0.0 if prev is None else float(np.abs(g - prev).mean()))
         lumas.append(float(g.mean()) if g.max() < 40 else 255.0)   # 'black' = dark AND nothing lit (a dark neon scene is not black)
         # 2026-12-10: "prev = g; n += 1" had slid into the comment above (474f7be, 12-05): every diff was 0, so the flash and
