@@ -136,6 +136,7 @@ def render(spec, secs, w, h, out, log=print, picture=None):
 
 
 def make(cfg, vo, secs, w, h, work, log=print, llm=None, key="physics", picture=None, brief=""):
+    from .made_with import note as _made; _made("Rapier physics", f"brief: {brief}" if brief else f"narration: {vo}")
     """The rung: -> (clip | None, why). Off with physics_react_on: false."""
     if not cfg.get("physics_react_on", True):
         return None, "skipped (physics_react_on off)"

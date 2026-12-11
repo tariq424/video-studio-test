@@ -275,6 +275,8 @@ def make(cfg, sd, sec, key, log, tag=None, ctx="", allow=None, claude=None):
     if claude is not None: cfg = dict(cfg, graphics_claude=claude)
     if c["template"]:
         try:
+            from .made_with import note as _made
+            _made("motion graphics", f"template {c['template']} for: {sec.get('vo') or sec.get('prompt') or ''} -> " + json.dumps(c["data"], ensure_ascii=False, default=str)[:700])
             render_template(cfg, sd, c["template"], c["data"], secs, out, log, tag=tag)
             if media.ok(out) and media.dur(out) >= 1:
                 return {"ok": True, "path": out, "how": f"template:{c['template']} ({c['how']})", "why": c["why"], "hard": False, "template": c["template"]}

@@ -197,6 +197,7 @@ def _blank(img_or_mp4, ffmpeg="ffmpeg"):
 
 
 def render(cfg, prompt, narration, out_mp4, width=1920, height=1080, duration=6.0, log=print, slot="beat", work=None, plate=None, plate_kind=None, backdrop=None):
+    from .made_with import note as _made; _made("STAGE scene", prompt if prompt == narration else f"{prompt} (narration: {narration})")
     """-> out_mp4 (Path) or None. Never raises."""
     t0 = time.time(); failed = None; gen = None; plate_path = back_path = None
     if plate_kind == "location":   # a place is the backdrop, never a board in the scene

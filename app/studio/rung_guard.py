@@ -244,7 +244,8 @@ def timed(call, secs, name, log, label):
             with _WLOCK:
                 _WATCH.pop(tid, None); _ABANDONED.discard(tid)
 
-    th = threading.Thread(target=work, name=f"rung-{name}", daemon=True)
+    from . import made_with
+    th = threading.Thread(target=made_with.run_in_copy(work), name=f"rung-{name}", daemon=True)   # the rung sees its prompt record
     th.start(); th.join(secs)
     if th.is_alive():
         with _WLOCK:

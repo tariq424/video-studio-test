@@ -514,6 +514,7 @@ def add_sound(mp4, secs, kind, cuts_json, log):
 
 
 def clip(cfg, work, vo, key, W, H, secs, log, images=None, job=None):
+    from .made_with import note as _made; _made("studio 3D model", f"narration: {vo}")
     """The whole rung for one line. -> (clip path, how) or (None, why)"""
     if not cfg.get("studio3d_on", True): return None, "3D studio off"
     if not vo: return None, "no narration"

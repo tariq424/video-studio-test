@@ -252,6 +252,7 @@ def _font(size, bold=False):
     return ImageFont.load_default()
 
 def headline_clip(text, kicker, out, secs, size=(1920, 1080)):
+    from .made_with import note as _made; _made("headline card text", f"{kicker} {text}".strip())
     """Last-resort visual for a subject-locked long-video shot: a dark headline card with a slow drift (drawn here, never by an
     image model, so it can't show the wrong subject)."""
     if media.ok(out): return out

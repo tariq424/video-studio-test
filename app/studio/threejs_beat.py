@@ -99,6 +99,7 @@ def make(cfg, vo, secs, w, h, work, log=print, llm=None, key="t3d", brief=""):
         key = f"{key}_{hashlib.sha1(brief.encode('utf-8')).hexdigest()[:6]}"
     spec, why = spec_for(cfg, vo, secs, log, llm, key, brief)
     if not spec: return None, why
+    from .made_with import note as _made; _made("three.js", (f"brief: {brief} -> " if brief else f"narration: {vo} -> ") + "scene: " + json.dumps(spec, ensure_ascii=False)[:900])
     d = Path(work) / "threejs"; d.mkdir(parents=True, exist_ok=True)
     clip, why = render(spec, secs, w, h, d / f"{key}.mp4", log)
     if clip:

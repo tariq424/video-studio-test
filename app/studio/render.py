@@ -144,6 +144,7 @@ def _do_presenter_inner(job, plan, cfg, wg, log, stop):
         else: log(f"Presenter {key}: failed, section will run without presenter")
 
 def _still(cfg, wg, log, prompt, out, seed, stop, tag):
+    from .made_with import note as _made; _made("WanGP still", prompt)
     last_issue = ""
     for t in range(3):
         r = wg.gen({"model_type": cfg["still_model"], "prompt": prompt + STYLE, "resolution": "1920x1088",

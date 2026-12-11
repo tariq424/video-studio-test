@@ -222,6 +222,7 @@ def _lint_errors(proj):
 
 
 def make(cfg, vo, secs, w, h, work, log=print, llm=None, key="hf"):
+    from .made_with import note as _made; _made("HyperFrames", f"narration: {vo}")
     """-> (clip path | None, why). The script model writes the composition (one retry with the renderer's complaints), the
     pinned CLI lints and renders it locally."""
     why = available(log)

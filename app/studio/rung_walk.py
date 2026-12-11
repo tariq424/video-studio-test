@@ -254,6 +254,8 @@ def slot_illustration(ctx):
     return opts[0] if opts else None
 
 
+from . import made_with
+
 REBRIEF = {"blender", "threejs", "physics_react"}   # the 3D rungs the Director writes an engine brief for (engine_prompt)
 
 
@@ -272,6 +274,7 @@ def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guar
 
         def one(name=name):
             for go in (1, 2):
+                made_with.begin()   # owner 2026-12-11: the exact prompt that made the picture, under the beat
                 try:
                     status, why, payload = attempt(name)
                 except Exception as e:
@@ -308,6 +311,13 @@ def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guar
                                 continue
                 if ctx is not None:
                     ctx.pop("engine_feedback", None)
+                made = made_with.take()
+                if status == "fired":
+                    if not made and isinstance(payload, dict):
+                        made = " ".join(str(payload.get("prompt") or payload.get("brief") or "").split())
+                        made = f"[{name}] {made}" if made else ""
+                    made_with.keep(slot_id, made or f"[{name}] {why} (no prompt: not generated from text)")
+                    log(f"  {slot_id}: {name}: made with: {made or why + ' (no prompt: not generated from text)'}")
                 return status, why, payload
         res, off = rung_guard.run(guard, name, one, lambda r: r[0], lambda r: r[1], log, f"  {slot_id}: ", stop)
         if off:

@@ -56,7 +56,9 @@ def run(cfg, route, desc, aspect, out, log, image=None, timeout=None):
     if _paused.get(route, 0) > time.time():
         log(f"  {route} skipped (paused after repeated timeouts, {(_paused[route] - time.time()) / 60:.0f} min left)"); return None
     from . import people
-    desc = people.policy_safe(desc)   # owner 2026-12-10: AI pictures of people stay within the content policy (every route)
+    desc = people.policy_safe(desc)
+    from .made_with import note as _made; _made(f"{route}" + (" + seed picture" if image else ""), desc)   # the exact text sent (owner 2026-12-11)
+    # owner 2026-12-10: AI pictures of people stay within the content policy (every route)
     cmd = [sys.executable, "-m", "studio.routelib.run_route", route, "--desc", str(desc)[:1500], "--aspect", aspect, "--out", str(out)]
     if image: cmd += ["--image", str(image)]
     env = dict(os.environ, VS_MEDIA_DATA=str(d), PYTHONIOENCODING="utf-8")

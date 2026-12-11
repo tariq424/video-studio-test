@@ -56,6 +56,7 @@ def _loaded(page, timeout):
 
 
 def generate(cfg, prompt, log=None, timeout=900):
+    from .made_with import note as _made; _made("World Labs Marble", prompt)
     """-> the new world's URL. Raises when the page has no prompt box, the account is out of generations, or it times out."""
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:

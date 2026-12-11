@@ -44,6 +44,7 @@ def _slug_words(u):
 
 # ------------------------------------------------------------------ sources
 def pexels(q, orient, log, want_long_side):
+    from .made_with import note as _made; _made("stock search", q)
     key = _keys().get("PEXELS_API_KEY")
     if not key: return []
     r = _get("https://api.pexels.com/videos/search", log, {"query": q, "orientation": orient, "per_page": 12, "size": "medium"}, {"Authorization": key})

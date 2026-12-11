@@ -215,3 +215,13 @@ def place(cfg, beats, extras, wd, log=print):
         how = "shared words"
     log(f"  flow place: {len(out)} of {len(extras)} picture(s) placed ({how})")
     return out
+
+
+def sent_prompt(job, key):
+    """owner 2026-12-11: the exact text this beat's (or reference sheet's) picture was made from in a Flow batch, or ''."""
+    for f in sorted((Path(job) / "build").glob("*/batch.json")) + sorted((Path(job) / "short").glob("*/batch.json")):
+        try: beats = json.loads(f.read_text(encoding="utf-8")).get("beats") or []
+        except (OSError, ValueError): continue
+        for b in beats:
+            if isinstance(b, dict) and b.get("id") == key and b.get("prompt"): return str(b["prompt"])
+    return ""

@@ -132,6 +132,9 @@ def clips_made(job):
 def premade(work):
     """-> (clip, still, why) of what this beat's folder already holds, or None."""
     work = Path(work)
+    pf = work / "grok_prompt.txt"   # owner 2026-12-11: the prompt that made the premade media, shown with the beat
+    if pf.is_file() and ((work / "grok_fit.mp4").is_file() or (work / "grok_fit.jpg").is_file()):
+        from .made_with import note as _made; _made("Grok", pf.read_text(encoding="utf-8"))
     clip, still = work / "grok_fit.mp4", work / "grok_fit.jpg"
     if clip.is_file() and clip.stat().st_size > 10000:
         return clip, (still if still.is_file() else None), "Grok clip (premade)"
@@ -158,6 +161,9 @@ def make(cfg, job, bid, prompt, work, log, W=W, H=H, seed=None, premade_only=Fal
     if not cfg.get("grok_rung_on", True):
         return None, None, "the Grok rung is off (grok_rung_on)"
     work = Path(work); work.mkdir(parents=True, exist_ok=True)
+    if prompt and not premade_only:
+        try: Path(work).mkdir(parents=True, exist_ok=True); (Path(work) / "grok_prompt.txt").write_text(str(prompt), encoding="utf-8")
+        except OSError: pass
     got = premade(work)
     if got: return got
     if premade_only:

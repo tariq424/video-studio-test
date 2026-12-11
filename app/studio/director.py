@@ -338,20 +338,24 @@ def route_plan(job, plan, cfg, log, stop=lambda: False, kind="short", split=Fals
     return plan
 
 
-def provenance(job, kind, bid, role, rung, assets, log):
+def provenance(job, kind, bid, role, rung, assets, log, made=None):
+    """made: the exact prompt that made the picture (made_with; owner 2026-12-11), kept with the beat and printed."""
+    from . import made_with
+    made = made if made is not None else made_with.pop(bid)
     path = Path(job) / ("short" if kind == "short" else "build") / "provenance.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     with _WRITE_LOCK:
         records = _read(path, {})
-        records[bid] = {"role": role, "rung": rung, "assets": assets}
+        records[bid] = {"role": role, "rung": rung, "assets": assets, **({"made_with": made} if made else {})}
         _save(path, records)
-    log(f"PROVENANCE {kind} {bid}: role={role}; rung={rung}; assets={json.dumps(assets)}")
+    log(f"PROVENANCE {kind} {bid}: role={role}; rung={rung}; assets={json.dumps(assets)}" + (f"; made with: {made}" if made else ""))
     if rung != "stock_exchange":   # owner 2026-12-10: a beat stock could not fill is asked of Muse with the job's one batch
         try:
             from . import stock_exchange
             stock_exchange.note(job, kind, bid, rung, log)
         except Exception:
             pass
+    return made
 
 
 def template_clip(ctx, name):
@@ -539,6 +543,8 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
                 if not pic:
                     return "skipped", "no Flow batch picture for this beat", None
                 from . import flow_batch
+                from .made_with import note as _made
+                _made("Flow batch", flow_batch.sent_prompt(job, bid) or section.get("template_prompt") or "")
                 clip = flow_batch.clip_for(pic)
                 if clip:
                     r = rung_walk._fire_picture(ctx, "flow_batch", clip, pic, "Flow Veo clip (camera move)")
@@ -615,7 +621,9 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
             output[bid] = [item]; assets = [rel]; picks[bid] = []
         role = section["director"]["role"]
         chains[bid] = {"vo": vo, "uses": [rung], "chain": attempts, "role": role}
-        provenance(job, "short", bid, role, rung, assets, log)
+        made = provenance(job, "short", bid, role, rung, assets, log)
+        if made and output.get(bid):
+            for it in output[bid]: it["made_with"] = made
         _save(sd / "fallback.json", output)
         _save(sd / "stock" / "pick.json", picks)
         folder = sd / "fallback"; folder.mkdir(exist_ok=True)
@@ -642,7 +650,8 @@ def _finish_long(job, visual, bid, rung, log, save, plan):
     assets = _long_assets_of(job, visual)
     with _WRITE_LOCK:
         visual["director_rung"] = rung
-        provenance(job, "long", bid, visual["director"]["role"], rung, assets, log)
+        made = provenance(job, "long", bid, visual["director"]["role"], rung, assets, log)
+        if made: visual["made_with"] = made
         if save: save(plan)
 
 
@@ -1104,6 +1113,10 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                         return "skipped", f"{ent['id']}: this beat's shot is about something else ({shot[:60]})", None
                     ang = roadmap.angle(rm, bid) if rm else None   # the roadmap's angle (they rotate: a new shot each time)
                     pic, key = asset_bible.angle_file(job, ent, ang), f"{ent['id']}@{ang or 'main'}"
+                    from .made_with import note as _made
+                    _made(f"Asset Bible {ent['id']}", (ent.get("credit") and f"real picture: {ent['credit']}")
+                          or flow_batch.sent_prompt(job, ent["id"] if not ang or ang == "main" else f"{ent['id']}__{ang}")
+                          or flow_batch.sent_prompt(job, ent["id"]) or f"reference look: {ent.get('look') or ''}")
                     # test 2026-12-02: the data center still ran 30 s across s0_0, s1_0, s1_1 and Eisman's 30 s across s2_1..s4_0,
                     # while Flow's 7 new pictures for those beats were thrown away. The still is not shown twice in a row, and
                     # once it has been shown enough the beat's own Flow picture (same look, new shot) goes first.
@@ -1137,6 +1150,8 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                     pic = flow_pics.get(bid)
                     if not pic:
                         return "skipped", "no Flow batch picture for this beat", None
+                    from .made_with import note as _made
+                    _made("Flow batch", flow_batch.sent_prompt(job, bid) or visual.get("template_prompt") or "")
                     clip = flow_batch.clip_for(pic)   # owner 2026-12-06: a Veo orbit / rise, its poster frame checked first
                     if clip:
                         r = rung_walk._fire_picture(ctx, "flow_batch", clip, pic, "Flow Veo clip (camera move)")

@@ -31,6 +31,8 @@ def lookup(job, kind="long"):
     ig = sorted((job / "imagegen").glob("*.prompt.txt"), key=lambda p: p.stat().st_mtime, reverse=True) if (job / "imagegen").is_dir() else []
     for bid, rec in prov.items():
         rec = rec or {}
+        if rec.get("made_with"):   # owner 2026-12-11: the exact text the engine was sent, recorded when the rung fired
+            out[bid] = {"prompt": str(rec["made_with"]).strip()[:3000], "by": f"made with ({rec.get('rung') or 'picture'})"}; continue
         if FOOTAGE.search(str(rec.get("rung") or "")):   # real footage: no prompt made it
             out[bid] = {"prompt": "", "by": str(rec.get("rung"))}; continue
         for a in rec.get("assets") or []:

@@ -63,6 +63,7 @@ def _count(job):
 
 
 def generate(cfg, prompt, out, aspect, log, tag="cloud", job=None):
+    from .made_with import note as _made; _made("cloud still", prompt_text(prompt, aspect))
     """One cloud still -> {"ok", "provider", "why", "tries"}. Never raises; each provider gets "cloud_timeout" seconds.
     job: the job folder (attempts logged to cloud_log.jsonl; "cloud_max_per_job" caps attempts per video)."""
     if not cfg.get("cloud_on", True): return {"ok": False, "provider": None, "why": "cloud stills off", "tries": []}

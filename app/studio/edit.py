@@ -375,14 +375,18 @@ def _vis_source(v):
     if not v:
         return ""
     v = _stock_plain(v)
+    if v.get("stock") and v.get("made_with"):
+        return _planned({"stock": v["stock"]}) + " · made with: " + str(v["made_with"])[:400]
     if v.get("stock"):   # owner 2026-11-29: a stock / source clip won; the plan's AI prompt was only its search
         return _planned({"stock": v["stock"]}) + (f" · searched for: {str(v['prompt'])[:100]}" if v.get("prompt") else "")
     t = str(v.get("type") or v.get("kind") or "")
     lab = {"photo": "Photo", "image": "Image", "video": "Video", "chart": "Chart", "graphic": "Graphic",
            "generated": "AI image", "still": "AI image", "layers": "Layered image"}.get(t, t or "Picture")
     bits = [lab]
-    if v.get("prompt"):
-        bits.append("prompt: " + str(v["prompt"])[:120])
+    if v.get("made_with"):   # owner 2026-12-11: what actually made the picture, not the plan's idea for it
+        bits.append("made with: " + str(v["made_with"])[:400])
+    elif v.get("prompt"):
+        bits.append("planned prompt: " + str(v["prompt"])[:120])
     src = v.get("src") or v.get("file") or v.get("img") or ""
     if src:
         bits.append(Path(str(src)).name)

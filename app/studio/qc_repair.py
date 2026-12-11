@@ -263,6 +263,8 @@ def join_clips(clips, need, W, H, out, fps=30):
 def _gen_image(ctx, text, key, cfg):
     from . import imagegen
     res = imagegen.generate_many(cfg, ctx["job"], {"vo": text}, key, ctx["log"], aspect="9:16" if ctx["vert"] else "16:9")
+    if res:
+        from .made_with import note as _made; _made(f"AI image ({imagegen.last_site()})", res[0][1] or text)
     return (Path(res[0][0]), imagegen.last_site()) if res else (None, None)
 
 
@@ -441,6 +443,7 @@ def _rung_unreal(ctx):
         spec["template"] = "T_DataWall"
         ctx["log"](f"    route/plan descent path on T_DataWall ({len(path)} published points)")
     out = ctx["work"] / f"{ctx['key']}_unreal.mp4"
+    from .made_with import note as _made; _made("Unreal", json.dumps({k: spec[k] for k in spec if k != "path"}, ensure_ascii=False)[:600])
     clip = unreal_mrq.render_beat(spec, out, cfg=ctx["cfg"], log=ctx["log"])
     return _checked(ctx, clip, "Unreal MRQ") if clip else (None, None, "Unreal MRQ produced nothing")
 

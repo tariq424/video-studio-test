@@ -268,6 +268,8 @@ def ready(cfg, job, kind, bid, log=print):
             log(f"  {bid}: Muse's answer {res.get('status')}{'' if res.get('status') != 'delivered' else ' - ' + close.get('error', '')}; the ladder goes on")
             return None
         log(f"  {bid}: Muse's stock clip is here ({res.get('source')}, {res.get('licence')})")
+        from .made_with import note as _made
+        _made("Koda stock request", f"{e.get('ask') or e.get('query') or ''} -> {res.get('page_url') or res.get('source') or 'delivered clip'}")
         return Path(e["target_path"]), res
     except Exception as x:
         log(f"  {bid}: Muse's results not read ({type(x).__name__}: {str(x)[:80]})")
@@ -484,7 +486,9 @@ def apply_job(cfg, job, items, log=print):
             prov = director._read(job / ("short" if k == "short" else "build") / "provenance.json", {})
             role = (prov.get(entry["beat"]) or {}).get("role") or "context"
             director.provenance(job, "short" if k == "short" else "long", entry["beat"], role, "stock_exchange",
-                                [str(Path(entry["target_path"]).relative_to(job)).replace("\\", "/")], log)
+                                [str(Path(entry["target_path"]).relative_to(job)).replace("\\", "/")], log,
+                                made=f"[koda] {entry.get('ask') or entry.get('query') or ''} -> {(res or {}).get('page_url') or 'delivered clip'}"
+                                     if isinstance(res, dict) else f"[koda] {entry.get('ask') or entry.get('query') or ''}")
         except Exception as e:
             log(f"  provenance for {entry['beat']} not written ({str(e)[:80]})")
     return len(items)
