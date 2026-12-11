@@ -508,6 +508,24 @@ def _render_props(job, cfg, log, stop):
     return camera_moves.render_props(pub, cfg, log, stop) if camera_moves.mode(cfg) == "framed" else pub / "teaser.json"
 
 
+def drawn_setup(job, cfg, log, stop=lambda: False):
+    """The explainer's drawn pieces: -> (timeline for the join, Remotion props without captions / label / bar, total,
+    render(ranges) -> {(a, b): mp4} that draws them with Remotion - called in the PLAN stage only)."""
+    from . import short
+    job = Path(job); pf = Path(_render_props(job, cfg, log, stop))
+    data = json.loads(pf.read_text(encoding="utf-8")); total = float(data["total"])
+    nocap = pf.with_name("teaser_render_nocap.json")
+    nocap.write_text(json.dumps(dict(data, captions=False, tag="", progress=False), ensure_ascii=False), encoding="utf-8")
+    def render(ranges):
+        rdir = short._ensure_remotion(log); tmp = job / "build" / "_predrawn" / "_drawing.mp4"; tmp.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [short._npx(), "remotion", "render", "src/Root.tsx", "Teaser", str(tmp), f"--public-dir={job / 'build' / 'public'}",
+               f"--props={nocap}", *short.render_flags(cfg, log, job), f"--jpeg-quality={int(cfg.get('remotion_jpeg_quality', 90))}",
+               f"--x264-preset={cfg.get('remotion_x264_preset', 'veryfast')}", "--crf=16", "--log=info", f"--gl={short._gl(cfg)}"]
+        return _render_chunked(job, cfg, log, stop, rdir, tmp, total, max(1, parallel_parts(cfg, 9999)), cmd,
+                               cdir=job / "build" / "_chunks_drawn", only=ranges)
+    return data, nocap, total, render
+
+
 def camera_moves_mode(cfg):
     from . import camera_moves
     return camera_moves.mode(cfg)
@@ -532,27 +550,27 @@ def render(job, plan, cfg, meta, log, stop=lambda: False, out_name=None):
            "--crf=16", "--log=info", f"--gl={short._gl(cfg)}"]
     if cfg.get("long_assembly", "ffmpeg") == "ffmpeg":
         # owner 2026-12-10 (plan items 16-20): FFmpeg cuts the plain stretches, Remotion only draws what must be drawn
+        # owner 2026-12-11: "Do not let Remotion touch the timeline during Assembly. FFmpeg should just be gluing pre-made
+        # clips." The drawn pieces were rendered at the end of planning (premake.run_long -> ffassembly.predraw); here they
+        # are only read from disk, and a missing one is cut by FFmpeg from its pictures. Remotion is not started.
         try:
             from . import ffassembly
             t_a = time.time()
-            pf = Path(next(a.split("=", 1)[1] for a in cmd if a.startswith("--props=")))
-            data = json.loads(pf.read_text(encoding="utf-8")); data["captions"] = False
-            nocap = pf.with_name("teaser_render_nocap.json"); nocap.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            dcmd = [f"--props={nocap}" if a.startswith("--props=") else a for a in cmd]
-            def drawn(ranges):
-                return _render_chunked(job, cfg, log, stop, rdir, tmp, total, max(1, parallel_parts(cfg, 9999)), dcmd,
-                                       cdir=job / "build" / "_chunks_drawn", only=ranges)
-            joined = ffassembly.assemble(job, data, nocap, total, drawn, log, stop)
+            data, nocap, _, _ = drawn_setup(job, cfg, log, stop)
+            joined = ffassembly.assemble(job, data, nocap, total, ffassembly.from_plan(data, job / "build" / "_predrawn", log),
+                                         log, stop, frame=(W, H))
             if final.exists(): final.unlink()
             media.ff("-i", joined, "-c", "copy", "-movflags", "+faststart", final)
             if not out_name: _srt_and_description(job, plan, meta, o, slug, log)
             log(f"FINAL: {final} ({media.dur(final) / 60:.1f} min, assembled in {(time.time() - t_a) / 60:.1f} min)")
             return final
-        except RuntimeError as e:
-            if "cancelled" in str(e): raise
-            log(f"  FFmpeg assembly failed ({' '.join(str(e).split())[:240]}); Remotion renders the whole video")
         except Exception as e:
-            log(f"  FFmpeg assembly failed ({type(e).__name__}: {' '.join(str(e).split())[:240]}); Remotion renders the whole video")
+            if "cancelled" in str(e): raise
+            why = f"{type(e).__name__}: {' '.join(str(e).split())[:240]}"
+            if not cfg.get("assembly_remotion_fallback", False):   # owner 2026-12-11: no Remotion at assembly
+                log(f"  FFmpeg assembly failed ({why}); Remotion is not used at assembly - the job stops here for a postmortem")
+                raise RuntimeError(f"FFmpeg assembly failed: {why}")
+            log(f"  FFmpeg assembly failed ({why}); Remotion renders the whole video (assembly_remotion_fallback)")
     log(f"Rendering the explainer with Remotion ({total / 60:.1f} min of video)...")
     t_render = time.time()
     k = parallel_parts(cfg, total)

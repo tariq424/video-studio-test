@@ -93,3 +93,62 @@ def test_cutter_prefers_ffmpeg_8(monkeypatch):
     exe = fa.cutter(lambda *_: None)
     if exe: assert fa._version(exe) >= (8, 0)
     fa._CUTTER.clear()
+
+
+def _drawn_stub(tmp_path, calls):
+    """A stand-in for the plan stage's Remotion piece renderer: a red clip per range."""
+    def render(ranges):
+        calls.append(list(ranges)); out = {}
+        for a, b in ranges:
+            f = tmp_path / f"r_{a}_{b}.mp4"
+            media.ff("-f", "lavfi", "-i", f"color=c=red:s={fa.W}x{fa.H}:r=30", "-frames:v", b - a + 1, "-pix_fmt", "yuv420p", f)
+            out[(a, b)] = f
+        return out
+    return render
+
+
+def test_cards_are_drawn_in_the_plan_and_assembly_only_glues(tmp_path):
+    """owner 2026-12-11: 'Do not let Remotion touch the timeline during Assembly. FFmpeg should just be gluing pre-made clips.'"""
+    pub, d = _tl(tmp_path)
+    media.ff("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", 32, pub / "voice.wav")
+    calls = []; pre = tmp_path / "build" / "_predrawn"
+    fa.size(1920, 1080)
+    got = fa.predraw(d, 32.0, _drawn_stub(tmp_path, calls), pre, lambda *a: None)
+    assert got and len(calls) == 1 and set(got) == set(fa.drawn_pieces(d, 32.0))
+    fa.predraw(d, 32.0, _drawn_stub(tmp_path, calls), pre, lambda *a: None)
+    assert len(calls) == 1                                            # kept: a second plan pass draws nothing
+    lines = []
+    j = fa.assemble(tmp_path, d, pub / "teaser.json", 32.0, fa.from_plan(d, pre, lines.append), lines.append, frame=(1920, 1080))
+    assert abs(media.dur(j) - 32.0) < 0.5
+    assert any("taken from the plan stage" in l for l in lines)
+    (a, b), = [ab for ab in got][:1]
+    import cv2
+    cap = cv2.VideoCapture(str(j)); cap.set(cv2.CAP_PROP_POS_FRAMES, (a + b) // 2); ok, fr = cap.read(); cap.release()
+    assert ok and fr[300, 960][2] > 180 and fr[300, 960][1] < 80   # the pre-drawn (red) piece is in the video
+
+
+def test_a_changed_slice_is_not_taken_and_ffmpeg_cuts_its_pictures(tmp_path):
+    pub, d = _tl(tmp_path)
+    media.ff("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", 32, pub / "voice.wav")
+    pre = tmp_path / "pre"; fa.size(1920, 1080)
+    fa.predraw(d, 32.0, _drawn_stub(tmp_path, []), pre, lambda *a: None)
+    d2 = json.loads(json.dumps(d)); d2["beats"][1]["graphics"][0]["g"]["lines"] = ["Another card"]
+    lines = []
+    j = fa.assemble(tmp_path, d2, pub / "teaser.json", 32.0, fa.from_plan(d2, pre, lines.append), lines.append, frame=(1920, 1080))
+    assert abs(media.dur(j) - 32.0) < 0.5 and any("not pre-drawn in the plan" in l for l in lines)
+
+
+def test_the_join_draws_the_top_label_and_the_progress_bar(tmp_path):
+    """Teaser.tsx Tag + Progress were on Remotion frames only: FFmpeg pieces had neither."""
+    import cv2
+    pub, d = _tl(tmp_path)
+    media.ff("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", 32, pub / "voice.wav")
+    d = dict(d, tag="THE SHOW · CONDENSED"); d.pop("progress", None)
+    j = fa.assemble(tmp_path, d, pub / "teaser.json", 32.0, lambda r: {}, lambda *a: None, frame=(1920, 1080))
+    cap = cv2.VideoCapture(str(j)); frames = {}
+    for n in (30, 900):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, n); ok, fr = cap.read(); frames[n] = fr
+    cap.release()
+    gold = lambda fr, x: fr[4, x][2] > 200 and fr[4, x][1] > 150 and fr[4, x][0] < 120
+    assert gold(frames[900], 1600) and not gold(frames[30], 1600)   # the bar grows with the video
+    assert list((tmp_path / "build" / "_assembly").glob("tag_*.png"))

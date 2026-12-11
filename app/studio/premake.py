@@ -66,6 +66,11 @@ def run_long(job, plan, cfg, log, stop=lambda: False):
     explainer.build(job, plan, cfg, log, stop)
     pub = job / "build" / "public"
     if camera_moves.mode(cfg) == "framed": camera_moves.render_props(pub, cfg, log, stop)
+    if cfg.get("long_assembly", "ffmpeg") == "ffmpeg":   # owner 2026-12-11: the cards and drawings drawn now, not at assembly
+        from . import ffassembly
+        data, _, total, render = explainer.drawn_setup(job, cfg, log, stop)
+        ffassembly.size(explainer.W, explainer.H)
+        ffassembly.predraw(data, total, render, job / "build" / "_predrawn", log)
     made = files(job) - before
     tl = json.loads((pub / "teaser.json").read_text(encoding="utf-8"))
     man = _write(job, job / "build", plan, tl, made, time.time() - t0, "long")
@@ -82,6 +87,12 @@ def run_short(job, plan, cfg, log, stop=lambda: False):
     short.build(job, plan, cfg, log)
     pub = job / "short" / "public"
     if camera_moves.mode(cfg) == "framed": camera_moves.render_props(pub, cfg, log, stop)
+    if cfg.get("short_assembly", "ffmpeg") == "ffmpeg":   # owner 2026-12-11: the Short's cards drawn now, not at assembly
+        from . import ffassembly
+        data, _, total, render = short.drawn_setup(job, cfg, log, stop)
+        ffassembly.size(1080, 1920)
+        try: ffassembly.predraw(data, total, render, job / "short" / "_predrawn", log)
+        finally: ffassembly.size(1920, 1080)
     made = files(job) - before
     tl = json.loads((pub / "teaser.json").read_text(encoding="utf-8"))
     man = _write(job, job / "short", plan, tl, made, time.time() - t0, "short")

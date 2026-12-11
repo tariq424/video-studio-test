@@ -1765,6 +1765,25 @@ def _chrome_died(tail):
     return bool(re.search(r"Target closed|Protocol error|browser has disconnected|GPU process|Aw, Snap", blob, re.I))
 
 
+def drawn_setup(job, cfg, log, stop=lambda: False):
+    """The Short's drawn pieces (cards): -> (timeline for the join, Remotion props without captions / label / bar, total,
+    render(ranges) -> {(a, b): mp4} with Remotion - called in the PLAN stage only)."""
+    from . import camera_moves, explainer
+    job = Path(job); spub = job / "short" / "public"; tl = spub / "teaser.json"
+    pf = Path(camera_moves.render_props(spub, cfg, log, stop) if camera_moves.mode(cfg) == "framed" else tl)
+    data = json.loads(pf.read_text(encoding="utf-8")); total = float(data["total"])
+    nocap = spub / "teaser_ff_nocap.json"
+    nocap.write_text(json.dumps(dict(data, captions=False, tag="", progress=False), ensure_ascii=False), encoding="utf-8")
+    def render(ranges):
+        rdir = _ensure_remotion(log); tmp = job / "short" / "_predrawn" / "_drawing.mp4"; tmp.parent.mkdir(parents=True, exist_ok=True)
+        cmd = command_with_browser([_npx(), "remotion", "render", "src/Root.tsx", "Teaser", str(tmp), f"--public-dir={spub}",
+                                    f"--props={nocap}", *render_flags(cfg, log, job), "--jpeg-quality=95", "--crf=16", "--log=info",
+                                    f"--gl={_gl(cfg)}"], render_browser_args(cfg, log))
+        k = max(1, int(cfg.get("render_parallel", 3) or 1))
+        return explainer._render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=spub, cdir=job / "short" / "_chunks_drawn", only=ranges)
+    return data, nocap, total, render
+
+
 def render_browser_args(cfg, log=print):
     """Prefer installed Chrome, validated with ANGLE by smoke job 20261128_185230."""
     explicit = cfg.get("remotion_browser_executable")
@@ -1857,8 +1876,27 @@ def do_render(job, plan, cfg, meta, log, stop):
     # 3:53) while the explainer's pieces, side by side, do ~560. The Short now renders the same way: bundled once, cut into
     # render_parallel pieces, joined without re-encoding. If the pieces fail, the one-piece render below still runs.
     chunked = False
+    if cfg.get("short_assembly", "ffmpeg") == "ffmpeg":
+        # owner 2026-12-11: "Do not let Remotion touch the timeline during Assembly. FFmpeg should just be gluing pre-made
+        # clips." The cards were drawn in the plan stage (premake.run_short); FFmpeg cuts the rest and glues.
+        from . import ffassembly
+        try:
+            t_a = time.time()
+            sdata, snocap, _, _ = drawn_setup(job, cfg, log, stop)
+            joined = ffassembly.assemble(job, sdata, snocap, total, ffassembly.from_plan(sdata, job / "short" / "_predrawn", log), log,
+                                         stop, pub=job / "short" / "public", wd=job / "short" / "_assembly", frame=(1080, 1920))
+            shutil.copy2(joined, tmp); chunked = True
+            log(f"  Short glued by FFmpeg in {(time.time() - t_a) / 60:.1f} min (no Remotion at assembly)")
+        except Exception as e:
+            if "cancelled" in str(e): raise
+            why = f"{type(e).__name__}: {' '.join(str(e).split())[:240]}"
+            if not cfg.get("assembly_remotion_fallback", False):
+                raise RuntimeError(f"FFmpeg assembly of the Short failed: {why}")
+            log(f"  FFmpeg assembly failed ({why}); Remotion renders the Short (assembly_remotion_fallback)")
+        finally:
+            ffassembly.size(1920, 1080)
     k = int(cfg.get("render_parallel", 3) or 1) if cfg.get("short_render_parallel", True) else 1
-    if k > 1 and total >= float(cfg.get("short_parallel_min_secs", 60)):
+    if not chunked and k > 1 and total >= float(cfg.get("short_parallel_min_secs", 60)):
         from . import explainer
         spub = job / "short" / "public"
         try:

@@ -328,14 +328,22 @@ def video_secs(mp4):
         return 0.0
 
 
-def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda: False, workers=3, pub=None, wd=None):
-    """Cut the explainer: plain pieces by FFmpeg, drawn pieces by render_drawn([(f0, f1)]) -> {(f0, f1): mp4}, one join with the
-    narration and burned captions. -> the joined mp4 (build/_assembly/joined.mp4)."""
+def size(w, h):
+    """The frame every cut of this module makes (1920x1080 explainer, 1080x1920 Short)."""
+    global W, H
+    W, H = int(w), int(h)
+
+
+def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda: False, workers=3, pub=None, wd=None, frame=None):
+    """Glue the video: plain pieces cut by FFmpeg, drawn pieces from render_drawn([(f0, f1)]) -> {(f0, f1): mp4} (at assembly:
+    from_plan(), the pieces Remotion drew in the PLAN stage), one join with the narration, burned captions, the top label and
+    the progress bar. A piece that has no file is cut by FFmpeg from its plain pictures. -> the joined mp4."""
+    if frame: size(*frame)
     job = Path(job); pub = Path(pub or job / "build" / "public"); wd = Path(wd or job / "build" / "_assembly"); wd.mkdir(parents=True, exist_ok=True)
     ps = pieces(data, total)
     nplain = sum(1 for p in ps if p[2] == "plain"); plain_s = sum(b - a + 1 for a, b, k in ps if k == "plain") / FPS
     log(f"Assembly: {len(ps)} piece(s) - {nplain} plain cut by FFmpeg ({plain_s / 60:.1f} min), "
-        f"{len(ps) - nplain} drawn by Remotion ({(total - plain_s) / 60:.1f} min)")
+        f"{len(ps) - nplain} drawn in the plan stage ({(total - plain_s) / 60:.1f} min)")
     files, failed_plain = {}, []
     t0 = time.time()
     from concurrent.futures import ThreadPoolExecutor
@@ -357,15 +365,19 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
             if out: files[ab] = out
             elif err == "cancelled": raise RuntimeError("cancelled")
             else:
-                log(f"  plain piece {ab[0]}-{ab[1]}: FFmpeg failed ({err}); Remotion draws it instead"); failed_plain.append(ab)
+                log(f"  plain piece {ab[0]}-{ab[1]}: FFmpeg failed ({err}); cut again from its plain pictures"); failed_plain.append(ab)
             if (n_ + 1) % 5 == 0: log(f"  FFmpeg cut {n_ + 1}/{len(todo)} plain piece(s) ({time.time() - t0:.0f}s)")
     log(f"  FFmpeg cut {len(files)} plain piece(s) in {time.time() - t0:.0f}s")
-    want = [(a, b) for a, b, k in ps if k == "drawn"] + failed_plain
+    want = [(a, b) for a, b, k in ps if k == "drawn"]
     if want:
         try:
             files.update(render_drawn(want))
         except Exception as e:
-            log(f"  Remotion failed on drawn piece(s) ({' '.join(str(e).split())[:200]}); FFmpeg cuts their plain pictures")
+            log(f"  drawn piece(s) not available ({' '.join(str(e).split())[:200]}); FFmpeg cuts their plain pictures")
+        miss = [ab for ab in want if ab not in files]
+        if miss: log(f"  {len(miss)} drawn piece(s) not pre-drawn in the plan: FFmpeg cuts their pictures without the drawing")
+    want += failed_plain
+    if want:
         for a, b in want:
             if (a, b) in files and media.ok(files[(a, b)], 0.1): continue
             out = wd / f"fallback_{a:06}_{b:06}.mp4"
@@ -390,8 +402,18 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
         ins += ["-i", f]
         chains.append(f"[{i}:v]settb=1/{FPS},setpts=N/({FPS}*TB),format=yuv420p,setsar=1[p{i}]")
     k = len(order)
-    flt = ";".join(chains) + ";" + "".join(f"[p{i}]" for i in range(k)) + f"concat=n={k}:v=1:a=0,{vf}[v]"
-    media.ff(*ins, "-i", pub / (data.get("audio") or "voice.wav"), "-filter_complex", flt, "-map", "[v]", "-map", f"{k}:a",
+    flt = ";".join(chains) + ";" + "".join(f"[p{i}]" for i in range(k)) + f"concat=n={k}:v=1:a=0,{vf}[c0]"
+    extra, last, n_in = [], "c0", k + 1   # Teaser.tsx Tag + Progress, over every frame (drawn pieces are pre-drawn without them)
+    tag = str(data.get("tag") or "").strip()
+    if tag:
+        hide = next((float(b["start"]) for b in data.get("beats") or [] if any((g.get("g") or {}).get("kind") == "cta" for g in b.get("graphics") or [])), 1e9)
+        extra += ["-loop", "1", "-t", f"{total + 1:.3f}", "-i", str(_tag_png(tag, wd))]
+        flt += f";[{last}][{n_in}:v]overlay=x=(W-w)/2:y=60:enable='lt(t,{hide:.3f})'[c1]"; last, n_in = "c1", n_in + 1
+    if data.get("progress") is not False:
+        extra += ["-f", "lavfi", "-i", f"color=c=0xFFC83D:s={W}x10:r={FPS}"]
+        flt += f";[{last}][{n_in}:v]overlay=x='-w+w*t/{total:.3f}':y=0:shortest=1[c2]"; last = "c2"
+    flt += f";[{last}]null[v]"
+    media.ff(*ins, "-i", pub / (data.get("audio") or "voice.wav"), *extra, "-filter_complex", flt, "-map", "[v]", "-map", f"{k}:a",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k",
              "-t", f"{total:.3f}", "-movflags", "+faststart", joined, timeout=7200)
     vdur = video_secs(joined)   # the VIDEO stream: the container's length follows the audio and hid the dropped frames
@@ -433,6 +455,23 @@ def _chip_png(text, wd):
     x = sw + gap
     d.rounded_rectangle((x, 0, x + nw, nh), radius=round(fs * 0.2), fill=(10, 10, 12, 200), outline=(255, 255, 255, 235), width=2)
     d.text((x + pad, round(fs * 0.3) - 2), name, font=font, fill=(255, 255, 255, 255))
+    im.save(p); return p
+
+
+def _tag_png(text, wd):
+    """Teaser.tsx Tag: the top label pill (bold 30 px, white on black 45%, thin light border). -> png (cached by text)."""
+    import hashlib
+    from PIL import Image, ImageDraw, ImageFont
+    p = Path(wd) / f"tag_{hashlib.sha1(text.encode()).hexdigest()[:10]}.png"
+    if p.is_file(): return p
+    try: font = ImageFont.truetype("C:/Windows/Fonts/segoeuib.ttf", 30)
+    except OSError: font = ImageFont.load_default()
+    tw = int(font.getlength(text)) + len(text); w, h = tw + 48, 30 + 26
+    im = Image.new("RGBA", (w + 2, h + 2), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, w, h), radius=h // 2, fill=(0, 0, 0, 115), outline=(255, 255, 255, 41), width=1)
+    x = 24
+    for ch in text:   # letterSpacing 1
+        d.text((x, 10), ch, font=font, fill=(255, 255, 255, 255)); x += font.getlength(ch) + 1
     im.save(p); return p
 
 
@@ -486,3 +525,51 @@ def _plain_view(data):
                 prev = next((x for x in reversed(b["bgs"][:b["bgs"].index(bg)]) if x.get("src") and x.get("type") in ("video", "image")), None)
                 if prev: bg.update(type=prev["type"], src=prev["src"], rate=prev.get("rate"), start=prev.get("start"))
     return d
+
+
+# ---------------------------------------------------------------- the plan stage draws, assembly only glues
+# owner 2026-12-11: "Do not let Remotion touch the timeline during Assembly. FFmpeg should just be gluing pre-made clips."
+# The drawn stretches (cards, charts, insets, quotes, framed windows) are rendered by Remotion at the END OF PLANNING, each
+# kept under a signature of its slice of the timeline; assembly takes them from disk (from_plan) and never starts Remotion.
+def _slice_sig(data, a, b):
+    import hashlib
+    t0, t1 = a / FPS - 2, (b + 1) / FPS + 2
+    part = [x for x in data.get("beats") or [] if float(x["start"]) < t1 and float(x["start"]) + float(x["dur"]) > t0]
+    key = json.dumps({"a": a, "b": b, "w": W, "h": H, "beats": part}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+def drawn_pieces(data, total):
+    return [(a, b) for a, b, k in pieces(data, total) if k == "drawn"]
+
+
+def predraw(data, total, render_drawn, wd, log=print):
+    """PLAN stage: every drawn piece rendered now (render_drawn = the Remotion piece renderer) and kept as
+    wd/drawn_<a>_<b>_<sig>.mp4. -> {(a, b): file}"""
+    wd = Path(wd); wd.mkdir(parents=True, exist_ok=True)
+    want = drawn_pieces(data, total)
+    have = {ab: wd / f"drawn_{ab[0]:06}_{ab[1]:06}_{_slice_sig(data, *ab)}.mp4" for ab in want}
+    todo = [ab for ab, f in have.items() if not media.ok(f, 0.1)]
+    t0 = time.time()
+    if todo:
+        got = render_drawn(todo) or {}
+        for ab in todo:
+            if ab in got and media.ok(got[ab], 0.1):
+                import shutil; shutil.copy2(got[ab], have[ab])
+    done = {ab: f for ab, f in have.items() if media.ok(f, 0.1)}
+    log(f"  plan stage: {len(done)}/{len(want)} drawn piece(s) pre-drawn ({sum(b - a + 1 for a, b in done) / FPS:.0f}s of cards and "
+        f"drawings; {len(todo)} rendered now in {time.time() - t0:.0f}s)")
+    return done
+
+
+def from_plan(data, wd, log=print):
+    """ASSEMBLY: render_drawn that only reads the plan stage's pieces (the same slice of the same timeline). Never renders."""
+    wd = Path(wd)
+    def get(ranges):
+        out = {}
+        for ab in ranges:
+            f = wd / f"drawn_{ab[0]:06}_{ab[1]:06}_{_slice_sig(data, *ab)}.mp4"
+            if media.ok(f, 0.1): out[ab] = f
+        log(f"  {len(out)}/{len(ranges)} drawn piece(s) taken from the plan stage")
+        return out
+    return get
