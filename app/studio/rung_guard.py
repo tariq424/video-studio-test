@@ -50,6 +50,12 @@ RETRY_PAUSE = 5.0
 # beat, not that the engine is broken: it never counts toward the breakdown limits above, only toward its own, longer streak.
 QUALITY = re.compile(r"^bad (3D )?render:")
 QUALITY_STREAK_N = 6
+# owner-approved plan 2026-12-10 (Nvidia job: Blender 68.6 min for 7 pictures, switched off only after 6 rejections in a row;
+# Three.js 6 min / 0, Meta 4.9 min / 0): slow rungs get a per-JOB time budget and a short switch-off streak
+JOB_BUDGET = {"blender": 600, "threejs": 300, "meta_chain": 300, "studio3d": 600, "unreal": 600, "chatgpt_chain": 420,
+              "wangp": 600, "marble": 600, "local_i2v_own_frame": 480}
+QUALITY_STREAK = {"blender": 2, "threejs": 2, "studio3d": 2, "unreal": 2}
+FAIL_STREAK = {"threejs": 2, "meta_chain": 2, "chatgpt_chain": 2, "studio3d": 2}
 # job 20261210_010852: three.js said "no 3D scene fits" for two beats about a named person (the right call) and a timeout made
 # it a 3rd failure in a row -> off for the job. A rung declining a beat it can't show is a decision, not a breakdown.
 DECLINED = re.compile(r"^no (3D )?(scene|fit)|NO FIT|not a fit", re.I)
@@ -88,6 +94,12 @@ class Guard:
         """-> a log line when this result switches the rung off, else None."""
         with self.lock:
             self.spent[name] += secs
+            cap = JOB_BUDGET.get(name)
+            if cap and name not in NEVER_OFF and name not in self.off and self.spent[name] >= cap:
+                reason = f"its time budget for this job is used ({self.spent[name] / 60:.1f} of {cap / 60:.0f} min)"
+                self.off[name] = f"off for this job ({reason})"
+                if ok: self.fired[name] += 1
+                return f"  RUNG OFF: {name} -> {reason}; the next rungs take over for the rest of this job"
             if ok:
                 self.fired[name] += 1; self.streak[name] = 0; self.streak_secs[name] = 0; self.qstreak[name] = 0
                 return None
@@ -95,7 +107,7 @@ class Guard:
                 return None   # counted neither way: the streak of real failures stays where it was
             if QUALITY.search(str(why or "")):
                 self.qstreak[name] += 1
-                if name in NEVER_OFF or name in self.off or self.qstreak[name] < QUALITY_STREAK_N:
+                if name in NEVER_OFF or name in self.off or self.qstreak[name] < QUALITY_STREAK.get(name, QUALITY_STREAK_N):
                     return None
                 reason = f"{self.qstreak[name]} pictures in a row rejected by the quality check (last: {str(why)[:80]})"
                 self.off[name] = f"off for this job ({reason})"
@@ -116,6 +128,8 @@ class Guard:
             # owner 2026-11-30 ("where is the time sink ... why we spin our wheels"): the video rung fired 7 times, then failed
             # 14 times in a row at ~4.5 min each (Meta made nothing) and was never switched off because it HAD worked. A rung
             # whose last STREAK_N attempts all failed slowly, or that has failed for STREAK_SECS on end, is off for the job.
+            if not reason and name in FAIL_STREAK and self.streak[name] >= FAIL_STREAK[name]:
+                reason = f"{self.streak[name]} failures in a row (last: {str(why)[:80]})"
             if not reason and self.streak[name] >= STREAK_N and self.streak_secs[name] >= STREAK_N * 45:
                 reason = f"{self.streak[name]} failures in a row ({self.streak_secs[name] / 60:.0f} min; last: {str(why)[:80]})"
             elif not reason and self.streak_secs[name] >= STREAK_SECS:

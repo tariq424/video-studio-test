@@ -12,6 +12,7 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
 _down = {}   # route -> reason it is off for the rest of this process (signed out ...)
+_timeouts, _paused = {}, {}   # route -> recent timeout times; route -> paused until (2 timeouts within an hour)
 
 
 def data_dir(cfg):
@@ -52,6 +53,10 @@ def run(cfg, route, desc, aspect, out, log, image=None, timeout=None):
         log(f"  {route}: no signed-in browser profiles at {d / 'profiles'} (setting media_routes_data)"); return None
     if route in _down:
         log(f"  {route} skipped ({_down[route]})"); return None
+    if _paused.get(route, 0) > time.time():
+        log(f"  {route} skipped (paused after repeated timeouts, {(_paused[route] - time.time()) / 60:.0f} min left)"); return None
+    from . import people
+    desc = people.policy_safe(desc)   # owner 2026-12-10: AI pictures of people stay within the content policy (every route)
     cmd = [sys.executable, "-m", "studio.routelib.run_route", route, "--desc", str(desc)[:1500], "--aspect", aspect, "--out", str(out)]
     if image: cmd += ["--image", str(image)]
     env = dict(os.environ, VS_MEDIA_DATA=str(d), PYTHONIOENCODING="utf-8")
@@ -71,6 +76,12 @@ def run(cfg, route, desc, aspect, out, log, image=None, timeout=None):
         try: proc.communicate(timeout=30)
         except Exception: pass
         last_fail[route] = f"timeout: no answer within {limit} s"
+        # owner-approved plan 2026-12-10 (r16 timed out twice, 10 min): 2 timeouts within an hour pause the route for an hour
+        now = time.time(); _timeouts[route] = [t for t in _timeouts.get(route, []) if now - t < 3600] + [now]
+        if len(_timeouts[route]) >= 2:
+            _paused[route] = now + 3600
+            log(f"  {route}: no answer within {limit} s (stopped), the 2nd timeout this hour - paused for an hour; next rung")
+            return None
         log(f"  {route}: no answer within {limit} s (stopped); next rung"); return None
     p = subprocess.CompletedProcess(cmd, proc.returncode, out_s, err_s)
     line = next((l for l in reversed((p.stdout or "").splitlines()) if l.startswith("{")), "")

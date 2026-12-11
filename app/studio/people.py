@@ -202,8 +202,29 @@ def tail(sec_or_people, photo=True):
 
 
 def scrub(prompt):
-    """Drop the old 'no real or recognizable people' wording from a stored prompt."""
-    return _OLD.sub("", str(prompt or "")).strip()
+    """Drop the old 'no real or recognizable people' wording from a stored prompt; then the content-policy gate."""
+    return policy_safe(_OLD.sub("", str(prompt or "")).strip())
+
+
+# owner 2026-12-10 ("i also see some renditions in AI of real persons known. I am fine with that if it does not breach the
+# content policy"): a generated picture that shows a person never shows them in an invented harmful or degrading act
+HARMFUL = re.compile(r"\b(arrest\w*|handcuff\w*|in (?:a )?(?:jail|prison) cell|behind bars|mug ?shot|perp walk|crim\w*|"
+                     r"steal\w*|brib\w*|bleeding|blood\w*|injur\w*|wound\w*|beaten|punch\w*|shoot\w*|gun to|stab\w*|dead|corpse|"
+                     r"kill\w*|naked|nude|sexual\w*|lingerie|drunk\w*|intoxicat\w*|snort\w*|drugs?|vomit\w*|crying in shame|"
+                     r"humiliat\w*|kneeling in chains|spy(?:ing)? on|passing secrets|in an affair|in bed with)\b", re.I)
+ROLE_PERSON = re.compile(r"(?i)\b\w*(?:m[ae]n|wom[ae]n|person|people)\b|\b(ceo|executive|politician|president|senator|"
+                         r"minister|official|founder|billionaire|journalist|reporter|diplomat|leader|lawmaker|congressman)s?\b")
+NEUTRAL = " Shown in a neutral, everyday public setting (speaking, at a desk or at an event); no invented actions, no captions."
+
+
+def policy_safe(prompt):
+    """A prompt that shows a person: clauses with an invented harmful act are dropped and a neutral setting is asked for.
+    Prompts without a person are left alone (a car crash or a storm is fine)."""
+    p = str(prompt or "")
+    if not ((shows_person(p) or ROLE_PERSON.search(p)) and HARMFUL.search(p)): return p
+    parts = [c for c in re.split(r"(?<=[.;,])\s+", p) if not HARMFUL.search(c)]
+    kept = " ".join(parts).strip()
+    return (kept + NEUTRAL).strip()
 
 
 def rebuilds_layout(prompt):
