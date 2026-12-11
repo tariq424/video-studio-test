@@ -565,6 +565,12 @@ def ladder(job, bid, k=None, visual=None):
     return _bubble(list(slots.values()))
 
 
+def _prompt_of(P, bid):
+    """owner 2026-12-10: the prompt that made this beat's picture, shown over the scrubber."""
+    r = P.get(bid) or {}
+    return {"prompt": r.get("prompt", ""), "prompt_by": r.get("by", "")}
+
+
 def beats(job, want=None):
     """The timeline for the job page: {kind, beats: [{id, start, dur, label, editable, rungs}]}. want: "short" / "long" to read
     that output's timeline without changing the editor's target (Newsroom's rung strip)."""
@@ -572,6 +578,10 @@ def beats(job, want=None):
     k = kind(job)
     if want == "short": k = "short"
     elif want == "long" and "long" in outputs(job): k = _long_kind(job)
+    try:
+        from . import beat_prompts
+        P = beat_prompts.lookup(job, "short" if k == "short" else "long")
+    except Exception: P = {}
     if k == "short":
         tz = _teaser(job)
         from .pipeline import Job
@@ -587,7 +597,8 @@ def beats(job, want=None):
                                              "own": bool(b.get("insert")) or any(_is_own(g) for g in b["bgs"]),
                                              "source": _bg_source(b["bgs"], secs.get(b["id"])),
                                              "rungs": _beat_rungs([_bg_item(g) or g for g in b["bgs"]]),
-                                             "ladder": ladder(job, b["id"], "short")} for b in tz["beats"]]}
+                                             "ladder": ladder(job, b["id"], "short"),
+                                             **_prompt_of(P, b["id"])} for b in tz["beats"]]}
     if k in ("long", "explainer"):
         tz = _tl_json(job, "explainer") if k == "explainer" else None
         def own(b):
@@ -598,7 +609,8 @@ def beats(job, want=None):
             return any(_is_own(tb["bgs"][i]) for i in idx)
         out = [dict({k2: b[k2] for k2 in ("id", "start", "dur", "label", "vo", "editable")}, own=own(b), source=_vis_source(b.get("visual")),
                     n=b.get("si", 0) + 1, pic=_vid(b),
-                    rungs=_beat_rungs([b.get("visual") or {}]), ladder=ladder(job, _vid(b), k, visual=b.get("visual") or {})) for b in long_layout(job)]
+                    rungs=_beat_rungs([b.get("visual") or {}]), ladder=ladder(job, _vid(b), k, visual=b.get("visual") or {}),
+                    **_prompt_of(P, _vid(b))) for b in long_layout(job)]
         if tz:   # your inserts (insert.py): shown in the strip, taken out with undo
             out += [{"id": f"{b['id']}_0", "start": b["start"], "dur": b["dur"], "label": "Your insert", "vo": "", "editable": False,
                      "insert": True, "own": True, "source": None, "rungs": []} for b in tz["beats"] if b.get("insert")]

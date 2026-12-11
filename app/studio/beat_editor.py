@@ -113,7 +113,7 @@ def info(studio, jid, bid, kind=None):
         try: video = Path(out_path).resolve().relative_to(job.resolve()).as_posix()
         except ValueError: video = ""
     return {"job": jid, "title": s.get("title") or s.get("src_title") or jid, "kind": k, "space": "short" if k == "short" else "long",
-            "beat": {x: b.get(x) for x in ("id", "label", "start", "dur", "vo", "editable", "source", "rungs", "ladder", "n", "pic")},
+            "beat": {x: b.get(x) for x in ("id", "label", "start", "dur", "vo", "editable", "source", "rungs", "ladder", "n", "pic", "prompt", "prompt_by")},
             "words": _words(job, k, b), "prompts": _prompts(job, k, bid), "video": video,
             "rungs": [{"id": r, "name": n, "heavy": r in HEAVY} for r, n, _ in RUNGS], "shots": [{"id": i, "name": n} for i, n in SHOTS],
             "busy": pipeline_busy(studio, jid), "editing": edit.status(job)}
