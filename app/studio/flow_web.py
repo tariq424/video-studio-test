@@ -309,6 +309,37 @@ def video_src(page, key):
         return None
 
 
+# 2026-12-11 (owner's 15-min job, Short batch 0 of 11): Flow's agent stopped to ASK ("Veo 3.1 - Lite only supports 8-second
+# clips ... would you like to: 1. ... 2. ...? Once you confirm, I'll generate all 9 still images") and made nothing while we
+# waited. A question in its reply is answered once: the first option, go ahead with everything, don't ask again.
+QUESTION = re.compile(r"(?i)would you like|once you confirm|please confirm|shall i\b|do you want|which (option|one)\b.*\?|"
+                      r"let me know (if|which|whether)|before i (start|generate|proceed)|should i\b")
+ANSWER = ("Yes - take the first option you offered (for video clips, use the length the model supports, for example Veo 3.1 - "
+          "Lite at 8 seconds) and go ahead now with every scene in my message: all the still images and all the video clips. "
+          "Please don't ask again: whenever something isn't supported, pick the closest option yourself and continue.")
+
+
+def agent_question(page, our_text=""):
+    """-> the agent's question (text around it) when its reply asks us something, else None. Our own message is taken out."""
+    for fr in page.frames:
+        try: txt = fr.locator("body").inner_text()
+        except Exception: continue
+        if our_text: txt = txt.replace(our_text, " ")
+        txt = txt.replace(ANSWER, " ")
+        m = QUESTION.search(txt)
+        if m: return " ".join(txt[max(0, m.start() - 160): m.end() + 200].split())
+    return None
+
+
+def answer_question(page, our_text=""):
+    """Answer the agent's question once (ANSWER). -> the question it asked, or None when it asked nothing."""
+    q = agent_question(page, our_text)
+    if not q: return None
+    send(page, ANSWER)
+    log(f"  Flow's agent asked: \"{q[:300]}\" - answered: first option, go ahead with everything")
+    return q
+
+
 def approve(page):
     """Flow quotes credits for Veo clips: its plain 'Approve' once, never 'Always approve'. -> True when pressed."""
     for b in page.get_by_role("button", name=re.compile(r"^approve$", re.I)).all():

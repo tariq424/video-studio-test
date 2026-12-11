@@ -3,7 +3,7 @@ contained project"). No import from the Video factory.
 
 1. sanitize(text): a deterministic rewrite of words Flow's filter refuses (weapons, combat, gore, minors, drugs, self-harm),
    keeping the shot's composition, so one word no longer costs the whole batch (a refusal switches the batch off).
-2. Veo rows: which beats become 5-second Veo clips (people -> a slow orbit; aerial / overhead -> a rising move), within
+2. Veo rows: which beats become 8-second Veo clips (people -> a slow orbit; aerial / overhead -> a rising move), within
    Video Studio's own daily ledger (veo_ledger.json beside the jobs folder; setting veo_daily, default 3).
 3. VIDEO_NOTE: the line that tells Flow's Agent to make those scenes as Veo clips.
 Imported by scripts/flow_batch_driver.py (a subprocess) as well as by flow_batch, so it imports nothing heavy."""
@@ -42,14 +42,15 @@ def sanitize(text):
     return re.sub(r"\s+", " ", out).strip()
 
 
-VIDEO_NOTE = ("- Scenes labelled (VIDEO CLIP): make each one ONE 5-second 16:9 video clip with Veo instead of an image, "
-              "photorealistic, no text, following its camera move. Approve those clips once.")
+VIDEO_NOTE = ("- Scenes labelled (VIDEO CLIP): make each one ONE 8-second 16:9 video clip with Veo instead of an image, "
+              "photorealistic, no text, following its camera move. Approve those clips once. If a setting is not supported, "
+              "pick the closest one yourself and go ahead without asking.")
 
 ORBIT = {   # owner 2026-12-06: camera going round people, and overhead / aerial moves like the factory's "The Visitor"
-    "people": "Video: 5 seconds, the camera makes a slow, smooth orbit around the people, keeping them in frame.",
-    "aerial": "Video: 5 seconds, a slow drone move rising over the scene to a high aerial view.",
-    "overhead": "Video: 5 seconds, a slow crane move rising to a straight-down overhead view.",
-    "other": "Video: 5 seconds, a slow, smooth orbit around the subject.",
+    "people": "Video: 8 seconds, the camera makes a slow, smooth orbit around the people, keeping them in frame.",
+    "aerial": "Video: 8 seconds, a slow drone move rising over the scene to a high aerial view.",
+    "overhead": "Video: 8 seconds, a slow crane move rising to a straight-down overhead view.",
+    "other": "Video: 8 seconds, a slow, smooth orbit around the subject.",
 }
 PEOPLE = re.compile(r"\b(people|person|man|men|woman|women|crowd|workers?|pilots?|officers?|soldiers?|traders?|staff|team|"
                     r"family|engineers?|doctors?|nurses?|farmers?|executives?|couple|group|passengers?|personnel)\b", re.I)

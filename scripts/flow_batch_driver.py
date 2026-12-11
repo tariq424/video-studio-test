@@ -57,6 +57,7 @@ def _wait_stall(page, before, expected, minutes, msg, first_wait=5.0, stall=3.0,
     """Poll Flow's grid every 20 s until every item is in, or no NEW item has come for `stall` minutes (none at all:
     `first_wait` minutes), or `minutes` in all. Owner 2026-12-03: a batch had 7 of 20 by minute 5 and then nothing."""
     t0, last, changed, steady, approved = time.time(), -1, time.time(), 0, False
+    asked, first_from = 0, t0
     new = []
     while time.time() - t0 < minutes * 60:
         page.wait_for_timeout(20000)
@@ -66,6 +67,11 @@ def _wait_stall(page, before, expected, minutes, msg, first_wait=5.0, stall=3.0,
         if video and not approved:
             approved = fw.approve(page)
         new = [t for t in fw.tiles(page) if t["key"] not in before]
+        if not new and asked < 2 and time.time() - t0 >= 40 and time.time() - first_from >= 40:
+            try:   # 2026-12-11: the agent stopped to ask a question (Veo clip length) and made nothing - answer it, wait again
+                if fw.answer_question(page, msg): asked += 1; first_from = time.time()
+            except Exception as e:
+                log(f"  could not answer Flow's question ({str(e)[:100]})")
         if len(new) != last:
             changed, steady = time.time(), 0
         else:
@@ -74,7 +80,7 @@ def _wait_stall(page, before, expected, minutes, msg, first_wait=5.0, stall=3.0,
         log(f"  {time.time() - t0:4.0f} s: {len(new)} of {expected} new item(s)")
         if len(new) >= expected and steady >= 1:
             return new
-        if not new and time.time() - t0 >= first_wait * 60:
+        if not new and time.time() - first_from >= first_wait * 60:
             return []
         if not new and said and said.get("refusal") and time.time() - t0 >= 120:   # 2026-12-07: a refusal used to cost the full wait
             log("  Flow refused and made nothing; not waiting any longer")
