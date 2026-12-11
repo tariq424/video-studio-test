@@ -17,6 +17,14 @@ TAIL = 1.15   # Teaser.tsx: every shot plays OVERLAP_S = 1.0 s (framed 1.1 s) un
 
 # id -> (owner report, what the guard / scan does)
 CATALOG = {
+    "held-frame": ("2026-12-10 Nvidia explainer: 3-4 s freezes where an animation or clip was shorter than its slot (freezeAt)",
+                   "cutting.split: slowed at most 1.15x, else its last frame continues as a still with a camera move; hold <= 0.75 s"),
+    "camera-hold": ("2026-12-10 Nvidia explainer: 9 freezes of 1-1.8 s on generated stills (the camera move eased to a dead stop)",
+                    "camera_moves.drift: the move never stops; the hold move travels"),
+    "source-jump": ("2026-12-10 Nvidia explainer 0:30, 1:51, 8:16, 9:48, 10:04, 13:08: our excerpt crossed the source's own edit",
+                    "cutting.split(clip_cuts): the piece moves inside one source shot, else is split at the edit with our transition"),
+    "silent-hook": ("2026-12-10 Nvidia explainer: 16.7 s of silence at the start (music-only cold open, mixed only after render)",
+                    "7 s fast-cut cold open, hook cue from frame 0, whoosh/impact hits; checked on the finished file (silent_hook)"),
     "short-crop": ("2026-12-05 'look at how badly the shorts are clipped': a wide source clip cropped down the middle of the tall "
                    "frame cut its own text and zoomed it ~1.8x", "guard: shown whole over a blurred copy (fit=frame)"),
     "punch-on-whole": ("2026-12-05 'unacceptable zoom and clip, even with pass status': a punch-in (zoom crop) on a clip that is "
@@ -490,6 +498,9 @@ def stutter(d):
     return k / n if n >= 20 else 0.0
 
 
+HELD_DIFF, HELD_MAX_S = 0.05, 1.0   # a frame-to-frame change this small = standing still; flagged past 1 s (0.75 s + slack)
+
+
 def measure(diffs, lumas, a, e, bg):
     """Problems in one shot from its per-frame differences and brightness (frames a..e-1). -> [(catalog id, detail)]."""
     probs = []
@@ -510,6 +521,16 @@ def measure(diffs, lumas, a, e, bg):
         reps = stutter(m)
         if len(m) >= FPS and reps >= 0.10:
             probs.append(("stutter", f"{reps:.0%} of frames repeat while the picture moves"))
+    # 2026-12-10 G2/G3/G4 (owner: "glitchy transitional jumps ... pauses of more than a second as if the video froze")
+    tag = str(bg.get("tag") or "").upper()
+    if bg.get("type") != "graphic" and "CARD" not in tag:
+        run = best = 0
+        for x in d:
+            run = run + 1 if x < HELD_DIFF else 0; best = max(best, run)
+        if best > int(HELD_MAX_S * FPS):
+            probs.append(("held-frame" if bg.get("type") == "video" else "camera-hold", f"the picture stands still for {best / FPS:.1f}s"))
+    if "SOURCE" in tag and [k for k in cuts if int(0.5 * FPS) < k < len(d) - int(0.5 * FPS)]:
+        probs.append(("source-jump", "the source's own edit jumps inside this shot"))
     # black hole: 0.2 s+ of black inside the shot (not its first or last 3 frames)
     run = best = 0
     for x in l[3:-3]:
@@ -527,10 +548,22 @@ def _frames(mp4, start=0, end=None):
     while end is None or n < end:
         ok, fr = cap.read()
         if not ok: break
-        g = cv2.resize(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY), (160, 90), interpolation=cv2.INTER_AREA).astype(np.int16)
+        # float: a slow camera move changes each frame by a fraction of a grey level - rounded to whole levels it read as frozen
+        g = cv2.resize(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32), (160, 90), interpolation=cv2.INTER_AREA)
         diffs.append(0.0 if prev is None else float(np.abs(g - prev).mean())); lumas.append(float(g.mean()) if g.max() < 40 else 255.0)   # 'black' = dark AND nothing lit (a dark neon scene is not black); prev = g; n += 1
     cap.release()
     return diffs, lumas
+
+
+def silent_hook(mp4, log=print, secs=30.0, longest=1.5):
+    """G5: the finished video's first `secs` never go quiet for more than `longest` s. -> [(start, end)] of the silences."""
+    try:
+        from . import media
+        bad = [(a, e) for a, e in media.silences(mp4, noise="-45dB", d=longest) if a < secs]
+    except Exception as e:
+        log(f"  silent-hook check skipped ({str(e)[:100]})"); return []
+    log("  smoke: [silent-hook] " + ", ".join(f"{a:.1f}-{e:.1f}s" for a, e in bad) if bad else "  smoke: hook has sound throughout")
+    return bad
 
 
 def scan(mp4, data, log=print, only=None, report=True):

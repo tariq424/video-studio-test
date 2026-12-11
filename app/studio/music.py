@@ -268,6 +268,38 @@ def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None):
         return False
 
 
+def hits(mp4, times, log=print, db=-8.0):
+    """2026-12-10 (G5, owner: "hook is very blah ... pizazz"): a whoosh into and an impact on every cold-open cut, laid over the
+    finished mix (in place; made with ffmpeg's own generators - no library needed). -> number of hits."""
+    times = [float(t) for t in times or [] if float(t) >= 0]
+    if not times: return 0
+    mp4 = Path(mp4)
+    try:
+        total = media.dur(mp4)
+        ins, parts, labels = ["-i", mp4], [], []
+        for k, t in enumerate(times):
+            ins += ["-f", "lavfi", "-t", "0.45", "-i", "anoisesrc=color=pink:amplitude=0.6:r=48000",
+                    "-f", "lavfi", "-t", "0.6", "-i", "sine=frequency=52:r=48000"]
+            w, im = len([x for x in ins if x == "-i"]) - 2, len([x for x in ins if x == "-i"]) - 1
+            st = max(0.0, t - 0.4)
+            parts.append(f"[{w}:a]highpass=f=600,lowpass=f=5000,afade=t=in:st=0:d=0.35,afade=t=out:st=0.35:d=0.1,"
+                         f"aformat=channel_layouts=stereo,volume={db}dB,adelay={int(st * 1000)}|{int(st * 1000)}[w{k}]")
+            parts.append(f"[{im}:a]volume=2.2,afade=t=out:st=0.05:d=0.55,aformat=channel_layouts=stereo,"
+                         f"volume={db + 2}dB,adelay={int(t * 1000)}|{int(t * 1000)}[i{k}]")
+            labels += [f"[w{k}]", f"[i{k}]"]
+        flt = ";".join(parts) + f";[0:a]{''.join(labels)}amix=inputs={1 + len(labels)}:normalize=0:duration=first[a]"
+        tmp = mp4.with_name("_hits_" + mp4.name)
+        media.ff(*ins, "-filter_complex", flt, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                 "-movflags", "+faststart", "-t", f"{total:.3f}", tmp)
+        if media.dur(tmp) < total - 0.5: raise RuntimeError("the result came out shorter")
+        tmp.replace(mp4)
+        log(f"  cold open: {len(times)} whoosh/impact hit(s) on its cuts")
+        return len(times)
+    except Exception as e:
+        log(f"  cold-open hits skipped ({' '.join(str(e).split())[:200]})")
+        return 0
+
+
 def hook_secs_short(job):
     """The Short's hook = its first beat (from the timeline)."""
     try:

@@ -94,7 +94,29 @@ def _inside(segs, length, k, lo=0.0):
     return round(a + (b - a - length - 0.15) * STARTS[(k // len(fit)) % len(STARTS)] + 0.04, 2)
 
 
-def split(data, sub_secs, clip_len, log=print, last_frame=None, clip_cuts=None):
+def faces_maker(pub):
+    """-> fn(src) = face boxes (fractions) seen in a few frames of the clip (cached per run)."""
+    from pathlib import Path
+    from . import reframe
+    pub = Path(pub); memo = {}
+    def go(src):
+        if src not in memo:
+            try: memo[src] = [f for fr in reframe._frames(pub / src, k=3, width=480) if fr is not None for f in reframe.faces(fr, min_frac=0.04)]
+            except Exception: memo[src] = []
+        return memo[src]
+    return go
+
+
+def keeps_faces(p, boxes):
+    """True when a punch-in window {s, x, y} keeps every face whole (owner 2026-12-10: "the faces were being cut off when
+    zoom ... only body or hand showed")."""
+    if not p or not boxes: return True
+    s = float(p.get("s") or 1.0); w = 1.0 / s
+    x0, y0 = (1 - w) * float(p.get("x", 0.5)), (1 - w) * float(p.get("y", 0.5))
+    return all(b[0] >= x0 and b[2] <= x0 + w and b[1] - (b[3] - b[1]) * 0.4 >= y0 and b[3] <= y0 + w for b in boxes)
+
+
+def split(data, sub_secs, clip_len, log=print, last_frame=None, clip_cuts=None, faces=None):
     """Cut the timeline's shots in place. clip_len(src) -> the clip's length in seconds (0 if unknown). last_frame(src) -> a
     still of the clip's last frame (path relative to the timeline) or None. clip_cuts(src) -> the clip's own shot changes (s):
     2026-12-10 (G2, owner: "glitchy transitional jumps"): a piece of footage lies inside ONE of the clip's own shots when one is
@@ -190,6 +212,10 @@ def split(data, sub_secs, clip_len, log=print, last_frame=None, clip_cuts=None):
                     if st > 0: sb["start"] = st
                     else: sb.pop("start", None)
                     p = None if bg.get("fit") in ("frame", "portal") else PUNCH[k % len(PUNCH)]   # a landscape clip shown whole: cut, no crop
+                    if p and faces:
+                        try: fb = faces(bg["src"])
+                        except Exception: fb = []
+                        if not keeps_faces(p, fb): p = None   # a face would be cut: this angle shows the clip whole
                     if p: sb["punch"] = p
                     if k: sb["cut"] = True
                     if sub > d - 0.05: sb["freezeAt"] = max(0.1, round(d - (sb.get("start") or 0) - 0.12, 2))   # a very short clip

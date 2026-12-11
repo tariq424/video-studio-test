@@ -35,4 +35,5 @@ export type TeaserProps = {
   progress?: boolean;       // the top progress bar (Shorts); off for the explainer
   seams?: "varied" | "dissolve";   // owner 2026-12-10 "add variety": beat changes get varied transitions (default dissolve:
                                    // timelines made before keep their look when a slot is spliced)
+  captions?: boolean;   // 2026-12-10: false = FFmpeg burns the captions over the joined video (ffassembly.py)
 };

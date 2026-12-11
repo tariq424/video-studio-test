@@ -43,3 +43,13 @@ def test_ai_renditions_of_people_on_by_default(monkeypatch, tmp_path):
     assert "handcuff" not in people.policy_safe("Jensen Huang in handcuffs, being arrested. A courthouse.").lower()
     monkeypatch.setattr(config, "load", lambda: {"ai_renditions_of_people": False})
     assert not people.renditions_ok()
+
+
+def test_punch_in_never_cuts_a_face():
+    from app.studio import cutting
+    face = [(0.42, 0.10, 0.58, 0.35)]                       # a head near the top
+    assert not cutting.keeps_faces({"s": 1.42, "x": 0.5, "y": 0.9}, face)   # window low: head cut
+    assert cutting.keeps_faces({"s": 1.26, "x": 0.5, "y": 0.0}, face)
+    data = {"beats": [{"id": "b", "dur": 12.0, "bgs": [{"type": "video", "src": "m.mp4", "from": 0, "tag": "STOCK · x"}]}]}
+    cutting.split(data, 4.0, lambda s: 5.0, faces=lambda s: [(0.0, 0.0, 1.0, 0.9)])   # a face filling the frame: no punch at all
+    assert not any(b.get("punch") for b in data["beats"][0]["bgs"])

@@ -47,7 +47,9 @@ def _candidates(job, plan):
 def shots(job, plan, cfg, W, H, log):
     """-> [(Path to a moving clip, seconds)] for the cold open (may be empty: then there is none)."""
     if not cfg.get("cold_open", True): return []
-    total = float(cfg.get("cold_open_secs", 16)); n = max(2, int(cfg.get("cold_open_shots", 4)))
+    # 2026-12-10 (owner: "long silent in the hook part. hook is very blah ... some pizazz and some music"): 16 s / 4 shots -> 7 s /
+    # 5 fast cuts (~1.4 s), each cut on a whoosh/impact (music.hits), the title as big moving text over it
+    total = float(cfg.get("cold_open_secs", 7)); n = max(2, int(cfg.get("cold_open_shots", 5)))
     each = total / n
     cands = _candidates(Path(job), plan)
     pics = [c for c in cands if c[0] == "picture"]; clips = [c for c in cands if c[0] == "clip"]

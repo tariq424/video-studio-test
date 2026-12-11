@@ -28,7 +28,7 @@ FPS = 30
 XF = 14                      # dissolve frames (0.47 s at 30 fps)
 TAIL = 0.5                   # seconds a framed shot keeps playing under the next one (>= the dissolve)
 DEFAULT_FOCUS = (0.5, 0.45)
-VERSION = 6                  # 6 (2026-12-10): drift easing, no dead stops; 5 (2026-12-04): no depth mesh on faces, zoom capped by resolution; 4: sub-shots are Atlas plates; bump to invalidate cached renders when the maths changes (3: depth parallax, continuous paths)
+VERSION = 7                  # 6 (2026-12-10): drift easing, no dead stops; 5 (2026-12-04): no depth mesh on faces, zoom capped by resolution; 4: sub-shots are Atlas plates; bump to invalidate cached renders when the maths changes (3: depth parallax, continuous paths)
 
 # (start width, end width) of the window as a fraction of the full frame; path type. Owner-approved values (spec 2.2).
 MOVES = {
@@ -136,6 +136,9 @@ def windows(move, n, img_w, img_h, W, H, focus=None, box=None, energy=1.0):
         w0, w1 = (lo2, hi) if w0 < w1 else (hi, lo2)
     elif nd is not None:
         w0 = w1 = max(w0, min(floor, 0.9))
+    # 2026-12-10 (Nvidia s5_11, two people filling a square picture): the subject floor ate the whole zoom and the "push" stood
+    # perfectly still for its shot. A move with no zoom left travels across the picture's spare height (or width) instead.
+    slide = kind not in ("pan", "whole", "spin", "overhead") and abs(w1 - w0) < 0.03
     out = []
     for i in range(n):
         p = drift(i / max(1, n - 1))   # 2026-12-10: never a dead stop (G3)
@@ -185,6 +188,15 @@ def windows(move, n, img_w, img_h, W, H, focus=None, box=None, energy=1.0):
                 x0, y0 = bx + (bw - ww) / 2, by + (bh - wh) / 2
             else:
                 x0, y0 = cx - ww / 2, cy - wh / 2
+        if slide:
+            spare_y, spare_x = img_h - wh, img_w - ww
+            q = p if sum(map(ord, move)) % 2 else 1 - p
+            if spare_y > 0.04 * img_h:
+                hi_y = min(spare_y, box[1] * img_h) if box else spare_y
+                if hi_y < 0.04 * img_h: hi_y = min(spare_y, 0.08 * img_h)
+                y0 = q * hi_y
+            elif spare_x > 0.04 * img_w:
+                x0 = q * spare_x
         x0 = min(max(x0, 0.0), max(0.0, img_w - ww))   # the frame never shifts for the perspective (it would crop the subject):
         y0 = min(max(y0, 0.0), max(0.0, img_h - wh))
         if box and kind != "whole":   # 2026-12-10 (Nvidia s5_11): heads are never cut - the window's top stays above the faces

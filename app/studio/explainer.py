@@ -407,7 +407,12 @@ def build(job, plan, cfg, log, stop=lambda: False):
             if k: bg["cut"] = True
             cbgs.append(bg); a += sec
         sil = cold_open.silence(job / "voice" / "_cold_open.wav", C)
-        beats.append({"id": "cold_open", "start": 0.0, "dur": C, "words": [], "bgs": cbgs, "graphics": [], "icons": []})
+        hook_txt = str(plan.get("title") or "").strip()
+        words_ = hook_txt.split()
+        lines = [" ".join(words_[:(len(words_) + 1) // 2]), " ".join(words_[(len(words_) + 1) // 2:])] if len(words_) > 3 else [hook_txt]
+        gr = [{"at": 0.4, "g": {"kind": "hook", "lines": [x for x in lines if x], "accent": len([x for x in lines if x]) - 1}}] if hook_txt else []
+        beats.append({"id": "cold_open", "start": 0.0, "dur": C, "words": [], "bgs": cbgs, "graphics": gr, "icons": [],
+                      "hits": [round(x["from"], 3) for x in cbgs]})
         audio_parts.append((sil, C, 0.0)); t += C
     quotes = _quotes(job, plan, cfg, log, stop)
     for si, s in enumerate(secs):
@@ -477,7 +482,8 @@ def build(job, plan, cfg, log, stop=lambda: False):
     if cfg.get("shot_cuts", True):   # owner 2026-11-29: stills cut into sub-shots with different moves; clips at real speed
         from . import cutting
         cutting.split(data, float(cfg.get("shot_secs_long", 4.0)), lambda src: media.dur(pub / src) or 0, log,
-                      last_frame=cutting.last_frame_maker(pub), clip_cuts=cutting.cuts_maker(pub))
+                      last_frame=cutting.last_frame_maker(pub), clip_cuts=cutting.cuts_maker(pub),
+                      faces=cutting.faces_maker(pub))
         if cfg.get("source_face_punch", True): cutting.face_punches(data, pub, log)
     from .render_media import sanitize_timeline
     sanitize_timeline(data, pub, log, stop)

@@ -980,8 +980,18 @@ class Studio:
                         final = explainer.render(j.dir, plan, cfg, meta, log, stop); tl = j.dir / "build" / "public" / "teaser.json"
                     if cfg.get("music_long", True):
                         from . import music
-                        music.mix(final, cfg, log, float(cfg.get("music_long_hook_secs", 8)), seed=jid,
+                        co_b = None
+                        try: co_b = next((x for x in json.loads(tl.read_text(encoding="utf-8"))["beats"] if x.get("id") == "cold_open"), None) if tl else None
+                        except Exception: co_b = None
+                        # G5: the hook cue covers the whole cold open (music from frame 0) and a little beyond
+                        hk = max(float(cfg.get("music_long_hook_secs", 8)), (float(co_b["dur"]) + 3.0) if co_b else 0.0)
+                        music.mix(final, cfg, log, hk, seed=jid,
                                   timeline=tl, text=plan.get("title", "") + ": " + " ".join(x["vo"] for x in plan["sections"])[:3000])
+                        if co_b and cfg.get("cold_open_hits", True): music.hits(final, co_b.get("hits") or [], log)
+                    try:
+                        from . import beat_smoke
+                        beat_smoke.silent_hook(final, log)
+                    except Exception: pass
                     j.save(output=str(final)); _length_check(j, final, (s.get("minutes") or 0) * 60, "Long video", log)
                     try:   # owner, 2026-11-18: every video gets a designed thumbnail, the explainer too
                         from . import thumb916

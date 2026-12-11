@@ -74,7 +74,7 @@ const SeamIn: React.FC<{ children: React.ReactNode; kind?: SeamStyle; dir?: numb
   return <AbsoluteFill style={style}>{children}</AbsoluteFill>;
 };
 
-export const Teaser: React.FC<TeaserProps> = ({ audio, total, tag, beats, progress, seams }) => {
+export const Teaser: React.FC<TeaserProps> = ({ audio, total, tag, beats, progress, seams, captions }) => {
   const { fps } = useVideoConfig();
   const fr = (s: number) => Math.max(1, Math.round(s * fps));
   const shots = beats.flatMap((b, bi) => b.bgs.map((bg, i) => ({ bg, start: b.start + bg.from, seed: bi * 3 + i, bi, i,
@@ -110,7 +110,8 @@ export const Teaser: React.FC<TeaserProps> = ({ audio, total, tag, beats, progre
           {(b.icons || []).map((ic, i) => (
             <Sequence key={"i" + i} from={fr(ic.at)} durationInFrames={fr(ic.dur)}><Icon e={ic.e} dur={ic.dur} top={ic.top} /></Sequence>
           ))}
-          {b.words.length > 0 && b.graphics[0]?.g.kind !== "cta" && <Captions words={b.words} />}
+          {/* 2026-12-10: captions={false} when FFmpeg burns them over the whole video (ffassembly.py) */}
+          {captions !== false && b.words.length > 0 && b.graphics[0]?.g.kind !== "cta" && <Captions words={b.words} />}
         </Sequence>
       ))}
       <Tag tag={tag} hideFrom={(beats.find((b) => b.graphics.some((g) => g.g.kind === "cta"))?.start ?? 1e9)} />
