@@ -156,6 +156,18 @@ def _ledger(job_dir):
     except (OSError, ValueError): return pth, {}
 
 
+def short_title(title, limit=100):
+    """A Short's YouTube title ending in #shorts, cut at a word (or ' | ' part) boundary, never mid-word."""
+    t = " ".join(str(title or "").split())
+    if "#shorts" in t.lower(): return t[:limit]
+    room = limit - len(" #shorts")
+    if len(t) > room:
+        cut = t[:room]
+        head = cut.rsplit(" | ", 1)[0] if " | " in cut else cut.rsplit(" ", 1)[0]
+        t = head.rstrip(" |,;:-&")
+    return f"{t} #shorts"
+
+
 def _draft(cfg, job, kind, channel, title, length, job_dir=None, published=()):
     """The publisher's defaults for this job, filled in: metadata already checked on another channel for this same video
     wins; else an interview job's own manifest; else the job's title (the default falls back to the file name). A frame
@@ -172,8 +184,10 @@ def _draft(cfg, job, kind, channel, title, length, job_dir=None, published=()):
         mm = manifest_meta(job_dir, kind) if job_dir else {}
         if mm.get("title"): title = mm["title"]
         d.update({k: v for k, v in mm.items() if k != "title" and (v or k == "altered_content")})
+        if kind == "short" and str(d.get("title") or "").strip():
+            title = str(d["title"]).strip()   # owner 2026-12-12: the Short's own title, not the job headline (it was cut mid-word)
         if title:
-            d["title"] = (title if kind == "long" or "#shorts" in title else (title[:90] + " #shorts"))[:100]
+            d["title"] = title if kind == "long" else short_title(title)
     if seen and seen["metadata"].get("thumbnail") and not d.get("thumbnail"):   # the thumbnail already chosen for this video
         try:
             img = _get_bytes(cfg, f"/api/thumbnail/{seen['channel']}/{job}/{kind}/{seen['metadata']['thumbnail']}")
