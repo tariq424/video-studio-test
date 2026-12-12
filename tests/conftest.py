@@ -56,6 +56,13 @@ def _no_real_atlas(monkeypatch, request):
             monkeypatch.setattr(_rw, "stock_early", lambda names, text=None: list(names))
         except Exception:
             pass
+    # 2026-12-12: the idle postmortem demotes rungs in the LIVE guidelines.json; ladder-order tests must not read it
+    if "postmortem" not in str(request.node.fspath):
+        try:
+            from studio import postmortem as _pm
+            monkeypatch.setattr(_pm, "demoted", lambda cfg=None: set())
+        except Exception:
+            pass
     # 2026-12-10: Muse stock requests (claude-exchange) are noted from director.provenance; only their own tests note any
     if "stock_exchange" not in str(request.node.fspath):
         try:
