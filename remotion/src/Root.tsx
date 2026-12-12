@@ -7,6 +7,7 @@ import { ReconBackdrop, Recon } from "./Recon";
 import { Shot } from "./Background";
 import { BeatClip, BeatClipProps } from "./BeatClip";
 import { Diorama, DioramaSpec } from "./Diorama";
+import { SceneLib, SceneLibProps } from "./SceneLib";
 import { PhysicsReact, PhysicsProps } from "./physics/PhysicsReact";
 
 // one background shot on its own (visual-review thumbnails and 2-second previews): props {bg, secs}; --public-dir = the job's short folder
@@ -30,6 +31,19 @@ const Root: React.FC = () => (
     calculateMetadata={async ({ props }) => {
       const p = props as ReconProps;
       return { durationInFrames: Math.ceil(p.secs * FPS), width: p.w || 1920, height: p.h || 1080 };
+    }}
+  />
+  <Composition
+    id="SceneLib"
+    component={SceneLib as React.FC<any>}
+    fps={FPS}
+    width={1920}
+    height={1080}
+    durationInFrames={FPS * 6}
+    defaultProps={{ template: "carousel", images: [], secs: 6, seed: 0 } as SceneLibProps}
+    calculateMetadata={async ({ props }) => {
+      const p = props as SceneLibProps;
+      return { durationInFrames: Math.max(1, Math.ceil(p.secs * FPS)), width: p.w || 1920, height: p.h || 1080 };
     }}
   />
   <Composition

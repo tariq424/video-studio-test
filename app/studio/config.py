@@ -132,6 +132,14 @@ DEFAULTS = {
     "claude_exchange_dir": "F:/code/claude-exchange",
     "ai_renditions_of_people": True,   # owner 2026-12-10: AI pictures of real/known people are fine (\"i like this rendition\") within YouTube rules: policy_safe prompt, GENERATED tag, altered-content disclosure; supersedes 12-04/12-07 "never lookalikes"
     "own_stock_search": True,   # owner 2026-12-12 ("what about stock videos?"): the plan searches the free APIs again (seconds a beat); was False 2026-12-10 -   # owner 2026-12-10: "i don't see why we do our own stock search at all" - Koda finds stock
+    # owner 2026-12-12 ("completely overhaul the pipeline's architecture"): the conveyor belt - every picture beat fetched in bulk
+    # beside the narration, then made one by one in the plan (top rung -> local vision check -> camera move / 3D template ->
+    # locked .mp4), 2 min cap per rung; B-roll is a file check and assembly only glues (conveyor.py, scene_lib.py)
+    "conveyor_on": True,
+    "conveyor_rung_secs": 120,
+    "conveyor_gallery_max": 6,      # beats a video that get a 3D scene-library template (carousel / curved wall / screen grid)
+    "conveyor_pool_wait_secs": 300,
+    "scene_lib_max_secs": 16,
     "koda_max_per_job": 12,   # owner 2026-12-10: "dont send zillions of stock requests to koda"
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures

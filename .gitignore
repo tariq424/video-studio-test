@@ -21,6 +21,8 @@ pinokio/logs/
 pinokio/installed.flag
 remotion/out/
 remotion/_preview_bundle/
+remotion/_scene_bundle/
+remotion/_scene_bundle.stamp
 screenshots/
 
 # cloud-stills browser profile (logins, cookies)

@@ -1,0 +1,719 @@
+"""The conveyor belt (owner 2026-12-12): one-and-done picture making, in the PLAN.
+
+    "Move the entire visual generation to the Planning Stage. The loop must be strictly sequential per beat:
+     1. Try the top rung (Koda/Flow/Atlas).
+     2. Run the local vision check. If it fails, drop to the next rung immediately. Do not mull about. Hard timeout of 2 minutes
+        per rung.
+     3. If it passes, render the camera move right then and there.
+     4. Lock the final .mp4 clip in the assets folder. Move to the next beat immediately.
+     By the time Planning ends, every beat is a finished .mp4. The B-roll stage should take 0 minutes (just a file check), and
+     Assembly is just FFmpeg gluing them together."
+
+Two parts:
+
+  POOL (start(), a side thread from the voice stage on - bulk, never per beat): the director's source decisions (cached for the
+  walk), ONE planning call for every beat's stock searches / "similar" search / gallery prompts, Koda's one stock batch, the
+  Flow pictures as whole messages (flow_batch, never prompt by prompt) and the stock API candidates.
+
+  CONVEYOR (run(), the "conveyor" stage after captions): beat by beat, in order, down the chain
+        source -> koda -> gallery (scene_lib template) -> flow -> stock -> cloud -> stock_similar -> card
+  Every rung gets RUNG_CAP seconds, wall clock, for fetch + vision check + render together; past it the rung is abandoned and the
+  next one starts. The first rung that passes renders the beat to build/conveyor/clips/<beat>.mp4 at the beat's own length and
+  the beat is LOCKED (state.json): a resumed job never walks it again. A beat no rung fills gets the card (cards never black).
+
+Stock is always legal (Pexels / Pixabay API, Koda's licence-checked clips) and is ADAPTED to the beat, never waited on: a clip
+of another shape is fitted whole over a blurred copy of itself, a short one plays at real speed and then its last frame carries on
+with a slow rigid push (no slowed-down judder). Settings: conveyor_on, conveyor_rung_secs (120), conveyor_rungs,
+conveyor_gallery_max (6), conveyor_pool_wait_secs (300).
+"""
+import copy, json, re, threading, time
+from pathlib import Path
+
+from . import media
+
+RUNG_CAP = 120          # seconds a rung may take, fetch + check + render together
+W, H, FPS = 1920, 1080, 30
+OVERLAP = 1.2           # a clip plays on under the next one (Teaser OVERLAP_S) - rendered a little longer than its slot
+CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
+NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
+         "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card"}
+PROV = {"source": "source", "koda": "stock_exchange", "gallery": "threejs", "flow": "flow_batch", "stock": "stock",
+        "cloud": "cloud", "stock_similar": "stock", "card": "card"}
+
+_RUN = {}               # job dir -> pool state
+NAME = re.compile(r"\b(?!The |A |An )[A-Z][a-z]+(?: [A-Z][a-z]+)+\b")   # "Xi Jinping", "Donald Trump" in a prompt
+_LOCK = threading.Lock()
+
+
+def on(cfg):
+    return bool((cfg or {}).get("conveyor_on", False))
+
+
+def _dir(job, *sub):
+    d = Path(job) / "build" / "conveyor"
+    for s in sub: d = d / s
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _read(p, default):
+    try: return json.loads(Path(p).read_text(encoding="utf-8"))
+    except (OSError, ValueError): return default
+
+
+def _write(p, v):
+    tmp = Path(p).with_suffix(".tmp")
+    tmp.write_text(json.dumps(v, indent=1, ensure_ascii=False), encoding="utf-8"); tmp.replace(p)
+
+
+# ------------------------------------------------------------------ which beats ride the belt
+def conveyable(v):
+    """A picture beat. Charts, designed cards, drawn graphics, the owner's own clips and post-render edits keep their own makers."""
+    if v.get("type") == "chart" or v.get("g") or v.get("card") or v.get("own") or v.get("edit_bgs") or v.get("edit_clip"):
+        return False
+    return v.get("stock_src") != "yours"
+
+
+def beats(plan):
+    return [(s, v) for s in plan.get("sections", []) if not s.get("cta") for v in s.get("visuals", []) if conveyable(v)]
+
+
+def vo_of(plan, s, v):
+    d = (v.get("director") or {}).get("vo")
+    if d: return str(d)
+    from . import render
+    return render.vo_slice(plan, s, v, pad=0)
+
+
+def shot_of(v, vo):
+    return " ".join(str(v.get("template_prompt") or v.get("prompt") or vo).split())
+
+
+def slot_secs(cfg, job, plan, log=print):
+    """{beat id: seconds on screen} - the explainer's own split (explainer._bounds over the section's narration and word times)."""
+    from . import explainer as X
+    job = Path(job); out = {}
+    for si, s in enumerate(plan.get("sections", [])):
+        try:
+            vd = media.dur(job / "voice" / f"{s['id']}.wav") or 0.0
+            pause = float(cfg.get("explainer_pause_secs", 2.5)) if si < len(plan["sections"]) - 1 else 0.0
+            D = X.LEAD + vd + X.TAIL + pause
+            wt, _ = X.section_words(cfg, job, s, log)
+            vis = list(s.get("visuals") or [])
+            if si == 0: vis = [{"id": "_title"}] + vis
+            bnd = X._bounds(wt, len(vis), D)
+            if si == 0 and len(vis) > 1 and bnd[1] > X.TITLE_SECS:
+                n = len(vis); bnd = [0.0, X.TITLE_SECS] + [X.TITLE_SECS + (D - X.TITLE_SECS) * k / (n - 1) for k in range(1, n - 1)] + [D]
+            for i, v in enumerate(vis):
+                if v["id"] != "_title": out[v["id"]] = max(1.5, bnd[i + 1] - bnd[i])
+        except Exception as e:
+            log(f"  conveyor: {s.get('id')} lengths estimated ({str(e)[:80]})")
+            n = max(1, len(s.get("visuals") or []))
+            for v in s.get("visuals") or []: out[v["id"]] = max(3.0, len(str(s.get("vo") or "").split()) / 2.6 / n)
+    return out
+
+
+# ------------------------------------------------------------------ the pool: everything fetched in bulk, beside the narration
+POOL_SYS = "You plan the pictures of a news explainer. Reply with JSON only."
+POOL_ASK = """For each beat you get its id, its narration and the shot the writer wanted. Reply {{"beats": [{{
+ "id": "...",
+ "q": "2-4 word stock footage search for exactly this shot (things, places, actions; never a person's name)",
+ "similar": "2-3 word broader search for a generic shot with the same setting or mood that any stock library has",
+ "look": "stock" if ordinary real footage can show it, "ai" if only a made picture can (a specific scene, a named person's moment, an idea),
+ "gallery": null, or ONLY for a beat whose narration lists or compares several separate things (products, places, roles, options,
+   steps, eras): 3 or 4 short photo prompts, one per thing, each a single photorealistic 16:9 shot with no text or logos
+}}, ...]}}
+Choose the {gmax} beats of this list that best name several separate things (people's roles, places, products, eras, examples,
+options) and give each of them a gallery - they become 3D picture galleries; every other beat gets null. Show only what the
+narration says; invent nothing.
+{facts}
+Beats:
+{rows}"""
+
+
+def _fallback_row(vo, shot):
+    words = [w for w in re.findall(r"[A-Za-z]{4,}", shot or vo) if w.lower() not in ("photorealistic", "cinematic", "lighting", "shot", "with")]
+    return {"q": " ".join(words[:3]) or "city street", "similar": " ".join(words[:2]) or "city", "look": "stock", "gallery": None}
+
+
+def plan_pool(cfg, job, items, log=print, stop=lambda: False):
+    """items [(bid, vo, shot)] -> {bid: {q, similar, look, gallery}} (cached in build/conveyor/pool.json)."""
+    pf = _dir(job) / "pool.json"; have = _read(pf, {})
+    todo = [it for it in items if it[0] not in have]
+    if todo:
+        from .llm import LLM
+        facts = str(cfg.get("story_facts") or "")[:1200]
+        gmax = min(int(cfg.get("conveyor_gallery_max", 6)), max(1, round(len(items) / 9)))   # about one beat in nine, capped
+        gleft = max(0, gmax - sum(1 for r in have.values() if r.get("gallery")))
+        try:
+            with LLM(cfg, log, stop) as llm:
+                for k in range(0, len(todo), 30):
+                    part = todo[k:k + 30]
+                    rows = "\n".join(json.dumps({"id": b, "narration": vo[:400], "shot": sh[:300]}, ensure_ascii=False) for b, vo, sh in part)
+                    want = min(gleft, max(1 if gleft else 0, round(gmax * len(part) / max(1, len(items)))))
+                    try:
+                        j = llm.trace("conveyor pool").chat_json(POOL_SYS, POOL_ASK.format(gmax=want, rows=rows, facts=(
+                            "Story facts (never contradict them): " + facts) if facts else ""), max_tokens=max(1500, 140 * len(part) + 600))
+                    except Exception as e:
+                        if str(e) in ("cancelled", "stopped"): raise
+                        log(f"  conveyor pool: planning call failed ({str(e)[:120]}); plain searches for {len(part)} beat(s)"); j = {}
+                    got = {str(r.get("id")): r for r in (j.get("beats") or []) if isinstance(r, dict)} if isinstance(j, dict) else {}
+                    for b, vo, sh in part:
+                        r = got.get(b) or {}
+                        row = _fallback_row(vo, sh)
+                        if str(r.get("q") or "").strip(): row["q"] = str(r["q"]).strip()[:60]
+                        if str(r.get("similar") or "").strip(): row["similar"] = str(r["similar"]).strip()[:50]
+                        if r.get("look") in ("stock", "ai"): row["look"] = r["look"]
+                        g = r.get("gallery")
+                        if isinstance(g, list) and gleft > 0:
+                            g = [" ".join(str(x).split())[:300] for x in g if str(x or "").strip()][:4]
+                            if len(g) >= 3: row["gallery"] = g; gleft -= 1
+                        have[b] = row
+        except Exception as e:
+            if str(e) in ("cancelled", "stopped"): raise
+            log(f"  conveyor pool: no planning model ({str(e)[:120]}); plain searches")
+            for b, vo, sh in todo: have.setdefault(b, _fallback_row(vo, sh))
+        _write(pf, have)
+        log(f"  conveyor pool: {len(have)} beat(s) planned, {sum(1 for r in have.values() if r.get('gallery'))} gallery beat(s), "
+            f"{sum(1 for r in have.values() if r.get('look') == 'ai')} need a made picture")
+    return have
+
+
+def _flow_beats(cfg, items, pool, source_ids):
+    """Up to flow_batch_max pictures for Flow, chosen gallery first, then the beats only a made picture can show, then the rest -
+    sent in BEAT ORDER so the first Flow message carries the first beats the belt reaches."""
+    cap = int(cfg.get("flow_batch_max", 60)); pos = {b: i for i, (b, _, _) in enumerate(items)}
+    gal, ai, rest = [], [], []
+    for b, vo, sh in items:
+        r = pool.get(b) or {}
+        for k, p in enumerate(r.get("gallery") or []):
+            gal.append({"id": f"{b}__g{k}", "prompt": p, "narration": vo, "_b": b})
+        if b in source_ids: continue
+        (ai if r.get("look") == "ai" else rest).append({"id": b, "prompt": sh, "narration": vo, "_b": b})
+    chosen = (gal + ai + rest)[:cap]
+    chosen.sort(key=lambda x: (pos.get(x["_b"], 0), x["id"]))
+    return [{k: v for k, v in x.items() if k != "_b"} for x in chosen]
+
+
+def _flow_thread(cfg, job, fb, log, stop, st):
+    try:
+        from . import flow_batch
+        got = flow_batch.run(cfg, job, fb, log, stop, sub="conveyor_flow")
+        log(f"  conveyor pool: Flow brought {len(got)} of {len(fb)} picture(s)")
+    except Exception as e:
+        log(f"  conveyor pool: Flow batch failed ({type(e).__name__}: {str(e)[:120]}); the belt goes on without it")
+    finally:
+        st["flow_done"].set()
+
+
+def api_search(q, vo, log, k=4):
+    """Pexels + Pixabay, interleaved (owner 2026-12-12: legal stock from the two APIs; they answer in seconds - no browser search,
+    no slow archive). A query naming a person is not sent (footage.queries_for_stock)."""
+    from . import footage
+    qs = footage.queries_for_stock([q], vo) if q else []
+    if not qs: return []
+    lists = []
+    for fn in (footage.pexels, footage.pixabay):
+        try: lists.append(fn(qs[0], "landscape", log, 1920)[:k])
+        except Exception as e: log(f"    {fn.__name__} '{qs[0]}' failed ({str(e)[:60]})")
+    return [x for pair in __import__("itertools").zip_longest(*lists) for x in pair if x]
+
+
+def _stock_cands(cfg, job, items, pool, source_ids, log, stop):
+    cf = _dir(job) / "stock_cands.json"; have = _read(cf, {})
+    n = 0
+    for b, vo, sh in items:
+        if stop(): return
+        if b in have or b in source_ids: continue
+        q = (pool.get(b) or {}).get("q") or " ".join(sh.split()[:4])
+        c = api_search(q, vo, log)
+        have[b] = c[:8]; n += 1
+        if n % 10 == 0: _write(cf, have)
+    _write(cf, have)
+    log(f"  conveyor pool: stock candidates for {len(have)} beat(s)")
+
+
+def _items(job, plan):
+    return [(v["id"], vo_of(plan, s, v), shot_of(v, vo_of(plan, s, v))) for s, v in beats(plan)]
+
+
+def start(cfg, job, plan, log=print, stop=lambda: False):
+    """Start the bulk pool beside the narration (idempotent). Never raises."""
+    if not on(cfg): return None
+    key = str(Path(job))
+    with _LOCK:
+        st = _RUN.get(key)
+        if st and st["thread"].is_alive(): return st
+        st = {"planned": threading.Event(), "flow_done": threading.Event(), "stock_done": threading.Event(), "flow_ids": set(),
+              "t0": time.time()}
+        _RUN[key] = st
+    pc = copy.deepcopy(plan)
+
+    def run():
+        try:
+            from . import director, story_facts
+            c = story_facts.with_facts(cfg, job, log)
+            try: director.route_plan(job, pc, c, log, stop, kind="long")   # warms build/director_routes.json for the belt
+            except Exception as e:
+                if str(e) == "cancelled": raise
+                log(f"  conveyor pool: source decisions not pre-made ({str(e)[:100]})")
+            items = _items(job, pc)
+            src = {v["id"] for _, v in beats(pc) if v.get("source_visual") and (v.get("director") or {}).get("source_allowed")}
+            pool = plan_pool(c, job, items, log, stop)
+            st["planned"].set()
+            try:
+                from . import stock_exchange
+                threading.Thread(target=stock_exchange.send_plan, args=(c, job, log), daemon=True).start()   # Koda: ONE batch
+            except Exception as e: log(f"  conveyor pool: Koda batch not sent ({str(e)[:80]})")
+            fb = _flow_beats(c, items, pool, src)
+            st["flow_ids"] = {b["id"] for b in fb}
+            threading.Thread(target=_flow_thread, args=(c, job, fb, log, stop, st), daemon=True).start()
+            _stock_cands(c, job, items, pool, src, log, stop)
+        except Exception as e:
+            log(f"  conveyor pool stopped ({type(e).__name__}: {str(e)[:120]})")
+        finally:
+            st["planned"].set(); st["stock_done"].set()
+            if not st["flow_ids"]: st["flow_done"].set()
+            log(f"  conveyor pool: bulk fetch planned and searched in {(time.time() - st['t0']) / 60:.1f} min")
+    st["thread"] = threading.Thread(target=run, daemon=True, name=f"conveyor-pool-{Path(job).name}")
+    st["thread"].start()
+    log("Conveyor pool: source decisions, picture plan, Koda batch, Flow batch and stock search started beside the narration")
+    return st
+
+
+def _state_of(job):
+    return _RUN.get(str(Path(job)))
+
+
+# ------------------------------------------------------------------ the local vision check
+CHECK = """You check one picture before it is used as B-roll in a news video.
+Narration over it: "{vo}"
+The shot wanted: "{shot}"
+B-roll rarely shows every detail of a line; judge it the way a film editor would.
+Answer with JSON only:
+{{"score": 3 if it shows what the line is about, 2 if it shows the right kind of subject, place or activity (fair generic B-roll
+  for the line), 1 if it only shares the line's setting or mood, 0 if it is unrelated or would confuse a viewer,
+ "mostly_text": true if big words or letters fill most of the frame,
+ "collage": true if it is several separate pictures in a grid or stacked,
+ "broken": true if it is blank, garbled, badly distorted, or has a big watermark across it,
+ "seen": "one sentence: what the picture shows"}}"""
+
+
+def _vision(cfg, image, prompt, timeout):
+    import base64, requests
+    if cfg.get("vet_provider", "local") not in ("local", "", None, "off"):
+        from . import footage
+        return footage._vision(cfg, image, prompt)
+    url = cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
+    r = requests.post(url + "/api/chat", timeout=max(5, timeout), json={"model": cfg.get("vet_model", "qwen2.5vl:7b"), "stream": False,
+        "keep_alive": "10m", "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(Path(image).read_bytes()).decode()]}],
+        "options": {"temperature": 0.1, "num_predict": 160}})
+    if r.status_code != 200: raise RuntimeError(f"Ollama {r.status_code}")
+    return r.json()["message"]["content"]
+
+
+def check(cfg, image, vo, shot, deadline, strict=True, log=print):
+    """-> (ok, why). The local vision model looks at the picture (or a clip's middle frame); `strict` wants a fit, the similar
+    rung only a related picture. When the model is down the picture passes (a check outage never stops the belt)."""
+    from .llm import parse_json
+    left = deadline - time.time()
+    if left < 6: return False, "no time left for the vision check"
+    try:
+        j = parse_json(_vision(cfg, image, CHECK.format(vo=str(vo)[:450].replace('"', "'"), shot=str(shot)[:300].replace('"', "'")), left - 2)) or {}
+    except Exception as e:
+        log(f"    vision check unavailable ({str(e)[:80]}); picture kept"); return True, "vision check unavailable"
+    yes = lambda k: str(j.get(k)).strip().lower() in ("true", "yes", "1")
+    seen = " ".join(str(j.get("seen") or "").split())[:140]
+    if yes("broken"): return False, f"broken or watermarked ({seen})"
+    if yes("mostly_text"): return False, f"mostly text ({seen})"
+    if yes("collage"): return False, f"a collage ({seen})"
+    try: score = int(float(j.get("score")))
+    except (TypeError, ValueError): score = 2 if yes("fits") else (1 if yes("related") else 0)
+    need = 2 if strict else 1   # an exact rung wants the right subject; the similar rung the same setting or mood
+    if score < need: return False, f"fit {score}/3, needs {need} ({seen})"
+    facts = cfg.get("story_facts") or ""
+    if facts and seen and deadline - time.time() > 8:
+        try:
+            from . import render_gate
+            bad = render_gate.contradiction(cfg, facts, seen, vo, log)
+            if bad: return False, f"contradicts the story facts ({bad})"
+        except Exception: pass
+    return True, seen
+
+
+def _mid_frame(clip, dest):
+    d = media.dur(clip, tries=1) or 2.0
+    media.ff("-ss", f"{d * 0.5:.2f}", "-i", clip, "-frames:v", "1", "-q:v", "3", dest, timeout=60)
+    return dest
+
+
+# ------------------------------------------------------------------ renders: every beat leaves as an .mp4 of its own length
+MOVES = ["wide", "dolly", "orbit-r", "close", "crane-down", "pull", "low-angle", "orbit-l", "push", "pedestal-up", "hero", "pan-lr",
+         "tilt-down", "pan-rl"]
+
+
+def render_still(still, secs, out, idx, prev=None):
+    """A still -> its rigid camera move (camera_moves.render_path, rigid: nothing bends), focused on the faces when it has any."""
+    import cv2
+    from . import camera_moves
+    move = MOVES[idx % len(MOVES)]
+    if move == prev: move = MOVES[(idx + 1) % len(MOVES)]
+    box = None
+    try:
+        img = cv2.imread(str(still), cv2.IMREAD_COLOR)
+        if img is not None: box = camera_moves.faces_box(img)
+    except Exception: box = None
+    if box and move in ("pan-lr", "pan-rl", "crane-down", "tilt-down"): move = "close"   # a face: stay on it
+    camera_moves.render_path(still, [(move, float(secs))], out, box=box, size=(W, H), rigid=True)
+    if not media.ok(out, 0.5): raise RuntimeError("camera move render failed")
+    return move
+
+
+def _probe(src):
+    import subprocess
+    from .media import _bin
+    try:
+        r = subprocess.run([_bin("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                            "-of", "csv=p=0", str(src)], capture_output=True, text=True, timeout=30)
+        w, h = [int(x) for x in r.stdout.strip().split(",")[:2]]
+        return w, h
+    except Exception:
+        return 0, 0
+
+
+def adapt_clip(src, secs, out, log=print):
+    """Fit any legal clip to the beat (owner 2026-12-12: "use FFmpeg ... to crop or adapt it to fit the beat"):
+      - near 16:9: cover-cropped to the frame; any other shape: the whole clip over a blurred, darker copy of itself (no heads cut);
+      - longer than the beat: its first `secs`; shorter: it plays ONCE at real speed, then its last frame carries on with a slow
+        rigid push (a slowed clip judders) - one continuous shot."""
+    src, out = Path(src), Path(out)
+    d = media.dur(src) or 0.0
+    if d <= 0.3: raise RuntimeError("clip has no length")
+    w, h = _probe(src); ar = (w / h) if w and h else 16 / 9
+    if 1.6 <= ar <= 1.95:
+        vf = f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},setsar=1,fps={FPS},format=yuv420p"
+        fc = None
+    else:
+        fc = (f"[0:v]split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=28,eq=brightness=-0.10[bg];"
+              f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={FPS},format=yuv420p[v]")
+    play = min(d, float(secs))
+    first = out.with_name(out.stem + "_a.mp4") if d < secs - 0.7 else out
+    args = ["-i", src, "-t", f"{play:.3f}", "-an"]
+    args += (["-filter_complex", fc, "-map", "[v]"] if fc else ["-vf", vf])
+    media.ff(*args, "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", first, timeout=300)
+    if first == out:
+        if d < secs:   # a short gap: hold the last frame
+            held = out.with_name(out.stem + "_h.mp4")
+            media.ff("-i", out, "-vf", f"tpad=stop_mode=clone:stop_duration={secs - d:.3f}", "-an", "-c:v", "libx264", "-preset",
+                     "veryfast", "-crf", "16", held, timeout=120); held.replace(out)
+        return out, f"{w}x{h} clip {'cropped' if not fc else 'fitted whole over a blurred fill'}, {play:.1f}s"
+    # the last frame carries the rest of the beat with a rigid push that starts on the very same framing (no visible join)
+    last = out.with_name(out.stem + "_last.jpg")
+    media.ff("-sseof", "-0.08", "-i", first, "-frames:v", "1", "-q:v", "2", last, timeout=60)
+    from . import camera_moves
+    tail = out.with_name(out.stem + "_b.mp4")
+    camera_moves.render_path(str(last), [("push", float(secs) - play + 0.1)], tail, size=(W, H), rigid=True)
+    lst = out.with_name(out.stem + "_list.txt")
+    lst.write_text(f"file '{first.name}'\nfile '{tail.name}'\n", encoding="utf-8")
+    media.ff("-f", "concat", "-safe", "0", "-i", lst, "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+             "-r", str(FPS), out, timeout=300, cwd=str(out.parent))
+    for f in (first, tail, last, lst): Path(f).unlink(missing_ok=True)
+    return out, f"{w}x{h} clip, {play:.1f}s at real speed then its last frame pushed in for {secs - play:.1f}s"
+
+
+# ------------------------------------------------------------------ the rungs. Each: ctx -> (out mp4 | "source" | None, why)
+def _r_source(c):
+    v = c["v"]
+    if not (v.get("source_visual") and (v.get("director") or {}).get("source_allowed")):
+        return None, "no source moment planned for this line"
+    from . import source_visuals
+    item = source_visuals.make(c["cfg"], c["job"], c["job"] / "build", {**v, "vo": c["vo"]}, c["log"])
+    if not item: return None, "no source clip cut"
+    c["source_item"] = item
+    return "source", f"source clip at {float((v.get('source_visual') or {}).get('start') or 0):.0f}s"
+
+
+def _r_koda(c):
+    from . import stock_exchange
+    got = stock_exchange.ready(c["cfg"], c["job"], "long", c["bid"], c["log"])
+    if not got: return None, "no Koda clip delivered for this beat (yet)"
+    src, res = got
+    ok, why = check(c["cfg"], _mid_frame(src, c["tmp"] / "koda.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"])
+    if not ok: return None, f"Koda clip rejected: {why}"
+    if not stock_exchange.may_modify(res.get("licence")):
+        out = stock_exchange._framed(src, c["out"], W, H, c["secs"])
+        if not out: return None, "Koda clip could not be framed"
+        how = "shown unchanged in a framed window (licence)"
+    else:
+        _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
+    c["credit"] = stock_exchange.credit(res)
+    return c["out"], f"Koda clip ({res.get('source')}, {res.get('licence')}): {how}"
+
+
+def _flow_pic(c, fid):
+    wd = c["job"] / "build" / "conveyor_flow"; p = wd / f"{fid}.jpg"
+    st = _state_of(c["job"])
+    while not p.is_file() and st and fid in st.get("flow_ids", set()) and not st["flow_done"].is_set() and time.time() < c["deadline"] - 45:
+        time.sleep(3)
+    return p if p.is_file() else None
+
+
+def _r_flow(c):
+    st = _state_of(c["job"])
+    if not (c["job"] / "build" / "conveyor_flow" / f"{c['bid']}.jpg").is_file() and not (st and c["bid"] in st.get("flow_ids", set())):
+        return None, "not in this video's Flow batch"
+    pic = _flow_pic(c, c["bid"])
+    if not pic: return None, "Flow picture not back in time"
+    from . import flow_batch
+    clip = flow_batch.clip_for(pic)
+    if clip:
+        ok, why = check(c["cfg"], _mid_frame(clip, c["tmp"] / "veo.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"])
+        if ok:
+            _, how = adapt_clip(clip, c["secs"], c["out"], c["log"])
+            c["ai"] = True
+            return c["out"], f"Flow Veo clip: {how}"
+    ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"])
+    if not ok: return None, f"Flow picture rejected: {why}"
+    move = render_still(pic, c["secs"], c["out"], c["idx"], c.get("prev_move"))
+    c["move"] = move; c["ai"] = True
+    return c["out"], f"Flow picture, {move} camera move"
+
+
+def _r_gallery(c):
+    g = (c["pool"] or {}).get("gallery") or []
+    if not g: return None, "not a gallery beat"
+    from . import scene_lib
+    pics = []   # (picture, the prompt it was made from)
+    main = c["job"] / "build" / "conveyor_flow" / f"{c['bid']}.jpg"
+    if main.is_file(): pics.append((main, c["shot"]))
+    for k in range(len(g)):
+        p = _flow_pic(c, f"{c['bid']}__g{k}")
+        if p: pics.append((p, g[k]))
+    good = []
+    for p, want in pics:   # each picture against its OWN prompt, as strictly as any picture rung
+        if time.time() > c["deadline"] - 40: break
+        ok, why = check(c["cfg"], p, c["vo"], want, c["deadline"] - 30, True, c["log"])
+        if ok: good.append(p)
+        else: c["log"](f"    gallery picture {p.name} rejected: {why}")
+    t = scene_lib.pick(c["vo"], len(good), c["idx"], c.get("prev_tpl"))
+    if not t: return None, f"only {len(good)} gallery picture(s) passed (3+ needed)"
+    out, why = scene_lib.render(t, good, c["secs"], W, H, c["out"], c["log"], seed=c["idx"],
+                                timeout=max(20, c["deadline"] - time.time()), cfg=c["cfg"])
+    if not out: return None, f"scene library: {why}"
+    c["tpl"] = t; c["ai"] = True
+    return c["out"], f"scene library: {why}"
+
+
+def _stock_try(c, cands, strict, label):
+    from . import footage
+    d = _dir(c["job"], "stock")
+    for cand in cands[:3]:
+        if time.time() > c["deadline"] - 25: return None, f"{label}: out of time"
+        try:
+            footage.sheet(cand, d)
+            frame = d / f"{cand['id']}_f1.jpg"
+            if not frame.is_file(): frame = d / f"{cand['id']}.jpg"
+        except Exception as e:
+            c["log"](f"    {label} {cand.get('id')}: preview failed ({str(e)[:60]})"); continue
+        ok, why = check(c["cfg"], frame, c["vo"], c["shot"], c["deadline"] - 20, strict, c["log"])
+        if not ok:
+            c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: {why}"); continue
+        try:
+            src = footage.fetch(cand, d / f"{cand['id']}.mp4", max(4.0, c["secs"] + 0.5))
+        except Exception as e:
+            c["log"](f"    {label} {cand.get('id')}: download failed ({str(e)[:60]})"); continue
+        _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
+        c["clip"] = cand
+        return c["out"], f"{label} {cand.get('src', '')} {cand.get('id')}: {how}"
+    return None, f"{label}: none of {min(3, len(cands))} candidate(s) passed"
+
+
+def _r_stock(c):
+    cands = (_read(_dir(c["job"]) / "stock_cands.json", {}) or {}).get(c["bid"])
+    if cands is None:   # not searched in the pool (a source beat, or the pool was late): the APIs answer in seconds
+        cands = api_search((c["pool"] or {}).get("q") or " ".join(c["shot"].split()[:4]), c["vo"], c["log"])
+    if not cands: return None, "no stock candidates"
+    return _stock_try(c, cands, True, "stock")
+
+
+def _r_cloud(c):
+    from . import cloudgen
+    pic = c["tmp"] / "cloud.jpg"
+    r = cloudgen.generate(c["cfg"], c["shot"], pic, "16:9", c["log"], tag=f"{c['bid']} cloud", job=c["job"])
+    if not r.get("ok") or not pic.is_file(): return None, f"no cloud still ({str(r.get('why'))[:100]})"
+    ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"])
+    if not ok: return None, f"cloud still rejected: {why}"
+    keep = _dir(c["job"], "pictures") / f"{c['bid']}_cloud.jpg"; keep.write_bytes(pic.read_bytes())
+    move = render_still(keep, c["secs"], c["out"], c["idx"], c.get("prev_move"))
+    c["move"] = move; c["ai"] = True
+    return c["out"], f"Cloudflare still ({r.get('provider')}), {move} camera move"
+
+
+def _r_stock_similar(c):
+    """owner 2026-12-12: "If Koda fails to find the exact match, search for a similar clip on Pexels/Pixabay and use FFmpeg ... to
+    crop or adapt it to fit the beat. Do not get stuck waiting for a perfect match." Keyword APIs only (seconds), a related clip
+    is enough."""
+    q = (c["pool"] or {}).get("similar") or " ".join(c["shot"].split()[:2])
+    cands = api_search(q, c["vo"], c["log"], k=3)
+    if not cands: return None, f"no similar stock for '{q}'"
+    return _stock_try(c, cands, False, f"similar stock '{q}'")
+
+
+RUNGS = {"source": _r_source, "koda": _r_koda, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
+         "stock_similar": _r_stock_similar}
+
+
+def _timed(fn, c, cap):
+    """Run one rung with a hard wall-clock cap. -> (result, why). A rung past its cap is abandoned (it writes only to its own
+    temporary file, so a late finish can never overwrite a locked beat)."""
+    box = {}
+
+    def go():
+        try: box["r"] = fn(c)
+        except Exception as e: box["e"] = e
+    t = threading.Thread(target=go, daemon=True); t.start(); t.join(cap)
+    if t.is_alive(): return None, f"timed out after {cap:.0f} s"
+    if "e" in box:
+        e = box["e"]
+        if str(e) == "cancelled": raise e
+        return None, f"error ({type(e).__name__}: {' '.join(str(e).split())[:120]})"
+    return box.get("r") or (None, "nothing")
+
+
+# ------------------------------------------------------------------ locking a beat
+def _lock(c, rung, res, why):
+    job, v, bid = c["job"], c["v"], c["bid"]
+    if rung == "source":
+        item = c["source_item"]
+        rel = str(Path(item["path"]).relative_to(job)).replace("\\", "/")
+        for k in ("g", "chart", "illustration", "picture", "layers"): v.pop(k, None)
+        v.update(type="motion" if item["type"] == "video" else "still", stock=rel, stock_src="source", no_stock=True,
+                 tag=item.get("tag", ""), credit=item.get("credit", ""), short_credit=item.get("short_credit", ""))
+    elif rung == "card":
+        for k in ("stock", "stock_src", "picture", "layers", "illustration", "tag", "credit", "short_credit"): v.pop(k, None)
+        v["type"] = "motion"; rel = None
+    else:
+        final = _dir(job, "clips") / f"{bid}.mp4"
+        Path(res).replace(final)
+        rel = str(final.relative_to(job)).replace("\\", "/")
+        for k in ("g", "illustration", "picture", "layers", "tag", "credit", "short_credit", "no_stock", "timestamp"): v.pop(k, None)
+        v.update(type="motion", stock=rel, stock_src="conveyor")
+        if c.get("clip"):
+            from . import footage
+            try: footage.apply_credit(v, c["clip"])
+            except Exception: pass
+        if c.get("credit"): v["credit"] = c["credit"]
+        if c.get("ai") and c.get("named"): v["tag"] = "GENERATED · AI picture"
+    v["director_rung"] = "conveyor"; v["conveyor_rung"] = rung
+    try:
+        from . import director
+        director.provenance(job, "long", bid, (v.get("director") or {}).get("role") or "context", PROV.get(rung, rung),
+                            [rel] if rel else [], c["log"], made=f"[conveyor {NAMES.get(rung, rung)}] {why}"[:900])
+    except Exception: pass
+    return rel
+
+
+def locked(job, v, state):
+    r = state.get(v["id"]) or {}
+    if not r.get("rung") or v.get("director_rung") != "conveyor": return False
+    if r["rung"] == "card": return True
+    return bool(v.get("stock")) and (Path(job) / v["stock"]).is_file()
+
+
+def chain(cfg, pool_row):
+    ch = [x for x in (cfg.get("conveyor_rungs") or CHAIN) if x in RUNGS]
+    if not (pool_row or {}).get("gallery"): ch = [x for x in ch if x != "gallery"]
+    return ch
+
+
+def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=()):
+    """One beat down the belt. -> state record {rung, why, secs, tries}."""
+    job = Path(job); bid = v["id"]; t_b = time.time()
+    vo = vo_of(plan, s, v); shot = shot_of(v, vo)
+    tmp = _dir(job, "work", bid)
+    cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
+    tries = []
+    for rung in chain(cfg, pool_row):
+        if stop(): raise RuntimeError("cancelled")
+        t0 = time.time()
+        c = {"cfg": cfg, "job": job, "v": v, "s": s, "bid": bid, "vo": vo, "shot": shot, "secs": float(secs), "pool": pool_row,
+             "idx": idx, "prev_move": prev.get("move"), "prev_tpl": prev.get("tpl"), "deadline": t0 + cap, "log": log, "tmp": tmp,
+             "out": tmp / f"{rung}.mp4",
+             # owner: AI renditions of real people carry the GENERATED tag - a cast name in the line, or a person's name in the shot
+             "named": any(n.lower() in vo.lower() for n in named) or bool(NAME.search(" ".join([shot] + list((pool_row or {}).get("gallery") or []))))}
+        res, why = _timed(RUNGS[rung], c, cap)
+        dt = round(time.time() - t0, 1)
+        tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200]})
+        log(f"  {bid}: {rung}: {'fired' if res else 'failed'} ({dt:.0f}s): {why}")
+        if res:
+            rel = _lock(c, rung, res, why)
+            prev.update(move=c.get("move"), tpl=c.get("tpl"))
+            return {"rung": rung, "file": rel, "why": str(why)[:300], "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2)}
+    _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
+    log(f"  {bid}: card (no rung passed in {time.time() - t_b:.0f}s)")
+    return {"rung": "card", "file": None, "why": "no rung passed", "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2)}
+
+
+def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
+    """The conveyor stage: every picture beat leaves as a locked, finished .mp4 (or the card). Resumable beat by beat."""
+    job = Path(job); t_all = time.time()
+    from . import director, story_facts, footage
+    cfg = story_facts.with_facts(cfg, job, log)
+    st = start(cfg, job, plan, log, stop)   # no-op while the pool already runs (it starts with the narration)
+    if st and not st["planned"].wait(float(cfg.get("conveyor_pool_wait_secs", 300))):
+        log("  conveyor: the picture plan is late; beats without it use plain searches")
+    director.route_plan(job, plan, cfg, log, stop, kind="long")   # the source decisions (pre-made by the pool: cached)
+    pool = _read(_dir(job) / "pool.json", {})
+    secs_of = slot_secs(cfg, job, plan, log)
+    sf = _dir(job) / "state.json"; state = _read(sf, {})
+    try: footage.ensure_vet_model(cfg, log)
+    except Exception as e: log(f"  conveyor: vision model not ready ({str(e)[:80]}); pictures pass unchecked while it is down")
+    if any((pool.get(v["id"]) or {}).get("gallery") for _, v in beats(plan)):
+        try:
+            from . import scene_lib
+            scene_lib.bundle(log)
+        except Exception as e: log(f"  conveyor: scene library unavailable ({str(e)[:100]})")
+    try: named = director._cast_names(job)
+    except Exception: named = []
+    todo = beats(plan); prev = {}; n_new = 0
+    log(f"Conveyor: {len(todo)} picture beat(s), {sum(1 for _, v in todo if locked(job, v, state))} already locked; "
+        f"rungs {' -> '.join(chain(cfg, {'gallery': 1}))} -> card, {float(cfg.get('conveyor_rung_secs', RUNG_CAP)):.0f}s cap each")
+    for idx, (s, v) in enumerate(todo):
+        if stop(): raise RuntimeError("cancelled")
+        if locked(job, v, state): continue
+        slot = secs_of.get(v["id"], 6.0)
+        secs = round(slot * 1.08 + OVERLAP, 2)
+        state[v["id"]] = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, named)
+        _write(sf, state); n_new += 1
+        if save: save(plan)
+        if n_new % 10 == 0:
+            done = sum(1 for _, x in todo if locked(job, x, state))
+            log(f"Conveyor: {done} of {len(todo)} beats locked ({(time.time() - t_all) / 60:.1f} min)")
+    try: footage.unload_vet_model(cfg)
+    except Exception: pass
+    tally = {}
+    for _, v in todo:
+        r = (state.get(v["id"]) or {}).get("rung") or "?"; tally[r] = tally.get(r, 0) + 1
+    log(f"Conveyor: done in {(time.time() - t_all) / 60:.1f} min, {n_new} beat(s) walked: "
+        + ", ".join(f"{NAMES.get(k, k)} {n}" for k, n in sorted(tally.items(), key=lambda x: -x[1])))
+    report(job, plan)
+    return state
+
+
+def check_files(job, plan, log=print):
+    """The B-roll stage under the conveyor: a file check, nothing made. -> beats whose locked file is missing."""
+    job = Path(job); state = _read(_dir(job) / "state.json", {})
+    todo = beats(plan); miss = [v["id"] for _, v in todo if not locked(job, v, state)]
+    log(f"B-roll: file check - {len(todo) - len(miss)} of {len(todo)} picture beat(s) locked by the conveyor"
+        + (f"; {len(miss)} missing ({', '.join(miss[:10])}) show the card" if miss else ""))
+    return miss
+
+
+def report(job, plan=None):
+    """build/conveyor/report.md: every beat's rung, its tries and its time."""
+    job = Path(job); state = _read(_dir(job) / "state.json", {})
+    rows = ["| beat | rung | secs | slot | tries |", "|---|---|---|---|---|"]
+    for bid, r in state.items():
+        tr = "; ".join(f"{t['rung']} {'ok' if t['ok'] else 'x'} {t['secs']:.0f}s" for t in r.get("tries") or [])
+        rows.append(f"| {bid} | {NAMES.get(r.get('rung'), r.get('rung'))} | {r.get('secs', 0):.0f} | {r.get('slot', 0):.1f} | {tr} |")
+    (_dir(job) / "report.md").write_text("# Conveyor report\n\n" + "\n".join(rows) + "\n", encoding="utf-8")

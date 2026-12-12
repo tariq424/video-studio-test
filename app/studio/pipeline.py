@@ -5,14 +5,14 @@ from . import config, transcript, writer, render, assemble, media, sources, shor
 from .wangp import WanGP
 
 STAGES = ["transcript", "script", "short_script", "review", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render",
-          "charts", "voice", "captions", "broll", "presenter", "motion", "stills", "premake", "assemble"]
-LONG = {"script", "charts", "voice", "captions", "broll", "presenter", "motion", "stills", "premake", "assemble"}
+          "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"]
+LONG = {"script", "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"}
 SHORT = {"short_script", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render"}
 def stages_for(mode): return [s for s in STAGES if not ((mode == "short" and s in LONG) or (mode == "long" and s in SHORT))]
 
 SMOKE_SECS = 30.0   # "smoke test" Shorts: about 75 words of narration including the closing line
 
-GPU_STAGES = {"charts", "voice", "captions", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_premake",
+GPU_STAGES = {"charts", "voice", "captions", "conveyor", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_premake",
               "short_stock", "short_voice", "short_fallback", "short_review", "short_render"}   # every render stage (Claude: the draft left out short_render/assemble/charts)
 
 
@@ -123,7 +123,7 @@ def _length_check(j, out, target, what, log):
 
 
 SHORT_STAGES = {"short_script", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render"}
-LONG_STAGES = {"script", "charts", "voice", "captions", "broll", "presenter", "motion", "stills", "premake", "assemble"}
+LONG_STAGES = {"script", "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"}
 
 def output_of(st):
     return "short" if st in SHORT_STAGES else "explainer" if st in LONG_STAGES else "both"
@@ -158,10 +158,17 @@ def _send_plan_batch(j, cfg, log):
         log(f"Music requests not sent ({str(e_)[:100]})")
 
 
+def _conveyed(j, cfg):
+    """This job's picture beats were made by the conveyor (owner 2026-12-12): B-roll is a file check, motion / stills make nothing."""
+    return bool(cfg.get("conveyor_on", False)) and not j.state.get("conveyor_failed") \
+        and (j.dir / "build" / "conveyor" / "state.json").is_file()
+
+
 def _plan_long_stock(j, mode, cfg, log, stop):
     """owner 2026-12-10 ("everything must be done in the planned stage"): the explainer's stock is searched here too, beside the
     Short's (the planned stock beats only); its walk later only picks. Never fails the Short."""
-    if "broll" in stages_for(mode) and not cfg.get("short_stock_on_demand", False) and cfg.get("own_stock_search", False):
+    if "broll" in stages_for(mode) and not cfg.get("short_stock_on_demand", False) and cfg.get("own_stock_search", False) \
+            and not cfg.get("conveyor_on", False):   # owner 2026-12-12: under the conveyor the pool searches (conveyor.start)
         try:
             from . import director
             director.stock_prefetch(cfg, j.dir, j.plan(), None, log, stop)
@@ -632,7 +639,7 @@ class Studio:
             except Exception as e:
                 j = self.job(jid); j.log("ERROR: " + str(e)); j.log(traceback.format_exc()[-1500:])
                 n = int(j.state.get("auto_retries", 0))
-                rendering = j.state.get("stage") in ("charts", "voice", "captions", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render")
+                rendering = j.state.get("stage") in ("charts", "voice", "captions", "conveyor", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render")
                 if jid in self.cancel and "cancelled" in str(e):   # hard stop (Abort) interrupted a step: stopped, not an error
                     self.cancel.discard(jid); j.save(status="stopped", cancelled=True); j.log("Stopped")
                     finish_partial(j, config.load(), j.log)
@@ -973,8 +980,12 @@ class Studio:
                 if st == "charts": render.do_charts(j.dir, plan, cfg, log)
                 elif st == "voice":
                     try:   # owner 2026-12-10 (plan item 10): the web picture rungs work while the narrator reads
-                        from . import prefetch
-                        prefetch.start(j.dir, plan, cfg, log, stop)
+                        from . import conveyor
+                        if conveyor.on(cfg) and "broll" not in j.state.get("done", []):   # owner 2026-12-12: the bulk pool instead
+                            conveyor.start(cfg, j.dir, plan, log, stop)
+                        else:
+                            from . import prefetch
+                            prefetch.start(j.dir, plan, cfg, log, stop)
                     except Exception as e: log(f"  pictures beside narration skipped ({str(e)[:120]})")
                     _need_tts(wg, cfg); render.do_voice(j.dir, plan, cfg, wg, log, stop)
                 elif st == "captions":
@@ -994,6 +1005,22 @@ class Studio:
                             log(f"On-screen presenter skipped ({type(e).__name__}: {' '.join(str(e).split())[:300]}); "
                                 "the explainer continues without it")
                             s["presenter"] = False; j.save(presenter=False)
+                elif st == "conveyor":   # owner 2026-12-12: every picture beat made, checked, rendered and locked here
+                    from . import conveyor
+                    if conveyor.on(cfg) and "broll" not in j.state.get("done", []):
+                        try:
+                            conveyor.run(cfg, j.dir, plan, log, stop, save=j.save_plan)
+                        except Exception as e:
+                            if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
+                            log(f"Conveyor stopped ({type(e).__name__}: {' '.join(str(e).split())[:300]}); the B-roll walk makes "
+                                "the beats it did not lock")
+                            j.save(conveyor_failed=True)
+                        j.save_plan(plan)
+                    else:
+                        log("Conveyor: off for this job (conveyor_on is off, or its B-roll was already made); the B-roll walk runs")
+                elif st == "broll" and _conveyed(j, cfg):   # owner 2026-12-12: "The B-roll stage should take 0 minutes (just a file check)"
+                    from . import conveyor
+                    conveyor.check_files(j.dir, plan, log)
                 elif st == "broll":
                     try:   # the walk never drives the image services' browser while the side thread does
                         from . import prefetch
@@ -1012,6 +1039,8 @@ class Studio:
                             if stop(): raise RuntimeError("cancelled")
                             dbg.manual("broll")
                         footage.long_broll(j.dir, plan, cfg, log, stop, safe); j.save_plan(plan)
+                elif st in ("motion", "stills") and _conveyed(j, cfg):
+                    log(f"{st.capitalize()}: nothing to make - the conveyor locked every picture beat as a finished clip")
                 elif st == "motion":
                     if any(v["type"] == "motion" and not v.get("stock") for x in plan["sections"] for v in x["visuals"]): _want_wangp(wg, cfg, log)
                     render.do_motion(j.dir, plan, cfg, wg, log, stop); j.save_plan(plan)
