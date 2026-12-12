@@ -26,7 +26,9 @@ CATALOG = {
     "camera-hold": ("2026-12-10 Nvidia explainer: 9 freezes of 1-1.8 s on generated stills (the camera move eased to a dead stop)",
                     "camera_moves.drift: the move never stops; the hold move travels"),
     "source-jump": ("2026-12-10 Nvidia explainer 0:30, 1:51, 8:16, 9:48, 10:04, 13:08: our excerpt crossed the source's own edit",
-                    "cutting.split(clip_cuts): the piece moves inside one source shot, else is split at the edit with our transition"),
+                    "cutting.split(clip_cuts): the piece moves inside one source shot, else is split at the edit with our transition; "
+                    "last word on the final timeline: guard -> source_edits (also holds each piece before the next edit, "
+                    "2026-12-11 Short b2 flash)"),
     "dark-stretch": ("2026-12-10 $40 Trillion Short: 22.5 s of dark backdrop under the captions (1:12-1:36) and 4.4 s of a blank "
                      "'Wikimedia' picture (0:02) passed every check", "leading gaps filled (legal_gate.fill_empty), blank pictures "
                      "refused (open_fill.blank); every finished file scanned for dark stretches (dark_stretch)"),
@@ -473,6 +475,10 @@ def guard(data, pub, log=print):
             legal_gate.fill_empty(data, pub, job, _c.load(), log, done, probe=lambda s: _probe(pub / s)[2])
         except Exception as e_:
             log(f"  empty beat: skipped ({type(e_).__name__}: {str(e_)[:100]})")
+    try:   # 2026-12-11 He Turned Down Short b2: source shots added after the cutter crossed the source's own edits
+        source_edits(data, pub, done)
+    except Exception as e_:
+        log(f"  source edits: skipped ({type(e_).__name__}: {str(e_)[:100]})")
     if job is not None:   # owner 2026-12-07: every shot's source and license archived next to the job
         try:
             from . import legal_gate
@@ -483,6 +489,51 @@ def guard(data, pub, log=print):
         log(f"  smoke guard {bid}: [{cid}] {what}")
     if done: log(f"  smoke guard: {len(done)} old bug(s) caught and corrected before the render")
     return done
+
+
+def source_edits(data, pub, done, cuts=None):
+    """source-jump, last word (2026-12-11 He Turned Down Short b2: "the source's own edit jumps inside this shot" + a 0.03 s flash).
+    cutting.split snaps source pieces to the source's own shots, but (a) the excerpts the evidence / open-fill steps add come after
+    it, (b) a piece split at an edit starts 0.04 s after it and so ran ~1 frame past the NEXT edit (the flash), and (c) a shot keeps
+    playing TAIL s under the next one. On the final timeline: a source shot starting just before an edit moves past it; an edit
+    inside the shown part splits the shot there (our seam, not the source's jump); every piece holds its last frame before the
+    next edit. cuts(src) -> the clip's own edits (s); default cutting.cuts_maker(pub)."""
+    if cuts is None:
+        from .cutting import cuts_maker
+        cuts = cuts_maker(Path(pub))
+    for b in data.get("beats") or []:
+        bgs = b.get("bgs") or []; out = []; bid = b.get("id")
+        for i, bg in enumerate(bgs):
+            if (bg.get("type") != "video" or not bg.get("src") or "SOURCE" not in str(bg.get("tag") or "").upper()
+                    or any(bg.get(k) for k in ("user", "seq", "insert", "loop"))):
+                out.append(bg); continue
+            try: cs = sorted(float(c) for c in (cuts(bg["src"]) or []))
+            except Exception: cs = []
+            if not cs: out.append(bg); continue
+            a = float(bg.get("from") or 0)
+            e = float(bgs[i + 1].get("from", b.get("dur"))) if i + 1 < len(bgs) else float(b.get("dur") or 0)
+            rt = float(bg.get("rate") or 1.0); s = float(bg.get("start") or 0)
+            early = [c for c in cs if s + 0.005 < c <= s + 0.5]
+            if early:
+                s = round(early[-1] + 0.04, 3); bg = dict(bg, start=s)
+                done.append((bid, "source-jump", f"shot {i} starts after the source's edit at {early[-1]:.2f}s"))
+            inner = [c for c in cs if s + 0.5 < c < s + (e - a - 0.5) * rt]
+            pieces = [bg]
+            for c in inner:
+                nb = dict(bg, **{"from": round(a + (c - s) / rt, 3), "start": round(c + 0.04, 3), "cut": True}); nb.pop("freezeAt", None)
+                pieces.append(nb)
+            if inner: done.append((bid, "source-jump", f"shot {i} split at the source's own edit(s) {', '.join(f'{c:.2f}s' for c in inner)}"))
+            for k, pc in enumerate(pieces):
+                pa = float(pc.get("from") or 0); pe = float(pieces[k + 1]["from"]) if k + 1 < len(pieces) else e
+                ps = float(pc.get("start") or 0)
+                nxt = [c for c in cs if c > ps + 0.02]
+                if nxt and nxt[0] < ps + (pe - pa + TAIL) * rt:
+                    fz = round(max(0.1, (nxt[0] - ps) / rt - 0.05), 3)
+                    if pc.get("freezeAt") is None or float(pc["freezeAt"]) > fz:
+                        pc["freezeAt"] = fz
+                        done.append((bid, "source-jump", f"shot {i}: last frame before the source's edit at {nxt[0]:.2f}s held"))
+            out.extend(pieces)
+        b["bgs"] = out
 
 
 def _shots(data, total_frames=None):
