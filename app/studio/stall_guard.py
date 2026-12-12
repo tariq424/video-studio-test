@@ -25,11 +25,16 @@ FAIL = re.compile(r"unavailable|failed|failure|error|could not|couldn't|timed ou
 TS = re.compile(r"^\[(\d\d):(\d\d):(\d\d)\]\s*")
 # A rung that fired (or a beat recorded) is progress: the repeats before it are the ladder doing its job, not spinning
 # (owner's Bait-ul-Maqdis run, 2026-11-29: 27 beats each logged the same stock miss, then fired a picture)
-PROGRESS = re.compile(r": fired: |\bPROVENANCE\b")
+# 2026-12-12 (Newsroom job 20261211_211751): a route that delivered ("r15: done in 58s", "grok clip in 41s", Flow's
+# "16 of 20 picture(s) back") is progress too: the Grok prebake made a picture a minute for 40 min and the guard, seeing
+# no "fired" line, stopped a healthy job
+PROGRESS = re.compile(r": fired: |\bPROVENANCE\b|\br\d+: done in \d+s|\bclip in \d+s\b|picture\(s\) back\b")
 # A render piece that failed, had its bad clip swapped out and retried is the renderer handling it (it gives up on its own
 # after its retries); different pieces failing once each is not one failure spinning (Steve Eisman job, 2026-12-01: six
 # recovered pieces read as "the same failure 6 times" and the guard stopped a render that was 88% done)
-NOT_FAIL = re.compile(r"already fired|media recovered; retry", re.I)
+# ... and a route sitting out its planned pause ("r16 skipped (paused after repeated timeouts, 54 min left)") is the
+# ladder routing around it, not a failure repeating (same job: 18 such skips read as spinning)
+NOT_FAIL = re.compile(r"already fired|media recovered; retry|paused after repeated timeouts|paused for an hour", re.I)
 RENDERED = re.compile(r"Rendered (\d+)/\d+ frames")
 
 

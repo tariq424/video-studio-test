@@ -119,3 +119,24 @@ def test_a_ladder_that_keeps_firing_is_not_spinning():
     assert g.spinning(lines) is None
     stuck = [f"[14:{k:02d}:00]   model call failed (Error code: 400), retrying" for k in range(30)]
     assert g.spinning(stuck)
+
+
+def test_a_paused_route_skipping_during_a_grok_prebake_is_not_spinning():
+    """Newsroom job 20261211_211751 (2026-12-12): the Grok prebake made a picture a minute for 40 min; each item also
+    logged the paused Grok-video route as skipped. The guard read 18 skips and no progress and stopped a healthy job."""
+    from studio import stall_guard as sg
+    lines = []
+    for k in range(40):
+        m = 33 + k
+        h, mm = (23, m) if m < 60 else (0, m - 60)
+        lines.append(f"[{h:02d}:{mm:02d}:26]   r16 skipped (paused after repeated timeouts, {54 - k} min left)")
+        lines.append(f"[{h:02d}:{mm:02d}:30]   r15: done in {50 + k % 20}s (prefs: already clean || composer ready after 5s)")
+    assert sg.spinning(lines) is None
+
+
+def test_route_skips_alone_are_not_failures_but_real_failures_still_count():
+    from studio import stall_guard as sg
+    skips = [f"[10:{m:02d}:00]   r16 skipped (paused after repeated timeouts, 30 min left)" for m in range(0, 40, 2)]
+    assert sg.spinning(skips) is None
+    fails = [f"[10:{m:02d}:00]   s1_{m}: flow: failed: no answer" for m in range(0, 40, 2)]
+    assert sg.spinning(fails) is not None
