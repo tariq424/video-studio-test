@@ -19,6 +19,10 @@ TAIL = 1.15   # Teaser.tsx: every shot plays OVERLAP_S = 1.0 s (framed 1.1 s) un
 CATALOG = {
     "held-frame": ("2026-12-10 Nvidia explainer: 3-4 s freezes where an animation or clip was shorter than its slot (freezeAt)",
                    "cutting.split: slowed at most 1.15x, else its last frame continues as a still with a camera move; hold <= 0.75 s"),
+    "still-as-clip": ("2026-12-11 He Turned Down Short b5 / b8 / b10: an AI still saved as a 6 s clip with no move (the ai_image "
+                      "rung's still_clip, 'Remotion moves it'), placed as a full-frame video that assembly only glues: every shot "
+                      "cut from it stood still 1.1-1.5 s", "qc_repair.still_clip draws a rigid camera move in the plan "
+                      "(tests/test_still_clip_moves.py); scan: held-frame"),
     "camera-hold": ("2026-12-10 Nvidia explainer: 9 freezes of 1-1.8 s on generated stills (the camera move eased to a dead stop)",
                     "camera_moves.drift: the move never stops; the hold move travels"),
     "source-jump": ("2026-12-10 Nvidia explainer 0:30, 1:51, 8:16, 9:48, 10:04, 13:08: our excerpt crossed the source's own edit",

@@ -97,18 +97,6 @@ def clip_ok(cfg, clip, work, label=""):
     return True, ""
 
 
-def still_clip(img, out, secs, W, H):
-    """A plain clip of one picture (no move: Remotion moves the still in the final cut). -> Path or None."""
-    try:
-        out = Path(out); secs = max(1.0, float(secs or 6.0))
-        media.ff("-loop", 1, "-i", img, "-t", f"{secs:.2f}", "-vf",
-                 f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=30",
-                 "-c:v", "libx264", "-preset", "veryfast", "-crf", 20, "-pix_fmt", "yuv420p", out, timeout=120)
-        return out if out.exists() and out.stat().st_size > 1000 else None
-    except Exception:
-        return None
-
-
 def image_to_video(img, out, secs, W, H, log=None):
     """The local Python image-to-video maker. Owner, 2026-11-11 ("ghosting... the parallax is broken. fuzzy images and ghosting
     are major issue"): the old cut-out parallax lifted the subject off a painted-in background, and the paint showed as grey
@@ -154,11 +142,35 @@ def image_to_video(img, out, secs, W, H, log=None):
     return out
 
 
+STILL_MOVES = ("push", "pan-lr", "dolly", "crane-down", "pull", "pan-rl")
+
+
 def still_clip(img, out, secs, W, H):
-    media.ff("-loop", 1, "-i", img, "-t", f"{secs:.2f}", "-vf",
-             f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,format=yuv420p",
-             "-r", 30, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", out, timeout=300)
-    return Path(out)
+    """One picture as a clip WITH a rigid camera move (push / pan / dolly / crane / pull, the whole picture moving as one; no
+    depth warp - rigid-stills rule), drawn here in the plan. 2026-12-11 Short of job 20261211_021013 b5 / b8 / b10: this made a
+    plain looped still ("Remotion moves it"), but the clip goes on the timeline as a full-frame VIDEO that assembly only glues,
+    so 6 s of nothing moving (smoke scan: held-frame 1.1-1.5 s on every shot cut from it). The move is picked from the file
+    name, so beats vary; every head stays in frame. -> Path or None."""
+    out = Path(out); secs = max(1.0, float(secs or 6.0))
+    try:
+        import cv2
+        from . import camera_moves
+        im = cv2.imread(str(img), cv2.IMREAD_COLOR)
+        if im is None: return None
+        try: box = camera_moves.faces_box(im)
+        except Exception: box = None
+        move = STILL_MOVES[sum(Path(img).stem.encode()) % len(STILL_MOVES)]
+        camera_moves.render_path(im, [(move, secs)], out, size=(W, H), box=box, rigid=True)
+        if out.exists() and out.stat().st_size > 1000: return out
+    except Exception:
+        pass
+    try:   # the move could not be drawn: the plain picture rather than no picture (the smoke scan flags it as held)
+        media.ff("-loop", 1, "-i", img, "-t", f"{secs:.2f}", "-vf",
+                 f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,format=yuv420p",
+                 "-r", 30, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", out, timeout=300)
+        return out if out.exists() and out.stat().st_size > 1000 else None
+    except Exception:
+        return None
 
 
 def _cfg_no_google(cfg):
@@ -300,7 +312,7 @@ def _img_rung(ctx, img, tag):
         if v.get("state") != "unchecked":
             out = ctx["work"] / f"{img.stem}_still.mp4"
             clip = still_clip(img, out, ctx["need"], ctx["W"], ctx["H"])
-            if clip: return clip, img, f"{tag} (still; Remotion moves it)"
+            if clip: return clip, img, f"{tag} (still, rigid camera move)"
     if ctx["cfg"].get("atlas_plate_on", True):
         # owner 2026-12-01: the Asset Bible still moves in Atlas (a flat plane under a dolly / pan / crane / orbit, headless
         # Chrome), not the CPU depth parallax. Owner 2026-12-02: EVERY picture does (Flow batch, AI images): the depth is real,
@@ -313,7 +325,7 @@ def _img_rung(ctx, img, tag):
             if good: return Path(clip), img, f"{tag} -> Atlas plate"
     if not ctx["cfg"].get("cpu_parallax", False):   # owner 2026-12-03: static or real 3D; warped paper is banned (the CPU depth parallax is off everywhere): a plain still clip instead
         clip = still_clip(img, ctx["work"] / f"{img.stem}_still.mp4", ctx["need"], ctx["W"], ctx["H"])
-        if clip: return clip, img, f"{tag} (still)"
+        if clip: return clip, img, f"{tag} (still, rigid camera move)"
         ctx["images"].append(img)
         return None, img, f"{tag}: could not make a still clip"
     out = ctx["work"] / f"{img.stem}_i2v.mp4"
@@ -387,6 +399,7 @@ def _rung_ownframe(ctx):
 def _rung_static(ctx):
     for img in ctx["images"]:
         out = still_clip(img, ctx["work"] / f"{img.stem}_still.mp4", ctx["need"], ctx["W"], ctx["H"])
+        if not out: continue
         good, why = clip_ok(ctx["cfg"], out, ctx["work"], f"{img.stem}_still")
         if good: return out, img, f"static image held ({img.name})"
     return None, None, "no image made for this span passed the frame check"
