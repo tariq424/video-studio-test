@@ -34,3 +34,21 @@ def test_too_few_api_clips_ask_the_browser_first_in_the_list(monkeypatch):
 
 def test_own_stock_search_is_on_by_default():
     assert config.DEFAULTS["own_stock_search"] is True
+
+
+def test_voice_reads_with_10_steps(monkeypatch):
+    """Owner 2026-12-12: VoiceStudio narration at 10 steps (was its default 16, ~2x slower)."""
+    from studio import tts
+    assert config.DEFAULTS["voicestudio_num_step"] == 10
+    sent = []
+    monkeypatch.setattr(tts, "cloned_ready", lambda cfg, start=True: "")
+    monkeypatch.setattr(tts, "wait_for_memory", lambda *a, **k: None)
+    monkeypatch.setattr(tts, "_vs_unload", lambda cfg, log: None)
+    monkeypatch.setattr(tts, "_vs_post", lambda cfg, path, body=None, timeout=600: sent.append(body) or b"RIFF\0\0\0\0WAVE")
+    monkeypatch.setattr(tts.media, "ok", lambda *a, **k: False)
+    monkeypatch.setattr(tts.media, "ff", lambda *a, **k: None)
+    import tempfile, pathlib
+    out = pathlib.Path(tempfile.mkdtemp(dir="G:/claude_work/tmp")) / "p.wav"
+    try: tts.cloned_batch(dict(config.DEFAULTS, tts_engine="my_original"), [("Hello there.", out)], lambda m: None)
+    except RuntimeError: pass   # the fake WAV is no real audio; only the request matters here
+    assert sent and sent[0]["num_step"] == 10

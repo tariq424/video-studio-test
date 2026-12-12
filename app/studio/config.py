@@ -58,6 +58,7 @@ DEFAULTS = {
     "video_seed_required": True,      # owner 2026-12-01: the video rung animates a seed picture (the beat's Flow picture), never text
     "grok_rung_on": True,             # 2026-12-06 owner: Grok clip (else still) right after the Flow batch, before stock (grok_rung.py)
     "grok_clips_max": 12,             # Grok clips per explainer; Grok stills after that
+    "voicestudio_num_step": 10,   # owner 2026-12-12 chose 10: same paragraph 84 s at 16 steps (4.3x real time) -> 43 s (2.3x)
     "grok_clip_timeout": 180,   # owner 2026-12-12: every clip that came back took <= 139 s (12-10..12-12); 300 s waits were dead time
     "grok_prebake_max_min": 10,   # owner 2026-12-12: was 40 (two prebakes cost 80 min of job 20261211_211751); Flow + stock + Cloudflare first
     # owner 2026-12-10 ("all assets ready at the plan stage, not JIT"): stock is searched in the plan for every beat that may
