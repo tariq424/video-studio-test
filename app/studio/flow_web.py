@@ -340,6 +340,32 @@ def answer_question(page, our_text=""):
     return q
 
 
+QUOTA = re.compile(r"only have \d+ images? left on ([^.(]+?)\s*\(", re.I)
+
+
+def quota_choice(page):
+    """owner 2026-12-12 (job 20261212_064527: 0 of 20 back): Flow's daily image allowance ran short and it asked "You
+    requested 18 images, but you only have 8 images left on Nano Banana 3 ... Switch to Nano Banana 2.1 / Generate 8
+    images". Pick the switch (every scene still gets its picture, no upgrade, no credits), else generate what is left.
+    -> what was pressed, or None."""
+    try:
+        text = page.locator("body").inner_text(timeout=5000)
+    except Exception:
+        return None
+    m = QUOTA.search(text or "")
+    if not m: return None
+    for pat in (r"^\s*switch to nano banana", r"^\s*generate \d+ images?"):
+        for b in page.get_by_role("button", name=re.compile(pat, re.I)).all():
+            try:
+                if b.is_visible():
+                    label = " ".join(b.inner_text().split())
+                    b.click(); log(f"  Flow: daily allowance short on {m.group(1).strip()} - pressed \"{label}\""); return label
+            except Exception:
+                continue
+    log(f"  Flow: daily allowance short on {m.group(1).strip()}, but no choice button was found")
+    return None
+
+
 def approve(page):
     """Flow quotes credits for Veo clips: its plain 'Approve' once, never 'Always approve'. -> True when pressed."""
     for b in page.get_by_role("button", name=re.compile(r"^approve$", re.I)).all():

@@ -57,7 +57,7 @@ def _wait_stall(page, before, expected, minutes, msg, first_wait=5.0, stall=3.0,
     """Poll Flow's grid every 20 s until every item is in, or no NEW item has come for `stall` minutes (none at all:
     `first_wait` minutes), or `minutes` in all. Owner 2026-12-03: a batch had 7 of 20 by minute 5 and then nothing."""
     t0, last, changed, steady, approved = time.time(), -1, time.time(), 0, False
-    asked, first_from = 0, t0
+    asked, first_from, quota_done = 0, t0, False
     new = []
     while time.time() - t0 < minutes * 60:
         page.wait_for_timeout(20000)
@@ -67,6 +67,11 @@ def _wait_stall(page, before, expected, minutes, msg, first_wait=5.0, stall=3.0,
         if video and not approved:
             approved = fw.approve(page)
         new = [t for t in fw.tiles(page) if t["key"] not in before]
+        if not new and not quota_done:
+            try:   # 2026-12-12: Flow stopped to ask how to spend a short daily allowance - answer it, wait again
+                if fw.quota_choice(page): quota_done = True; first_from = time.time()
+            except Exception as e:
+                log(f"  could not answer Flow's allowance question ({str(e)[:100]})")
         if not new and asked < 2 and time.time() - t0 >= 40 and time.time() - first_from >= 40:
             try:   # 2026-12-11: the agent stopped to ask a question (Veo clip length) and made nothing - answer it, wait again
                 if fw.answer_question(page, msg): asked += 1; first_from = time.time()
