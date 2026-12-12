@@ -526,6 +526,8 @@ def cloned_batch(cfg, items, log, tag="voice", stop=lambda: False):
                 raws = []
                 for k, piece in enumerate(_takes(t)):   # VoxCPM2 takes at most 4,096 characters: split at sentences, never cut
                     body = {"model": "voxcpm2", "voice": name, "input": piece, "response_format": "wav", "language": "en"}
+                    if cfg.get("voicestudio_num_step"):   # owner 2026-12-12 ("why is the voice so slow?"): VoiceStudio's default is 16
+                        body["num_step"] = int(cfg["voicestudio_num_step"])   # steps a take; fewer steps, faster read (benchmarked)
                     for attempt in (1, 2):   # its model process can die once (memory); VoiceStudio respawns it on the next call
                         try: audio = _vs_post(cfg, "/v1/audio/speech", body); break
                         except Exception as ex:

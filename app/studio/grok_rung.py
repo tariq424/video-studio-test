@@ -21,7 +21,7 @@ the picture is smaller than the frame; fit_frame() then places it on the W x H f
 cropped), any space left filled by a blurred, darkened copy of itself. No Real-ESRGAN (missing, GPU busy, failed): Lanczos +
 a light sharpen; that failing too: the picture at its own size over the same blurred fill. A keyframe every second.
 
-Settings: grok_rung_on (true), grok_clips_max (12 per video), grok_clip_timeout (300 s), grok_prebake_max_min (40),
+Settings: grok_rung_on (true), grok_clips_max (12 per video), grok_clip_timeout (180 s), grok_prebake_max_min (10),
 grok_esrgan_model ("realesrgan-x4plus"), grok_esrgan_scale (4), grok_esrgan_lock_wait_s (600), grok_esrgan_budget_s (600).
 Measured 2026-12-06 on a 6 s 736x384 Grok clip (145 frames): realesrgan-x4plus 137 s, realesr-animevideov3-x2 12 s; x4plus is
 clearly the better picture (anime-x2 looks painted), so x4plus stays, with a per-video budget: once a video's Real-ESRGAN time
@@ -192,7 +192,7 @@ def make(cfg, job, bid, prompt, work, log, W=W, H=H, seed=None, premade_only=Fal
     if want_clip:
         raw = work / "grok_raw.mp4"
         r = mediaroutes.run(cfg, "r16", prompt, aspect, raw, log, image=ref if ref.is_file() else None,
-                            timeout=int(cfg.get("grok_clip_timeout", 300)))
+                            timeout=int(cfg.get("grok_clip_timeout", 180)))
         if r and media.ok(raw) and _finish(cfg, raw, fit_mp4, work, log, W, H, job):
             if not ref.is_file():
                 try: media.ff("-ss", 0.3, "-i", raw, "-frames:v", 1, "-q:v", 2, ref, timeout=60)
@@ -224,7 +224,7 @@ def prebake(cfg, job, items, log, stop=lambda: False, W=W, H=H, plan_file="grok_
     from . import mediaroutes
     if not mediaroutes.available(cfg):
         log("Grok prebake: skipped (no media-route profiles)"); return {}
-    budget = float(cfg.get("grok_prebake_max_min", 40)) * 60
+    budget = float(cfg.get("grok_prebake_max_min", 10)) * 60
     t0, out, last, plan = time.time(), {}, {}, {}
     log(f"Grok prebake: {len(items)} beat(s), before the walk (clips up to {cfg.get('grok_clips_max', 12)}, then stills)")
     for it in items:

@@ -58,7 +58,8 @@ DEFAULTS = {
     "video_seed_required": True,      # owner 2026-12-01: the video rung animates a seed picture (the beat's Flow picture), never text
     "grok_rung_on": True,             # 2026-12-06 owner: Grok clip (else still) right after the Flow batch, before stock (grok_rung.py)
     "grok_clips_max": 12,             # Grok clips per explainer; Grok stills after that
-    "grok_clip_timeout": 300,
+    "grok_clip_timeout": 180,   # owner 2026-12-12: every clip that came back took <= 139 s (12-10..12-12); 300 s waits were dead time
+    "grok_prebake_max_min": 10,   # owner 2026-12-12: was 40 (two prebakes cost 80 min of job 20261211_211751); Flow + stock + Cloudflare first
     # owner 2026-12-10 ("all assets ready at the plan stage, not JIT"): stock is searched in the plan for every beat that may
     # use it (Short: short_stock stage, beside the narration; explainer: its pre-production); the walk only picks from it
     "short_stock_on_demand": False,
@@ -129,7 +130,7 @@ DEFAULTS = {
     "stock_exchange": True,   # owner 2026-12-10: beats stock could not fill go to Muse in one batch per job (claude-exchange)
     "claude_exchange_dir": "F:/code/claude-exchange",
     "ai_renditions_of_people": True,   # owner 2026-12-10: AI pictures of real/known people are fine (\"i like this rendition\") within YouTube rules: policy_safe prompt, GENERATED tag, altered-content disclosure; supersedes 12-04/12-07 "never lookalikes"
-    "own_stock_search": False,   # owner 2026-12-10: "i don't see why we do our own stock search at all" - Koda finds stock
+    "own_stock_search": True,   # owner 2026-12-12 ("what about stock videos?"): the plan searches the free APIs again (seconds a beat); was False 2026-12-10 -   # owner 2026-12-10: "i don't see why we do our own stock search at all" - Koda finds stock
     "koda_max_per_job": 12,   # owner 2026-12-10: "dont send zillions of stock requests to koda"
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures

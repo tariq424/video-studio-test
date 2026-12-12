@@ -210,6 +210,9 @@ def apply_credit(v, c):
         else: v.pop(k, None)
 
 
+WEB_STOCK_MIN = 3   # API candidates below which the slower browser search is asked too
+
+
 def cfg_web_stock():
     try: return bool(config.load().get("web_stock", True))
     except Exception: return False
@@ -225,12 +228,6 @@ def search_slot(queries, orient, text, log, want_long_side, cache, people=None):
     if not queries: return []
     lists = []
     space = bool(SPACE.search(" ".join(queries) + " " + text))
-    if queries and cfg_web_stock():   # owner 2026-12-10: the search engine's curation first (web_stock.py), then the keyword APIs
-        k = f"web|{orient}|{queries[0]}"
-        if k not in cache:
-            from . import web_stock
-            cache[k] = web_stock.find(queries[0], orient, log, want_long_side)
-        lists.append(cache[k])
     for i, q in enumerate(queries):
         for name, fn in (("pexels", lambda q: pexels(q, orient, log, want_long_side)), ("pixabay", lambda q: pixabay(q, orient, log, want_long_side))):
             if name == "pexels" and i > 0 and orient == "landscape": continue   # Pexels allows 200 searches/hour: 1 per long-video visual
@@ -262,6 +259,14 @@ def search_slot(queries, orient, text, log, want_long_side, cache, people=None):
             k = f"nasa|{q}"
             if k not in cache: cache[k] = nasa(q, log)
             lists.append(cache[k])
+    # owner 2026-12-12 (job 20261211_211751: one private-window search took 2.5 min for one slot): the keyword APIs answer in
+    # seconds, so they go first; the search engine's curation (web_stock.py, a real browser) only when they found too little
+    if queries and cfg_web_stock() and sum(map(len, lists)) < WEB_STOCK_MIN:
+        k = f"web|{orient}|{queries[0]}"
+        if k not in cache:
+            from . import web_stock
+            cache[k] = web_stock.find(queries[0], orient, log, want_long_side)
+        lists.insert(0, cache[k])
     out, seen = [], set()
     for i in range(max(map(len, lists), default=0)):
         for l in lists:

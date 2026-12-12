@@ -1,0 +1,36 @@
+"""Owner 2026-12-12: the free stock APIs (seconds) go first; the browser search (web_stock, ~2.5 min) only when they found too
+little. Our own stock search is on again in the plan."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from studio import config, footage  # noqa: E402
+
+
+def _clips(src, n): return [{"id": f"{src}{i}", "src": src} for i in range(n)]
+
+
+def _patch(monkeypatch, api_n, calls):
+    monkeypatch.setattr(footage, "cfg_web_stock", lambda: True)
+    monkeypatch.setattr(footage, "pexels", lambda q, o, log, w: _clips("px", api_n))
+    monkeypatch.setattr(footage, "pixabay", lambda q, o, log, w: [])
+    monkeypatch.setattr(footage, "_extra_sources", lambda: {})
+    from studio import archive, web_stock
+    monkeypatch.setattr(archive, "videos", lambda *a, **k: [])
+    monkeypatch.setattr(web_stock, "find", lambda *a, **k: calls.append(1) or _clips("web", 2))
+
+
+def test_enough_api_clips_skip_the_browser(monkeypatch):
+    calls = []; _patch(monkeypatch, 5, calls)
+    out = footage.search_slot(["factory floor robots"], "landscape", "a factory floor", lambda m: None, 1920, {})
+    assert not calls and out and all(c["src"] == "px" for c in out)
+
+
+def test_too_few_api_clips_ask_the_browser_first_in_the_list(monkeypatch):
+    calls = []; _patch(monkeypatch, 1, calls)
+    out = footage.search_slot(["factory floor robots"], "landscape", "a factory floor", lambda m: None, 1920, {})
+    assert calls and out[0]["src"] == "web"
+
+
+def test_own_stock_search_is_on_by_default():
+    assert config.DEFAULTS["own_stock_search"] is True
