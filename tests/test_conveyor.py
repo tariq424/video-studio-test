@@ -188,3 +188,66 @@ def test_gallery_checks_each_picture_against_its_own_prompt(tmp_path, monkeypatc
          "deadline": time.time() + 100, "log": print, "idx": 0, "secs": 5.0, "out": tmp_path / "o.mp4"}
     conveyor._r_gallery(c)
     assert seen == [("b.jpg", "main shot", True), ("b__g0.jpg", "p0", True), ("b__g1.jpg", "p1", True), ("b__g2.jpg", "p2", True)]
+
+
+# ---- owner 2026-12-12: "you are using way more youtube content than our legal limits which is few quick snippets"
+def _legal_setup(monkeypatch, tmp_path, role):
+    import studio.director as d
+    monkeypatch.setattr(d, "provenance", lambda *a, **k: None)
+    got = {}
+
+    def src(c):
+        c["source_item"] = {"type": "video", "path": str(tmp_path / "ex.mp4"), "tag": "SOURCE · The Show", "short_credit": "Clip: The Show"}
+        return "source", "source clip"
+
+    def stock(c):
+        got["rest"] = c["secs"]; Path(c["out"]).write_bytes(b"\0" * 20000); return c["out"], "stock clip"
+    monkeypatch.setattr(conveyor, "RUNGS", {"source": src, "stock": stock})
+    monkeypatch.setattr(conveyor, "portal_snippet", lambda s, secs, out, credit="": (Path(out).write_bytes(b"s"), out)[1])
+    monkeypatch.setattr(conveyor, "join", lambda a, b, out: (Path(out).write_bytes(b"\0" * 30000), out)[1])
+    v = {"id": "b", "type": "motion", "prompt": "x", "director": {"role": role, "source_allowed": True}, "source_visual": {"start": 5}}
+    s = {"id": "s", "vo": "x", "visuals": [v]}
+    return v, s, got
+
+
+def test_third_party_footage_only_as_a_short_evidence_snippet(tmp_path, monkeypatch):
+    v, s, got = _legal_setup(monkeypatch, tmp_path, "evidence")
+    legal = {"cap": 30.0, "used": 0.0, "clip_max": 4.0}
+    rec = conveyor.beat({"conveyor_rungs": ["source", "stock"]}, tmp_path, {"sections": [s]}, s, v, 10.0, {}, 0, {}, print,
+                        lambda: False, legal=legal)
+    assert rec["rung"] == "stock" and legal["used"] == 4.0
+    assert got["rest"] == 6.0                       # our own picture fills the rest of the beat
+    assert v["stock_src"] == "conveyor" and v["third_party_secs"] == 4.0 and v["credit"] == "Clip: The Show"
+    assert not str(v.get("tag", "")).startswith("SOURCE")
+
+
+def test_third_party_commentary_beats_get_no_source_footage(tmp_path, monkeypatch):
+    v, s, got = _legal_setup(monkeypatch, tmp_path, "context")
+    legal = {"cap": 30.0, "used": 0.0, "clip_max": 4.0}
+    rec = conveyor.beat({"conveyor_rungs": ["source", "stock"]}, tmp_path, {"sections": [s]}, s, v, 10.0, {}, 0, {}, print,
+                        lambda: False, legal=legal)
+    assert rec["rung"] == "stock" and legal["used"] == 0 and got["rest"] == 10.0 and "third_party_secs" not in v
+
+
+def test_third_party_budget_once_spent_stops_snippets(tmp_path, monkeypatch):
+    v, s, got = _legal_setup(monkeypatch, tmp_path, "evidence")
+    legal = {"cap": 30.0, "used": 28.0, "clip_max": 4.0}
+    conveyor.beat({"conveyor_rungs": ["source", "stock"]}, tmp_path, {"sections": [s]}, s, v, 10.0, {}, 0, {}, print,
+                  lambda: False, legal=legal)
+    assert legal["used"] == 28.0 and "third_party_secs" not in v
+
+
+def test_own_footage_is_exempt(tmp_path):
+    (tmp_path / "src").mkdir(); (tmp_path / "src" / "meta.json").write_text('{"own_footage": true}')
+    assert conveyor.legal_budget({}, tmp_path, 600) is None
+    (tmp_path / "src" / "meta.json").write_text('{}')
+    assert conveyor.legal_budget({}, tmp_path, 600) == {"cap": 90.0, "used": 0.0, "clip_max": 4.0}
+
+
+def test_evidence_snippet_is_framed_muted_and_capped(tmp_path):
+    src = _clip(tmp_path / "e.mp4", 1280, 720, 6)
+    out = conveyor.portal_snippet(src, 4.0, tmp_path / "snip.mp4", "Clip: The Show · YouTube")
+    assert _wh(out) == (1920, 1080) and abs(media.dur(out) - 4.0) < 0.2
+    r = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0",
+                        str(out)], capture_output=True, text=True)
+    assert r.stdout.strip() == ""   # no sound

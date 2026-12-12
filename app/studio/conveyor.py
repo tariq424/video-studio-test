@@ -259,6 +259,7 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
                 log(f"  conveyor pool: source decisions not pre-made ({str(e)[:100]})")
             items = _items(job, pc)
             src = {v["id"] for _, v in beats(pc) if v.get("source_visual") and (v.get("director") or {}).get("source_allowed")}
+            if legal_budget(c, job, 1.0): src = set()   # another creator's video: a source beat still needs our own picture
             pool = plan_pool(c, job, items, log, stop)
             st["planned"].set()
             try:
@@ -290,6 +291,8 @@ CHECK = """You check one picture before it is used as B-roll in a news video.
 Narration over it: "{vo}"
 The shot wanted: "{shot}"
 B-roll rarely shows every detail of a line; judge it the way a film editor would.
+If the narration names a real person, a close-up or portrait of one stranger scores 0 (viewers would take him or her for
+that person); crowds, places, hands and objects are fine.
 Answer with JSON only:
 {{"score": 3 if it shows what the line is about, 2 if it shows the right kind of subject, place or activity (fair generic B-roll
   for the line), 1 if it only shares the line's setting or mood, 0 if it is unrelated or would confuse a viewer,
@@ -580,6 +583,49 @@ def _timed(fn, c, cap):
     return box.get("r") or (None, "nothing")
 
 
+# ------------------------------------------------------------------ another creator's footage: a short evidence snippet only
+EVIDENCE = ("evidence", "reaction")
+
+
+def legal_budget(cfg, job, total_secs):
+    """owner 2026-12-07 legal rules (legal_gate.py): another creator's clip only as primary-source evidence - at most
+    legal_clip_max s, picture-in-picture, muted, credited - and all of them under legal_third_party_share of the runtime.
+    -> {"cap", "used", "clip_max"}, or None when exempt (the owner's own footage, or legal_sources off)."""
+    from . import source_visuals
+    if not cfg.get("legal_sources", True) or source_visuals.own(job): return None
+    return {"cap": float(cfg.get("legal_third_party_share", 0.15)) * float(total_secs), "used": 0.0,
+            "clip_max": float(cfg.get("legal_clip_max", 4.0))}
+
+
+def portal_snippet(src, secs, out, credit=""):
+    """The evidence snippet as the legal gate frames it: the clip in the portal window over a blurred, darker copy of itself,
+    the credit chip at the window's lower left, no sound. -> out"""
+    from . import ffassembly as F
+    bw, bh, l, t = F.portal_box(16 / 9)
+    chip = F._chip_png(credit, Path(out).parent) if credit else None
+    fc = (f"[0:v]split[a][b];[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=30,eq=brightness=-0.18[bg];"
+          f"[b]scale={bw}:{bh}:force_original_aspect_ratio=decrease,pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:color=black[fg];"
+          f"[bg][fg]overlay={l}:{t}[v0]")
+    args = ["-i", src]
+    if chip:
+        args += ["-i", chip]; fc += f";[v0][1:v]overlay={l + 16}:{t + bh}-h-16[v1]"; last = "[v1]"
+    else: last = "[v0]"
+    fc += f";{last}fps={FPS},setsar=1,format=yuv420p[v]"
+    media.ff(*args, "-t", f"{secs:.3f}", "-filter_complex", fc, "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "veryfast",
+             "-crf", "16", out, timeout=300)
+    if not media.ok(out, 0.5): raise RuntimeError("evidence snippet render failed")
+    return out
+
+
+def join(a, b, out):
+    lst = Path(out).with_suffix(".txt")
+    lst.write_text(f"file '{Path(a).as_posix()}'\nfile '{Path(b).as_posix()}'\n", encoding="utf-8")
+    media.ff("-f", "concat", "-safe", "0", "-i", lst, "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+             "-pix_fmt", "yuv420p", "-an", out, timeout=300)
+    lst.unlink(missing_ok=True)
+    return out
+
+
 # ------------------------------------------------------------------ locking a beat
 def _lock(c, rung, res, why):
     job, v, bid = c["job"], c["v"], c["bid"]
@@ -604,6 +650,9 @@ def _lock(c, rung, res, why):
             except Exception: pass
         if c.get("credit"): v["credit"] = c["credit"]
         if c.get("ai") and c.get("named"): v["tag"] = "GENERATED · AI picture"
+        if c.get("snippet"):   # the credited evidence snippet at the head of this clip (licenses / description credit)
+            v["credit"] = c["snippet"]["credit"]; v["short_credit"] = c["snippet"]["credit"]
+            v["third_party_secs"] = round(c["snippet"]["secs"], 2)
     v["director_rung"] = "conveyor"; v["conveyor_rung"] = rung
     try:
         from . import director
@@ -626,17 +675,43 @@ def chain(cfg, pool_row):
     return ch
 
 
-def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=()):
-    """One beat down the belt. -> state record {rung, why, secs, tries}."""
+def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), legal=None):
+    """One beat down the belt. -> state record {rung, why, secs, tries}. legal: the third-party budget (legal_budget) - under it
+    the source rung makes only a short muted evidence snippet and the rest of the beat walks on for our own picture."""
     job = Path(job); bid = v["id"]; t_b = time.time()
     vo = vo_of(plan, s, v); shot = shot_of(v, vo)
     tmp = _dir(job, "work", bid)
     cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
-    tries = []
+    tries = []; snippet = None; rest = float(secs)
     for rung in chain(cfg, pool_row):
         if stop(): raise RuntimeError("cancelled")
         t0 = time.time()
-        c = {"cfg": cfg, "job": job, "v": v, "s": s, "bid": bid, "vo": vo, "shot": shot, "secs": float(secs), "pool": pool_row,
+        if rung == "source" and legal is not None:
+            role = (v.get("director") or {}).get("role") or "context"
+            piece = min(legal["clip_max"], float(secs) - OVERLAP - 1.5)
+            why = ("not primary-source evidence (role " + role + "): another creator's footage only as evidence" if role not in EVIDENCE
+                   else f"third-party budget spent ({legal['used']:.0f} of {legal['cap']:.0f} s)" if legal["used"] + piece > legal["cap"]
+                   else "beat too short for a snippet plus our own picture" if piece < 1.5 else "")
+            if why:
+                tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": why}); log(f"  {bid}: source: skipped: {why}"); continue
+            c = {"cfg": cfg, "job": job, "v": v, "bid": bid, "vo": vo, "log": log}
+            res, why = _timed(RUNGS["source"], c, cap)
+            if res and c.get("source_item", {}).get("type") == "video":
+                try:
+                    item = c["source_item"]
+                    credit = item.get("short_credit") or item.get("credit") or str(item.get("tag") or "").replace("SOURCE · ", "")
+                    portal_snippet(item["path"], piece, tmp / "snippet.mp4", credit)
+                    snippet = {"path": tmp / "snippet.mp4", "secs": piece, "credit": credit}
+                    legal["used"] += piece; rest = float(secs) - piece
+                    why = f"{piece:.1f}s muted evidence snippet in the portal window ({credit}); our own picture fills the other {rest:.1f}s"
+                except Exception as e:
+                    res, why = None, f"snippet failed ({str(e)[:80]})"
+            elif res: res, why = None, "the source moment is a still, not a clip"
+            dt = round(time.time() - t0, 1)
+            tries.append({"rung": rung, "ok": bool(snippet), "secs": dt, "why": str(why)[:200]})
+            log(f"  {bid}: source: {'snippet' if snippet else 'failed'} ({dt:.0f}s): {why}")
+            continue
+        c = {"cfg": cfg, "job": job, "v": v, "s": s, "bid": bid, "vo": vo, "shot": shot, "secs": rest, "pool": pool_row,
              "idx": idx, "prev_move": prev.get("move"), "prev_tpl": prev.get("tpl"), "deadline": t0 + cap, "log": log, "tmp": tmp,
              "out": tmp / f"{rung}.mp4",
              # owner: AI renditions of real people carry the GENERATED tag - a cast name in the line, or a person's name in the shot
@@ -645,10 +720,18 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=()):
         dt = round(time.time() - t0, 1)
         tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200]})
         log(f"  {bid}: {rung}: {'fired' if res else 'failed'} ({dt:.0f}s): {why}")
+        if res and snippet and res != "source":
+            try:
+                res = join(snippet["path"], res, tmp / f"{rung}_joined.mp4"); c["snippet"] = snippet
+                why = f"{snippet['secs']:.1f}s evidence snippet, then {why}"
+            except Exception as e:
+                log(f"  {bid}: snippet not joined ({str(e)[:80]}); our own picture alone")
+                legal["used"] -= snippet["secs"]
         if res:
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))
             return {"rung": rung, "file": rel, "why": str(why)[:300], "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2)}
+    if snippet: legal["used"] -= snippet["secs"]   # the card alone; the snippet is not shown
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
     log(f"  {bid}: card (no rung passed in {time.time() - t_b:.0f}s)")
     return {"rung": "card", "file": None, "why": "no rung passed", "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2)}
@@ -676,6 +759,11 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
     try: named = director._cast_names(job)
     except Exception: named = []
     todo = beats(plan); prev = {}; n_new = 0
+    legal = legal_budget(cfg, job, sum(secs_of.values()))
+    if legal:
+        legal["used"] = sum(float(v.get("third_party_secs") or 0) for _, v in todo if locked(job, v, state))
+        log(f"  conveyor: another creator's video - evidence snippets only, {legal['clip_max']:.0f}s each, {legal['cap']:.0f}s in all "
+            f"({float(cfg.get('legal_third_party_share', 0.15)) * 100:.0f}% of the runtime)")
     log(f"Conveyor: {len(todo)} picture beat(s), {sum(1 for _, v in todo if locked(job, v, state))} already locked; "
         f"rungs {' -> '.join(chain(cfg, {'gallery': 1}))} -> card, {float(cfg.get('conveyor_rung_secs', RUNG_CAP)):.0f}s cap each")
     for idx, (s, v) in enumerate(todo):
@@ -683,7 +771,7 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
         if locked(job, v, state): continue
         slot = secs_of.get(v["id"], 6.0)
         secs = round(slot * 1.08 + OVERLAP, 2)
-        state[v["id"]] = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, named)
+        state[v["id"]] = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, named, legal)
         _write(sf, state); n_new += 1
         if save: save(plan)
         if n_new % 10 == 0:
