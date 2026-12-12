@@ -7,7 +7,7 @@ import time
 
 from . import routes as R
 
-SETTLE_S = 45
+SETTLE_S = 100   # 2026-12-11 17:5x: grok.com/imagine showed its Library sidebar only after ~55 s (45 s was the edge); precheck allows 150 s
 
 
 def main():
