@@ -340,7 +340,7 @@ def answer_question(page, our_text=""):
     return q
 
 
-QUOTA = re.compile(r"only have \d+ images? left on ([^.(]+?)\s*\(", re.I)
+QUOTA = re.compile(r"only have \d+ (?:images? )?left on \W*([^.(]+?)\s*\(", re.I)   # 12-12 evening: "only have 8 left on 🍌 Nano Banana 3"
 
 
 def quota_choice(page):
@@ -354,7 +354,7 @@ def quota_choice(page):
         return None
     m = QUOTA.search(text or "")
     if not m: return None
-    for pat in (r"^\s*switch to nano banana", r"^\s*generate \d+ images?"):
+    for pat in (r"^\W*switch to\W*nano banana", r"^\W*generate \d+ images?"):   # labels may carry a 🍌
         for b in page.get_by_role("button", name=re.compile(pat, re.I)).all():
             try:
                 if b.is_visible():

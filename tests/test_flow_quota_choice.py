@@ -47,3 +47,13 @@ def test_generate_what_is_left_when_there_is_no_switch():
 def test_nothing_pressed_without_the_allowance_message():
     p = Page("All 20 images are ready.", ["Switch to Nano Banana 2.1"])
     assert fw.quota_choice(p) is None and not p.pressed
+
+
+# 12-12 evening (job 20261212_194931: 0 of 60 back): Flow dropped the word "images" and put a 🍌 in front of the model name
+TEXT2 = ("You requested 20 images, but you only have 8 left on \U0001F34C Nano Banana 3 (resets in about 40 minutes). You can wait "
+         "for the reset, upgrade to raise your limit, or choose one of the options below.")
+
+
+def test_banana_wording_still_switches():
+    p = Page(TEXT2, ["Generate 8 images with \U0001F34C Nano Banana 3", "Switch to \U0001F34C Nano Banana 2.1", "upgrade"])
+    assert fw.quota_choice(p) == "Switch to \U0001F34C Nano Banana 2.1" and len(p.pressed) == 1
