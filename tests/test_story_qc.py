@@ -1,5 +1,6 @@
 """Story QC (Nov 7): every background shot of the finished video is checked against the narration; the source's own clips
 are skipped and flagged shots become repair spans."""
+import json
 import sys
 from pathlib import Path
 
@@ -70,3 +71,24 @@ def test_verify_pass_checks_only_repaired_spans(tmp_path, monkeypatch):
     assert storyqc.check(tmp_path / "v.mp4", {}, tmp_path, print, only=[(12.0, 20.0)]) == []
     assert len(calls) == 2   # one shot (12-20 s), two frames
     assert (tmp_path / "qc" / "v.story_verify.json").exists() and not (tmp_path / "qc" / "v.story.json").exists()
+
+
+def test_coherence_grade_is_reported(tmp_path, monkeypatch):
+    """owner 2026-12-13: '0 off-story' hid keyword B-roll that only shared a word with the line - each shot now gets a fit grade."""
+    from studio import footage, media
+    import studio.llm as llm_mod
+    monkeypatch.setattr(storyqc, "_timeline", lambda *a: TL)
+    monkeypatch.setattr(media, "ff", lambda *a, **k: __import__("pathlib").Path(a[-1]).write_bytes(b"x"))
+    monkeypatch.setattr(footage, "_vision", lambda cfg, img, p: '{"shows": "a person typing"}')
+    monkeypatch.setattr(footage, "unload_vet_model", lambda cfg: None)
+    class L:
+        name = "fake"
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def chat_json(self, *a, **k): return {"contradicts": False, "fit": 1, "why": "only the mood"}
+    monkeypatch.setattr(llm_mod, "LLM", L)
+    lines = []
+    assert storyqc.check(tmp_path / "v.mp4", {}, tmp_path, lines.append) == []
+    rep = json.loads((tmp_path / "qc" / "v.story.json").read_text(encoding="utf-8"))
+    assert rep["coherence"]["mood_only"] == rep["coherence"]["n"] > 0 and any("story QC coherence" in l for l in lines)

@@ -22,7 +22,13 @@ TEMPLATES = {
                     "good_for": "places, a journey, a timeline, a sweep across a scene or an era"},
     "screen_grid": {"version": "screen-grid-v1 (2026-12-12)", "min": 4, "max": 9,
                     "good_for": "media, news coverage, screens, data, many voices or sources at once, online / apps"},
+    # owner 2026-12-13: ONE seed picture (Flow or any maker) rendered as a Three.js move - quicker than another AI video
+    "seed_fill":   {"version": "seed-fill-v1 (2026-12-13)", "min": 1, "max": 1, "max_secs": 30,
+                    "good_for": "any single picture: a push with a drift, a light sweep and dust in front"},
+    "seed_float":  {"version": "seed-float-v1 (2026-12-13)", "min": 1, "max": 1, "max_secs": 30,
+                    "good_for": "any single picture: a framed panel the camera orbits"},
 }
+SEEDS = ("seed_fill", "seed_float")
 TIME_CAP = 120          # seconds: the whole render (the conveyor's per-rung cap)
 MAX_SECS = 16.0         # longer beats render this long and the end is held (the camera has settled)
 
@@ -35,7 +41,11 @@ PLACEY = re.compile(r"\b(cit(y|ies)|countr(y|ies)|world|across|journey|road|trav
 def pick(vo, n, seed=0, avoid=None):
     """The template for a beat with n pictures: screens for media / data lines, the curved wall for places / time, else the
     carousel. -> name or None (too few pictures). `avoid`: the template used just before (never the same twice in a row)."""
-    fits = [t for t, d in TEMPLATES.items() if d["min"] <= n]
+    if n == 1:   # one seed picture: the two seed templates take turns
+        order = list(SEEDS[seed % 2:] + SEEDS[:seed % 2])
+        if avoid in order: order.remove(avoid)
+        return order[0]
+    fits = [t for t, d in TEMPLATES.items() if d["min"] <= n and t not in SEEDS]
     if not fits: return None
     order = []
     if SCREENY.search(vo or ""): order.append("screen_grid")
@@ -117,7 +127,7 @@ def render(template, images, secs, w, h, out, log=print, seed=0, timeout=TIME_CA
     t0 = time.time()
     try: bdir = bundle(log)
     except Exception as e: return None, f"failed to render ({str(e)[:160]})"
-    rsecs = max(2.0, min(float(secs), float(cfg.get("scene_lib_max_secs", MAX_SECS))))
+    rsecs = max(2.0, min(float(secs), float(d.get("max_secs") or cfg.get("scene_lib_max_secs", MAX_SECS))))
     stage = out.parent / f"{out.stem}_pics"; shutil.rmtree(stage, ignore_errors=True); stage.mkdir(parents=True)
     names = []
     for i, p in enumerate(images):   # a private copy: only these pictures are served

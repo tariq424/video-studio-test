@@ -5,6 +5,9 @@
 //   carousel     - pictures on a turning ring; each one swings to the front in turn, soft reflections below
 //   pano_wall    - pictures side by side on the inside of a curved wall; the camera pans along it
 //   screen_grid  - a grid of floating screens; the camera starts wide and pushes in on the hero screen
+//   seed_fill    - ONE seed picture filling the frame: a slow push with a drift, a light sweep and dust in front (2026-12-13)
+//   seed_float   - ONE seed picture on a framed panel over a dark copy of itself; the camera orbits it slowly (2026-12-13)
+// The seed templates move the picture as a RIGID plane (owner 2026-12-08: no depth mesh / warp on stills).
 // A change to a template's look is a new version (scene_lib.py TEMPLATES), never an edit in place.
 import React, { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useThree } from "@react-three/fiber";
@@ -12,7 +15,7 @@ import { AbsoluteFill, cancelRender, continueRender, delayRender, useCurrentFram
 import { ThreeCanvas } from "@remotion/three";
 import * as THREE from "three";
 
-export type SceneTemplate = "carousel" | "pano_wall" | "screen_grid";
+export type SceneTemplate = "carousel" | "pano_wall" | "screen_grid" | "seed_fill" | "seed_float";
 export type SceneLibProps = { template: SceneTemplate; images: string[]; secs: number; w?: number; h?: number; seed?: number };
 
 const FOV = 35;
@@ -145,16 +148,85 @@ const ScreenGrid: React.FC<{ tex: THREE.Texture[]; secs: number; seed: number }>
   );
 };
 
+// ------------------------------------------------------------------ one seed picture (owner 2026-12-13: "Flow could just make seed
+// images and used for other renditions"; ".js renditions because they are quicker")
+const rng = (seed: number) => { let a = (seed * 9301 + 49297) >>> 0; return () => { a = (Math.imul(a, 1664525) + 1013904223) >>> 0; return a / 4294967296; }; };
+
+const Dust: React.FC<{ t: number; seed: number; n?: number }> = ({ t, seed, n = 160 }) => {
+  const geo = useMemo(() => {
+    const r = rng(seed + 7), p = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { p[i * 3] = (r() - 0.5) * 9; p[i * 3 + 1] = (r() - 0.5) * 5; p[i * 3 + 2] = 0.4 + r() * 3.0; }
+    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(p, 3)); return g;
+  }, [seed, n]);
+  return (
+    <points geometry={geo} position={[0.09 * t, 0.035 * t, 0]}>
+      <pointsMaterial size={0.016} color="#fff2dc" transparent opacity={0.32} depthWrite={false} toneMapped={false} />
+    </points>
+  );
+};
+
+const Sweep: React.FC<{ p: number; w: number; h: number }> = ({ p, w, h }) => {
+  const map = useMemo(() => {
+    const c = document.createElement("canvas"); c.width = 256; c.height = 4;
+    const g = c.getContext("2d")!; const gr = g.createLinearGradient(0, 0, 256, 0);
+    gr.addColorStop(0, "rgba(255,240,220,0)"); gr.addColorStop(0.5, "rgba(255,240,220,1)"); gr.addColorStop(1, "rgba(255,240,220,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, 256, 4); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  }, []);
+  const x = -w + 2 * w * smooth(0.15, 0.85, p);
+  return <mesh position={[x, 0, 0.02]} rotation={[0, 0, 0.18]}><planeGeometry args={[w * 0.45, h * 1.6]} />
+    <meshBasicMaterial map={map} transparent opacity={0.09} blending={THREE.AdditiveBlending} depthWrite={false} toneMapped={false} /></mesh>;
+};
+
+const SeedFill: React.FC<{ tex: THREE.Texture[]; secs: number; seed: number }> = ({ tex, secs, seed }) => {
+  const f = useCurrentFrame(); const { fps, width, height } = useVideoConfig(); const { camera } = useThree();
+  const aspect = width / height, H = 3.0, W = H * aspect;
+  const map = useMemo(() => cover(tex[0], W / H), [tex, W, H]);
+  const t = f / fps, p = ease(t / secs), dir = seed % 2 ? 1 : -1, d0 = fitDist(W, H, 1.0, aspect) * 0.93;   // 7% overscan: no edge shows
+  useLayoutEffect(() => {
+    const d = d0 * (1 - 0.1 * p), x = dir * 0.12 * (p - 0.5), y = 0.05 * (0.5 - p);
+    camera.position.set(x, y, d); camera.lookAt(x * 0.6, y * 0.6, 0); camera.updateProjectionMatrix();
+  }, [f, camera, d0, p, dir]);
+  return (
+    <group>
+      <mesh><planeGeometry args={[W, H]} /><meshBasicMaterial map={map} toneMapped={false} /></mesh>
+      <Sweep p={t / secs} w={W} h={H} />
+      <Dust t={t} seed={seed} />
+    </group>
+  );
+};
+
+const SeedFloat: React.FC<{ tex: THREE.Texture[]; secs: number; seed: number }> = ({ tex, secs, seed }) => {
+  const f = useCurrentFrame(); const { fps, width, height } = useVideoConfig(); const { camera } = useThree();
+  const aspect = width / height, W = 3.6, H = W / (16 / 9);
+  const back = useMemo(() => cover(tex[0], 16 / 9), [tex]);
+  const t = f / fps, p = ease(t / secs), dir = seed % 2 ? 1 : -1;
+  const d = fitDist(W, H, aspect >= 1 ? 0.8 : 0.95, aspect);
+  useLayoutEffect(() => {
+    const yaw = dir * (-0.22 + 0.44 * p), r = d * (1.06 - 0.08 * p);
+    camera.position.set(Math.sin(yaw) * r, 0.18 - 0.1 * p, Math.cos(yaw) * r); camera.lookAt(0, 0, 0); camera.updateProjectionMatrix();
+  }, [f, camera, d, p, dir]);
+  return (
+    <group>
+      <mesh position={[0, 0, -2.2]}><planeGeometry args={[W * 2.4, H * 2.4]} /><meshBasicMaterial map={back} color="#3a3f4a" toneMapped={false} /></mesh>
+      <group position={[0, 0.05 * Math.sin(2 * Math.PI * t * 0.08), 0]}><Panel t={tex[0]} w={W} h={H} reflect frame="#1d2636" /></group>
+      <Dust t={t} seed={seed} n={110} />
+    </group>
+  );
+};
+
 const BG: Record<SceneTemplate, string> = {
   carousel: "radial-gradient(ellipse at 50% 40%, #24324d 0%, #0c1120 70%)",
   pano_wall: "linear-gradient(#0d1322, #070a12)",
   screen_grid: "radial-gradient(ellipse at 50% 50%, #1c2a44 0%, #080c16 75%)",
+  seed_fill: "#05070c",
+  seed_float: "radial-gradient(ellipse at 50% 45%, #1e2638 0%, #06080e 75%)",
 };
 
 export const SceneLib: React.FC<SceneLibProps> = ({ template, images, secs, seed = 0 }) => {
   const { width, height } = useVideoConfig();
   const tex = useTextures(images);
-  const T = template === "pano_wall" ? PanoWall : template === "screen_grid" ? ScreenGrid : Carousel;
+  const T = template === "pano_wall" ? PanoWall : template === "screen_grid" ? ScreenGrid : template === "seed_fill" ? SeedFill
+    : template === "seed_float" ? SeedFloat : Carousel;
   return (
     <AbsoluteFill style={{ background: BG[template] || BG.carousel }}>
       {tex ? (

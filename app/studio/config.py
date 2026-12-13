@@ -137,9 +137,16 @@ DEFAULTS = {
     # locked .mp4), 2 min cap per rung; B-roll is a file check and assembly only glues (conveyor.py, scene_lib.py)
     "conveyor_on": True,
     "conveyor_rung_secs": 120, "conveyor_min_motion": 0.35,
+    # owner 2026-12-13: made pictures by default, real media only for specific subjects; fewer, longer pictures; one look per video
+    "conveyor_beat_secs": 22,          # about one picture beat per this many seconds of narration (0 = keep the script's beats)
+    "conveyor_flow_wait_secs": 900,    # the belt waits this long for the Flow batch before walking the made beats
+    "conveyor_bible": True,            # recurring people / places / objects as reference sheets first (one Flow message)
+    "conveyor_bible_max": 6,
+    "conveyor_makers_secs": 300,       # the shared picture ladder (Grok, Bing, ChatGPT, Unreal, Cloudflare ...) as one conveyor rung
+    "conveyor_seed_scene_share": 0.67, # share of single pictures rendered as a Three.js seed scene (the rest: a rigid camera move)
     "conveyor_gallery_max": 6,      # beats a video that get a 3D scene-library template (carousel / curved wall / screen grid)
     "conveyor_pool_wait_secs": 300,
-    "scene_lib_max_secs": 16,
+    "scene_lib_max_secs": 24,
     "koda_max_per_job": 12,   # owner 2026-12-10: "dont send zillions of stock requests to koda"
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures

@@ -36,11 +36,14 @@ def test_conveyor_stage_sits_between_captions_and_broll():
 
 def test_flow_gets_whole_batch_in_beat_order_gallery_first_and_no_source_beats():
     items = [(f"b{i}", f"line {i}", f"shot {i}") for i in range(6)]
-    pool = {"b1": {"look": "ai"}, "b4": {"gallery": ["x", "y", "z"]}, "b5": {"look": "ai"}}
+    sp = {"look": "specific", "subject": "a jetliner"}
+    pool = {"b0": sp, "b1": {"look": "made"}, "b3": sp, "b4": {"look": "specific", "subject": "x", "gallery": ["x", "y", "z"]},
+            "b5": {"look": "made", "shot": "a wide shot of a quiet harbour at dawn"}}
     fb = conveyor._flow_beats({"flow_batch_max": 5}, items, pool, source_ids={"b2"})
     ids = [b["id"] for b in fb]
-    # cap 5: the three gallery pictures and the two "ai" beats win; sent in beat order
+    # cap 5: the three gallery pictures and the two made beats win over the specific ones; sent in beat order
     assert ids == ["b1", "b4__g0", "b4__g1", "b4__g2", "b5"]
+    assert fb[-1]["prompt"].startswith("a wide shot of a quiet harbour")   # the planner's sequenced shot
     fb = conveyor._flow_beats({"flow_batch_max": 60}, items, pool, source_ids={"b2"})
     assert "b2" not in [b["id"] for b in fb] and len(fb) == 8
 
@@ -90,7 +93,7 @@ def test_no_rung_passes_gives_the_card(tmp_path, monkeypatch):
 
 def test_gallery_rung_only_for_gallery_beats():
     assert "gallery" not in conveyor.chain({}, {})
-    assert conveyor.chain({}, {"gallery": ["a", "b", "c"]})[:3] == ["source", "koda", "gallery"]
+    assert conveyor.chain({}, {"gallery": ["a", "b", "c"]})[:3] == ["source", "gallery", "flow"]
 
 
 def test_broll_is_a_file_check(tmp_path):
@@ -127,7 +130,10 @@ def test_scene_library_picks_by_line_and_never_twice_in_a_row():
     assert scene_lib.pick("three products", 2) is None
     assert scene_lib.pick("media screens", 3) != "screen_grid"   # the grid needs 4+
     for t, d in scene_lib.TEMPLATES.items():
-        assert "version" in d and d["min"] >= 3
+        assert "version" in d and (d["min"] >= 3 or t in scene_lib.SEEDS)
+    # one seed picture (owner 2026-12-13): the two seed templates take turns, never the same twice in a row
+    a = scene_lib.pick("anything", 1, 0); b = scene_lib.pick("anything", 1, 1, avoid=a)
+    assert {a, b} == set(scene_lib.SEEDS) and scene_lib.pick("x", 3) not in scene_lib.SEEDS
 
 
 def test_scene_library_template_is_pre_written():
@@ -182,7 +188,7 @@ def test_gallery_checks_each_picture_against_its_own_prompt(tmp_path, monkeypatc
     fd = tmp_path / "build" / "conveyor_flow"; fd.mkdir(parents=True)
     for n in ("b.jpg", "b__g0.jpg", "b__g1.jpg", "b__g2.jpg"): (fd / n).write_bytes(b"x")
     seen = []
-    monkeypatch.setattr(conveyor, "check", lambda cfg, img, vo, shot, dl, strict=True, log=print: (seen.append((Path(img).name, shot, strict)), (True, ""))[1])
+    monkeypatch.setattr(conveyor, "check", lambda cfg, img, vo, shot, dl, strict=True, log=print, **k: (seen.append((Path(img).name, shot, strict)), (True, ""))[1])
     monkeypatch.setattr(scene_lib, "render", lambda *a, **k: (None, "stub"))
     c = {"cfg": {}, "job": tmp_path, "bid": "b", "vo": "leaders", "shot": "main shot", "pool": {"gallery": ["p0", "p1", "p2"]},
          "deadline": time.time() + 100, "log": print, "idx": 0, "secs": 5.0, "out": tmp_path / "o.mp4"}
@@ -287,3 +293,102 @@ def test_section_length_ignores_the_voice_files_trailing_silence(tmp_path):
     assert abs(explainer.spoken_dur(wav, [("a", 0.2, 1.0), ("b", 1.1, 8.0)]) - 8.5) < 0.05
     assert abs(explainer.spoken_dur(wav, [("a", 0.2, 9.8)]) - 10.0) < 0.05   # never longer than the file
     assert abs(explainer.spoken_dur(wav, []) - 10.0) < 0.05                   # no word times: the file's length
+
+
+# owner 2026-12-13: made pictures by default, real media only for specific subjects; fewer pictures; one look per video
+def _sec(n_pics, words, chart=False):
+    vis = [{"id": f"s0_{i}", "type": "motion", "prompt": f"p{i}"} for i in range(n_pics)]
+    if chart: vis.insert(2, {"id": "s0_c", "type": "chart", "chart": {"kind": "bar"}})
+    return {"id": "s0", "vo": " ".join(["word"] * words), "visuals": vis}
+
+
+def test_thin_keeps_about_one_picture_per_22_seconds():
+    plan = {"sections": [_sec(10, 286, chart=True)]}            # 286 words ~ 110 s -> 5 beats, one is the chart
+    assert conveyor.thin({}, plan) == 6
+    vis = plan["sections"][0]["visuals"]
+    assert [v["id"] for v in vis] == ["s0_1", "s0_c", "s0_3", "s0_6", "s0_8"] and len(plan["sections"][0]["visuals_thinned"]) == 6
+    assert conveyor.thin({}, plan) == 0                         # once per section: the pool and the belt agree
+    walked = {"sections": [_sec(10, 286)]}; walked["sections"][0]["visuals"][0]["director_rung"] = "conveyor"
+    assert conveyor.thin({}, walked) == 0                       # a section the belt already worked on stays as it is
+    assert conveyor.thin({"conveyor_beat_secs": 0}, {"sections": [_sec(10, 286)]}) == 0
+
+
+def test_chain_follows_the_look():
+    made = conveyor.chain({}, {"look": "made"})
+    spec = conveyor.chain({}, {"look": "specific", "subject": "Mount Fuji"})
+    assert made.index("flow") < made.index("stock") and "stock_similar" not in made
+    assert spec.index("stock") < spec.index("flow") and "stock_similar" not in spec
+    assert conveyor.look_of({"look": "stock"}) == "made" and conveyor.look_of({"look": "specific"}) == "made"   # no subject
+
+
+def _vision_says(monkeypatch, reply):
+    monkeypatch.setattr(conveyor, "_vision", lambda cfg, image, prompt, timeout: (_vision_says.prompts.append(prompt), reply)[1])
+_vision_says.prompts = []
+
+
+def test_specific_subject_must_be_shown(tmp_path, monkeypatch):
+    img = tmp_path / "f.jpg"; img.write_bytes(b"x"); dl = time.time() + 60
+    _vision_says(monkeypatch, '{"score": 3, "subject_shown": false, "seen": "a snowy mountain"}')
+    ok, why = conveyor.check({}, img, "Mount Fuji at dawn", "x", dl, subject="Mount Fuji")
+    assert not ok and "Mount Fuji" in why and "Mount Fuji" in _vision_says.prompts[-1]
+    _vision_says(monkeypatch, '{"score": 2, "subject_shown": true, "seen": "Mount Fuji"}')
+    meta = {}
+    assert conveyor.check({}, img, "Mount Fuji at dawn", "x", dl, subject="Mount Fuji", meta=meta)[0] and meta["score"] == 2
+
+
+def test_made_beat_stock_needs_the_line_itself(tmp_path, monkeypatch):
+    img = tmp_path / "f.jpg"; img.write_bytes(b"x"); dl = time.time() + 60
+    _vision_says(monkeypatch, '{"score": 2, "seen": "a person typing on a laptop"}')
+    c = {"pool": {"look": "made"}}
+    assert conveyor.check({}, img, "the editor runs offline", "x", dl, **conveyor._real_media(c))[0] is False
+    assert conveyor.check({}, img, "the editor runs offline", "x", dl)[0] is True   # a made picture: the right kind is enough
+
+
+def test_specific_beats_walk_first_and_report_coherence(tmp_path, monkeypatch):
+    job = tmp_path / "job"; (job / "build" / "conveyor").mkdir(parents=True)
+    plan = {"sections": [{"id": "s0", "vo": "a b c", "thinned": True, "visuals": [
+        {"id": "s0_0", "type": "motion", "prompt": "x"}, {"id": "s0_1", "type": "motion", "prompt": "y"}]}]}
+    (job / "build" / "conveyor" / "pool.json").write_text(json.dumps(
+        {"s0_0": {"look": "made"}, "s0_1": {"look": "specific", "subject": "a jetliner"}}), encoding="utf-8")
+    from studio import director, story_facts, footage
+    monkeypatch.setattr(story_facts, "with_facts", lambda cfg, job, log: cfg)
+    monkeypatch.setattr(director, "route_plan", lambda *a, **k: None)
+    monkeypatch.setattr(director, "_cast_names", lambda job: [])
+    monkeypatch.setattr(footage, "ensure_vet_model", lambda cfg, log: None)
+    monkeypatch.setattr(footage, "unload_vet_model", lambda cfg: None)
+    monkeypatch.setattr(conveyor, "start", lambda *a, **k: None)
+    monkeypatch.setattr(conveyor, "slot_secs", lambda *a, **k: {"s0_0": 5.0, "s0_1": 5.0})
+    monkeypatch.setattr(conveyor, "legal_budget", lambda *a, **k: None)
+    monkeypatch.setattr(scene_lib, "bundle", lambda log=print: None)
+    walked = []
+    monkeypatch.setattr(conveyor, "beat", lambda cfg, job, plan, s, v, secs, row, idx, prev, log, stop, named=(), legal=None:
+                        (walked.append(v["id"]), {"rung": "flow", "fit": 3 if v["id"] == "s0_0" else 2, "tries": [], "look": conveyor.look_of(row)})[1])
+    lines = []
+    conveyor.run({}, job, plan, lines.append)
+    assert walked == ["s0_1", "s0_0"]
+    assert any("Coherence: 1 of 2 picture(s) show what the line says" in l for l in lines)
+    assert "| look |" in (job / "build" / "conveyor" / "report.md").read_text(encoding="utf-8")
+
+
+def test_flow_picture_becomes_a_seed_scene_or_a_camera_move(tmp_path, monkeypatch):
+    pic = tmp_path / "p.jpg"; pic.write_bytes(b"x")
+    made = []
+    monkeypatch.setattr(scene_lib, "render", lambda t, imgs, secs, w, h, out, log, seed=0, timeout=0, cfg=None:
+                        (made.append(t), (out, f"{t} rendered"))[1])
+    monkeypatch.setattr(conveyor, "render_still", lambda pic, secs, out, idx, prev=None: "push")
+    hows = []
+    for idx in range(6):
+        c = {"cfg": {}, "idx": idx, "vo": "x", "secs": 8.0, "out": tmp_path / f"o{idx}.mp4", "deadline": time.time() + 100,
+             "log": lambda *a: None, "prev_tpl": made[-1] if made else None}
+        hows.append(move_how := conveyor.move_picture(c, pic, "Flow seed picture")[1])
+    assert sum("Three.js" in h for h in hows) == 4 and sum("camera move" in h for h in hows) == 2   # two in three
+    assert all(a != b for a, b in zip(made, made[1:]))
+    monkeypatch.setattr(scene_lib, "render", lambda *a, **k: (None, "failed to render"))
+    c = {"cfg": {}, "idx": 0, "vo": "x", "secs": 8.0, "out": tmp_path / "o.mp4", "deadline": time.time() + 100, "log": lambda *a: None}
+    assert "camera move" in conveyor.move_picture(c, pic, "Flow seed picture")[1]   # a failed scene falls back
+
+
+def test_made_chain_has_makers_and_stage_before_the_card():
+    made = conveyor.chain({}, {"look": "made"})
+    assert made.index("flow") < made.index("makers") < made.index("stock") < made.index("stage")
+    assert conveyor.NAMES["makers"] and conveyor.CAPS["makers"] == "conveyor_makers_secs"

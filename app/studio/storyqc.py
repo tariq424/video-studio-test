@@ -26,7 +26,9 @@ Generic or loosely related scenes (landscapes, roads, offices, crowds, maps, doc
 flag that the narration line itself mentions or that is part of the story is NOT a contradiction: every side of a conflict
 the story covers counts (Israeli or Palestinian flags in a story about Israel and Gaza; Egyptian streets over a line about
 Egyptians). Only flag places and flags from OUTSIDE the story (Brazil, Turkey, the US in a story about Israel and Gaza).
-Reply with JSON only: {{"contradicts": true or false, "why": "a few words"}}"""
+Also grade how well the picture fits the line (owner 2026-12-13: keyword B-roll "may match a keyword but not the actual scene"):
+"fit": 3 if it shows what the line says, 2 if the right kind of subject, place or activity, 1 if only the mood or setting, 0 unrelated.
+Reply with JSON only: {{"contradicts": true or false, "fit": 0-3, "why": "a few words"}}"""
 
 
 def _timeline(job_dir, vert):
@@ -126,6 +128,8 @@ def check(mp4, cfg, job_dir, log=print, vert=True, stop=lambda: False, only=None
                                                        shows=row["shows"].replace('"', "'")), max_tokens=100)
                         row["contradicts"] = str(j.get("contradicts")).strip().lower() in ("true", "yes", "1")
                         row["why"] = str(j.get("why") or "")[:80]
+                        try: row["fit"] = max(0, min(3, int(float(j.get("fit")))))
+                        except (TypeError, ValueError): pass
                     except Exception as e: row["why"] = f"script AI unavailable ({str(e)[:60]})"
                 rep["shots"].append(row)
                 if row["contradicts"]:
@@ -133,6 +137,13 @@ def check(mp4, cfg, job_dir, log=print, vert=True, stop=lambda: False, only=None
                     log(f"  story QC {s['beat']} {s['a']:.1f}-{s['b']:.1f}s: OFF-STORY - {row['shows'][:90]} ({row['why']})")
         n = len(rep["flagged"]); unk = sum(1 for r in rep["shots"] if r["contradicts"] is None)
         log(f"  story QC: {len(rep['shots'])} shot(s) checked, {n} off-story" + (f", {unk} unchecked" if unk else ""))
+        fits = [r["fit"] for r in rep["shots"] if isinstance(r.get("fit"), int)]
+        if fits:
+            rep["coherence"] = {"shows_line": sum(1 for f in fits if f >= 3), "right_kind": sum(1 for f in fits if f == 2),
+                                "mood_only": sum(1 for f in fits if f < 2), "average": round(sum(fits) / len(fits), 2), "n": len(fits)}
+            c = rep["coherence"]
+            log(f"  story QC coherence: {c['shows_line']} of {c['n']} shot(s) show what is said, {c['right_kind']} the right kind of "
+                f"subject, {c['mood_only']} only the mood (average fit {c['average']}/3)")
     except Exception as e:
         if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
         log(f"  story QC skipped ({type(e).__name__}: {str(e)[:160]})")
