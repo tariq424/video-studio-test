@@ -268,11 +268,16 @@ def cut_plain(data, pub, f0, f1, out, log=print):
         for ic in bt.get("icons") or []:
             x0 = float(bt["start"]) + float(ic["at"]) - a; x1 = x0 + float(ic.get("dur", 1.5))
             if x1 <= 0 or x0 >= b - a: continue
-            png = _emoji_png(ic.get("e") or "", wd)
+            fs, right, top = icon_place(ic)
+            png = _emoji_png(ic.get("e") or "", wd, fs)
             if not png: continue
+            from PIL import Image
+            with Image.open(png) as im_: h0 = im_.size[1]
             ins += ["-loop", "1", "-t", f"{b - a + 1:.3f}", "-i", str(png)]
-            flt.append(f"[{k_in}:v]format=rgba,fade=t=in:st={max(0.0, x0):.3f}:d=0.12:alpha=1,fade=t=out:st={max(0.0, x1 - 0.15):.3f}:d=0.15:alpha=1[e{k_in}]")
-            flt.append(f"[{last}][e{k_in}]overlay=x=W-w-60:y=H-300:enable='between(t,{x0:.3f},{x1:.3f})'[o{k_in}]")
+            # Teaser.tsx Icon: pops in from 0.6x to full size over 0.18 s, anchored at its right-centre; fades in 0.12 s, out 0.15 s
+            flt.append(f"[{k_in}:v]format=rgba,scale=w='trunc(iw*min(1,0.6+0.4*max(0,t-{x0:.3f})/0.18)/2)*2':h=-2:eval=frame,"
+                       f"fade=t=in:st={max(0.0, x0):.3f}:d=0.12:alpha=1,fade=t=out:st={max(0.0, x1 - 0.15):.3f}:d=0.15:alpha=1[e{k_in}]")
+            flt.append(f"[{last}][e{k_in}]overlay=x=W-w-{right}:y={top}+({h0}-h)/2:eval=frame:enable='between(t,{x0:.3f},{x1:.3f})'[o{k_in}]")
             last = f"o{k_in}"; k_in += 1
     flt.append(f"[{last}]trim=end_frame={nfr},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=2[v]")
     media.ff(*ins, "-filter_complex", ";".join(flt), "-map", "[v]", "-an", "-frames:v", nfr, "-r", FPS,
@@ -517,19 +522,35 @@ def _credit_png(text, wd):
     im.save(p); return p
 
 
-def _emoji_png(e, wd):
-    """Teaser.tsx Icon: an 80 px colour emoji with a soft drop shadow. -> png or None."""
+# Teaser.tsx Icon: right 36 / top 1290 (470 when lifted above a whole-frame clip) / 84 px in a tall Short; right 60 / top H-300 /
+# 80 px in a wide video. The glyph sits inside its CSS box: measured on job 20261211_021013's Short (Remotion frame 200 vs the
+# FFmpeg cut of the same frame), the emoji's box starts 0.238 x font size below the div top and 0.083 x font size inside its
+# right edge. 2026-12-11: FFmpeg used the wide spot everywhere (311 px lower, 18 px further left in a Short), so an emoji jumped
+# where a Remotion-drawn piece met an FFmpeg-cut one.
+ICON_DY, ICON_DX = 0.238, 0.083
+
+
+def icon_place(ic):
+    """-> (font px, right gap px, top px) of an icon's PNG on the W x H frame, matching Teaser.tsx Icon."""
+    tall = H > W; fs = 84 if tall else 80
+    top = (470 if ic.get("top") else 1290) if tall else H - 300
+    return fs, (36 if tall else 60) + round(fs * ICON_DX) - 1, top + round(fs * ICON_DY) - 1
+
+
+def _emoji_png(e, wd, size=80):
+    """Teaser.tsx Icon: a colour emoji (size px) with a soft drop shadow. -> png or None."""
     import hashlib
     from PIL import Image, ImageDraw, ImageFont, ImageFilter
     if not e: return None
-    p = Path(wd) / f"emoji_{hashlib.sha1(e.encode()).hexdigest()[:10]}.png"
+    p = Path(wd) / f"emoji_{size}_{hashlib.sha1(e.encode()).hexdigest()[:10]}.png"
     if p.is_file(): return p
-    try: font = ImageFont.truetype("C:/Windows/Fonts/seguiemj.ttf", 80)
+    try: font = ImageFont.truetype("C:/Windows/Fonts/seguiemj.ttf", size)
     except OSError: return None
-    im = Image.new("RGBA", (150, 150), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.text((20, 15), e, font=font, embedded_color=True)
+    pad = round(size * 0.9)
+    im = Image.new("RGBA", (size + pad, size + pad), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.text((round(size * 0.25), round(size * 0.19)), e, font=font, embedded_color=True)
     sh = Image.new("RGBA", im.size, (0, 0, 0, 0)); sh.putalpha(im.split()[3].point(lambda v: int(v * 0.6)))
-    sh = sh.filter(ImageFilter.GaussianBlur(7)); out = Image.new("RGBA", (150, 160), (0, 0, 0, 0))
+    sh = sh.filter(ImageFilter.GaussianBlur(7)); out = Image.new("RGBA", (im.size[0], im.size[1] + 10), (0, 0, 0, 0))
     out.alpha_composite(sh, (0, 6)); out.alpha_composite(im, (0, 0))
     bbox = out.getbbox()
     (out.crop(bbox) if bbox else out).save(p); return p

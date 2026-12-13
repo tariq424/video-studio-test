@@ -178,3 +178,41 @@ def test_a_25fps_stock_clip_is_fitted_without_repeated_frames(tmp_path):
     out = grok_rung.fit_frame(src, tmp_path / "fit.mp4", W=1080, H=1920)
     g, _ = bs._frames(out)
     assert bs.stutter(g) < 0.03
+
+
+def _emoji_box(tmp_path, w, h, top=None):
+    """The emoji's visible box in an FFmpeg cut of a black w x h frame (the icon on screen 0-3 s, measured at 2 s)."""
+    import numpy as np, subprocess
+    pub = tmp_path / f"pub{w}{top}"; (pub / "media").mkdir(parents=True)
+    media.ff("-f", "lavfi", "-i", "color=c=black:size=640x360:rate=30", "-t", 4, "-c:v", "libx264", "-pix_fmt", "yuv420p", pub / "media" / "k.mp4")
+    ic = {"at": 0.0, "dur": 3.0, "e": "\U0001F3C6"}
+    if top: ic["top"] = True
+    d = {"audio": "v.wav", "total": 3.0, "w": w, "h": h,
+         "beats": [{"id": "b1", "start": 0.0, "dur": 3.0, "words": [], "graphics": [], "icons": [ic],
+                    "bgs": [{"type": "video", "src": "media/k.mp4", "from": 0, "rate": 1.0}]}]}
+    fa.size(w, h)
+    try:
+        out = tmp_path / f"e{w}{top}.mp4"; fa.cut_plain(d, pub, 0, 89, out)
+    finally:
+        fa.size(1920, 1080)
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-vf", "select=eq(n\\,60),format=gray", "-frames:v", "1",
+                          "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    g = np.frombuffer(raw, np.uint8).reshape(h, w)
+    ys, xs = np.nonzero(g > 60)
+    return xs.min(), xs.max(), ys.min(), ys.max()
+
+
+def test_the_emoji_sits_where_remotion_draws_it_in_a_short(tmp_path):
+    """2026-12-11 He Turned Down Short: FFmpeg put every emoji at the wide video's spot (y H-300, 60 px in): 311 px below and 18 px
+    left of Remotion's (Teaser.tsx: right 36, top 1290, 84 px), so it jumped where a drawn piece met a cut one. Remotion's box on
+    that Short's frame 200: x 935-1037, y 1310-1416."""
+    x0, x1, y0, y1 = _emoji_box(tmp_path, 1080, 1920)
+    assert 1290 <= y0 <= 1335 and y1 <= 1420, (y0, y1)
+    assert 1080 - x1 <= 60, x1
+    x0, x1, y0, y1 = _emoji_box(tmp_path, 1080, 1920, top=True)   # lifted above a whole-frame source clip (LIFT_ICON_Y 470)
+    assert 470 <= y0 <= 515, y0
+
+
+def test_the_emoji_in_a_wide_video_keeps_the_wide_spot(tmp_path):
+    x0, x1, y0, y1 = _emoji_box(tmp_path, 1920, 1080)
+    assert 780 <= y0 <= 825 and 1920 - x1 >= 60, (y0, x1)
