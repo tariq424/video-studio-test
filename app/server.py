@@ -328,6 +328,19 @@ def review_preview(jid, cid):
     except Exception as e: return jsonify(error=str(e)[:300]), 400
 
 # ---- post-render editing (every output type)
+@app.post("/api/jobs/<jid>/concat_export")
+def concat_export(jid):
+    """owner 2026-12-13: Export to Concat - the finished explainer or Short as a Concat project (ConcatProjects in the home
+    folder) for editing by hand. Optional; nothing in the pipeline depends on it. Body: {"kind": "long" | "short"}."""
+    from studio import concat_export as CE
+    j = studio.job(jid)
+    kind = "short" if str((request.get_json(silent=True) or {}).get("kind") or "long") == "short" else "long"
+    try:
+        return jsonify(ok=True, **CE.export(j.dir, kind, config.load(), log=j.log))
+    except Exception as e:
+        return jsonify(ok=False, error=f"{type(e).__name__}: {str(e)[:300]}"), 500
+
+
 @app.get("/api/jobs/<jid>/edit/beats")
 def edit_beats(jid):
     from studio import edit
