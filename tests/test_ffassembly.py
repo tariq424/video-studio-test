@@ -216,3 +216,15 @@ def test_the_emoji_sits_where_remotion_draws_it_in_a_short(tmp_path):
 def test_the_emoji_in_a_wide_video_keeps_the_wide_spot(tmp_path):
     x0, x1, y0, y1 = _emoji_box(tmp_path, 1920, 1080)
     assert 780 <= y0 <= 825 and 1920 - x1 >= 60, (y0, x1)
+
+
+def test_a_stills_prerendered_camera_move_is_cut_not_drawn():
+    """Job 20261212_222706: 22 camera-move MP4s kept the still's fit="still" and dragged 626 s of the explainer into Remotion
+    (1 h 41 min). Background.tsx draws fit="still" only for images; the MP4 plays full frame."""
+    moved = {"type": "video", "src": "media/xa/framed_s0_1_e2879bb82e.mp4", "fit": "still", "rate": 1.0, "from": 0,
+             "tag": "GENERATED · CAMERA", "still": "charts/s0_1.png", "moves": ["pan-lr", "pull"], "freezeAt": 12.98}
+    assert not fa.drawn_bg(moved)
+    assert fa.drawn_bg({"type": "image", "src": "charts/s0_1.png", "fit": "still"})          # the still itself is still drawn
+    d = {"total": 40.0, "beats": [{"id": "b1", "start": 0.0, "dur": 40.0, "graphics": [], "icons": [],
+                                   "bgs": [dict(moved, **{"from": 0}), dict(moved, **{"from": 13.0}), dict(moved, **{"from": 26.0})]}]}
+    assert {k for _, _, k in fa.pieces(d, 40.0)} == {"plain"}

@@ -54,7 +54,9 @@ def seam_style(bi, i, k, varied):
 def drawn_bg(bg):
     """True when Remotion must draw this shot (anything beyond a full-frame clip)."""
     if bg.get("type") != "video" or not bg.get("src"): return True
-    if bg.get("fit") == "still": return True
+    # a still's camera move pre-rendered to an MP4 (legal_gate framed / camera_moves) keeps the still's fit="still", but
+    # Background.tsx draws fit="still" only for images - the MP4 plays full frame, so FFmpeg cuts it. 2026-12-13 (job
+    # 20261212_222706): 22 such shots (243 s) dragged 626 s of the explainer into Remotion - 1 h 41 min of a 4 h 36 min run.
     return any(bg.get(x) for x in ("inset", "framed", "quote", "loop", "credit", "user"))
 
 
