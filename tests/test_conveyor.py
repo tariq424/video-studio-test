@@ -251,3 +251,39 @@ def test_evidence_snippet_is_framed_muted_and_capped(tmp_path):
     r = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0",
                         str(out)], capture_output=True, text=True)
     assert r.stdout.strip() == ""   # no sound
+
+
+# owner 2026-12-12: "a distinct freeze pause" at a section break - a near-motionless stock clip over a long narration gap
+def _lavfi(path, src):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", src, "-t", "3", "-pix_fmt", "yuv420p", str(path)], check=True)
+    return path
+
+
+def test_near_still_clip_is_rejected(tmp_path):
+    still = _lavfi(tmp_path / "still.mp4", "color=c=gray:s=320x180:r=25")
+    moving = _lavfi(tmp_path / "moving.mp4", "testsrc2=s=320x180:r=25")
+    assert conveyor.still_clip({}, still).startswith("near-still clip")
+    assert conveyor.still_clip({}, moving) == ""
+
+
+def test_still_stock_candidate_falls_to_the_next(tmp_path, monkeypatch):
+    from studio import footage
+    d = tmp_path / "job"; (d / "build").mkdir(parents=True)
+    clips = {"a": _lavfi(tmp_path / "a.mp4", "color=c=gray:s=320x180:r=25"), "b": _lavfi(tmp_path / "b.mp4", "testsrc2=s=320x180:r=25")}
+    monkeypatch.setattr(footage, "sheet", lambda cand, dd: (Path(dd) / f"{cand['id']}.jpg").write_bytes(b"x"))
+    monkeypatch.setattr(footage, "fetch", lambda cand, out, secs: clips[cand["id"]])
+    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
+    monkeypatch.setattr(conveyor, "adapt_clip", lambda src, secs, out, log=print: (out, f"from {Path(src).stem}"))
+    c = {"job": d, "cfg": {}, "vo": "x", "shot": "x", "deadline": time.time() + 100, "log": lambda *a: None, "secs": 3.0,
+         "out": tmp_path / "out.mp4"}
+    out, why = conveyor._stock_try(c, [{"id": "a", "src": "pexels"}, {"id": "b", "src": "pexels"}], True, "stock")
+    assert out and c["clip"]["id"] == "b" and "from b" in why
+
+
+def test_section_length_ignores_the_voice_files_trailing_silence(tmp_path):
+    from studio import explainer
+    wav = tmp_path / "v.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "10", str(wav)], check=True)
+    assert abs(explainer.spoken_dur(wav, [("a", 0.2, 1.0), ("b", 1.1, 8.0)]) - 8.5) < 0.05
+    assert abs(explainer.spoken_dur(wav, [("a", 0.2, 9.8)]) - 10.0) < 0.05   # never longer than the file
+    assert abs(explainer.spoken_dur(wav, []) - 10.0) < 0.05                   # no word times: the file's length

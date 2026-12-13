@@ -136,7 +136,7 @@ DEFAULTS = {
     # beside the narration, then made one by one in the plan (top rung -> local vision check -> camera move / 3D template ->
     # locked .mp4), 2 min cap per rung; B-roll is a file check and assembly only glues (conveyor.py, scene_lib.py)
     "conveyor_on": True,
-    "conveyor_rung_secs": 120,
+    "conveyor_rung_secs": 120, "conveyor_min_motion": 0.35,
     "conveyor_gallery_max": 6,      # beats a video that get a 3D scene-library template (carousel / curved wall / screen grid)
     "conveyor_pool_wait_secs": 300,
     "scene_lib_max_secs": 16,

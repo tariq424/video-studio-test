@@ -95,10 +95,10 @@ def slot_secs(cfg, job, plan, log=print):
     job = Path(job); out = {}
     for si, s in enumerate(plan.get("sections", [])):
         try:
-            vd = media.dur(job / "voice" / f"{s['id']}.wav") or 0.0
+            wt, _ = X.section_words(cfg, job, s, log)
+            vd = X.spoken_dur(job / "voice" / f"{s['id']}.wav", wt)
             pause = float(cfg.get("explainer_pause_secs", 2.5)) if si < len(plan["sections"]) - 1 else 0.0
             D = X.LEAD + vd + X.TAIL + pause
-            wt, _ = X.section_words(cfg, job, s, log)
             vis = list(s.get("visuals") or [])
             if si == 0: vis = [{"id": "_title"}] + vis
             bnd = X._bounds(wt, len(vis), D)
@@ -384,6 +384,30 @@ def _probe(src):
         return 0, 0
 
 
+def motion(src, secs=8.0):
+    """Mean absolute frame-to-frame difference (0-255) of the clip's first seconds at 160x90, 5 fps. Calibrated 2026-12-12 on the
+    Weinstein preview: clips that read as a frozen picture measured 0.06-0.16, ordinary footage 0.8-3.5. None = unmeasurable."""
+    import subprocess
+    try:
+        import numpy as np
+        r = subprocess.run(["ffmpeg", "-v", "error", "-t", f"{secs:.2f}", "-i", str(src), "-vf", "fps=5,scale=160:90,format=gray",
+                            "-f", "rawvideo", "-"], capture_output=True, timeout=60)
+        a = np.frombuffer(r.stdout, dtype=np.uint8)
+        n = a.size // (160 * 90)
+        if n < 3: return None
+        f = a[: n * 160 * 90].reshape(n, 90, 160).astype(np.int16)
+        return float(np.abs(np.diff(f, axis=0)).mean())
+    except Exception:
+        return None
+
+
+def still_clip(cfg, src):
+    """'near-still clip (motion 0.12)' when the clip barely moves (it reads as a freeze on screen), else ''."""
+    m = motion(src)
+    lo = float((cfg or {}).get("conveyor_min_motion", 0.35))
+    return f"near-still clip (motion {m:.2f} < {lo})" if m is not None and m < lo else ""
+
+
 def adapt_clip(src, secs, out, log=print):
     """Fit any legal clip to the beat (owner 2026-12-12: "use FFmpeg ... to crop or adapt it to fit the beat"):
       - near 16:9: cover-cropped to the frame; any other shape: the whole clip over a blurred, darker copy of itself (no heads cut);
@@ -443,6 +467,8 @@ def _r_koda(c):
     src, res = got
     ok, why = check(c["cfg"], _mid_frame(src, c["tmp"] / "koda.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"])
     if not ok: return None, f"Koda clip rejected: {why}"
+    still = still_clip(c["cfg"], src)
+    if still: return None, f"Koda clip rejected: {still}"
     if not stock_exchange.may_modify(res.get("licence")):
         out = stock_exchange._framed(src, c["out"], W, H, c["secs"])
         if not out: return None, "Koda clip could not be framed"
@@ -525,6 +551,9 @@ def _stock_try(c, cands, strict, label):
             src = footage.fetch(cand, d / f"{cand['id']}.mp4", max(4.0, c["secs"] + 0.5))
         except Exception as e:
             c["log"](f"    {label} {cand.get('id')}: download failed ({str(e)[:60]})"); continue
+        still = still_clip(c["cfg"], src)
+        if still:
+            c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: {still}"); continue
         _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
         c["clip"] = cand
         return c["out"], f"{label} {cand.get('src', '')} {cand.get('id')}: {how}"

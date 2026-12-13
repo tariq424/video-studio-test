@@ -386,6 +386,17 @@ def _quote_beat(job, pub, got, t):
              "graphics": [], "icons": []}, wav, D)
 
 
+def spoken_dur(vo, wt):
+    """The narration's length up to its last word (+0.5 s): a voice file's own trailing silence (~1.6 s) on top of TAIL and the
+    section pause read as a dead stop (owner 2026-12-12, a 6.7 s gap at a section break). The designed pause stays."""
+    vd = media.dur(vo) or 0.0
+    try:
+        end = max(float(w[2]) for w in wt) + 0.5 if wt else vd
+    except Exception:
+        end = vd
+    return round(min(vd, end), 3) if end > 1.0 else vd
+
+
 def build(job, plan, cfg, log, stop=lambda: False):
     """Write build/public/teaser.json + voice.wav for the whole explainer. -> total seconds."""
     b = job / "build"; pub = b / "public"; pub.mkdir(parents=True, exist_ok=True)
@@ -421,11 +432,12 @@ def build(job, plan, cfg, log, stop=lambda: False):
         if si and s["id"] in quotes:   # the source says it (its own sound, in its portal), then this section delivers the take
             qb, qa, qd = _quote_beat(job, pub, quotes[s["id"]], t)
             beats.append(qb); audio_parts.append((qa, qd, 0.0)); t += qd
-        vo = job / "voice" / f"{s['id']}.wav"; vd = media.dur(vo)
+        vo = job / "voice" / f"{s['id']}.wav"
+        wt, groups = section_words(cfg, job, s, log)
+        vd = spoken_dur(vo, wt)
         pause = float(cfg.get("explainer_pause_secs", 2.5)) if si < len(secs) - 1 else 0.0   # a pause: picture holds, music comes up
         if si < len(secs) - 1 and secs[si + 1]["id"] in quotes: pause = min(pause, 0.5)   # straight into the quote
         D = LEAD + vd + TAIL + pause
-        wt, groups = section_words(cfg, job, s, log)
         vis = list(s["visuals"])
         if si == 0: vis = [{"id": "_title", "type": "chart", **({"card": title_card} if title_card else {})}] + vis
         bnd = _bounds(wt, len(vis), D)
