@@ -392,3 +392,23 @@ def test_made_chain_has_makers_and_stage_before_the_card():
     made = conveyor.chain({}, {"look": "made"})
     assert made.index("flow") < made.index("makers") < made.index("stock") < made.index("stage")
     assert conveyor.NAMES["makers"] and conveyor.CAPS["makers"] == "conveyor_makers_secs"
+
+
+def test_wide_search_most_specific_first_then_broader(monkeypatch):
+    calls = []
+    def fake(q, vo, log, k=4):
+        calls.append(q); return [{"src": "pexels", "id": f"{q[:3]}{i}"} for i in range(3)] + [{"src": "pexels", "id": "dup"}]
+    monkeypatch.setattr(conveyor, "api_search", fake)
+    got = conveyor.wide_search(["black cat green eyes sofa", "black cat couch", "cat living room"], "x", print, want=8)
+    assert calls == ["black cat green eyes sofa", "black cat couch"] and len(got) == 7 and got[0]["id"] == "bla0"   # stops at 8 asked, dups once
+    assert conveyor.queries_of({"q": "harbour dawn"}) == ["harbour dawn"]
+
+
+def test_avoid_goes_to_flow_and_the_check(tmp_path, monkeypatch):
+    fb = conveyor._flow_beats({}, [("b0", "line", "shot")], {"b0": {"look": "made", "shot": "a tower crane over a city at dusk",
+                                                                   "avoid": "the bird"}}, set())
+    assert fb[0]["prompt"].endswith("Not: the bird.")
+    img = tmp_path / "f.jpg"; img.write_bytes(b"x")
+    _vision_says(monkeypatch, '{"score": 3, "seen": "a crane"}')
+    conveyor.check({}, img, "the crane", "a tower crane", time.time() + 60, avoid="the bird")
+    assert "(NOT the bird)" in _vision_says.prompts[-1]

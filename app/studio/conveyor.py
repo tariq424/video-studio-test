@@ -158,10 +158,20 @@ its narration and the shot the writer first wanted. Reply {{"beats": [{{
    person, place or product ARE specific; expect roughly a third to a half of a news video's beats to be specific,
  "subject": for "specific": the thing the picture must show, 2-6 words ("Mount Fuji", "Xi Jinping at a podium", "a jetliner in
    flight"); for "made": "",
- "q": "2-4 word stock footage search for exactly that subject (things, places, actions; never a person's name)",
- "shot": "the picture for this beat: ONE photorealistic 16:9 shot, 20-45 words, no text, captions or logos in it. Plan each
-   section as one short sequence: its first beat a wide establishing shot, then closer details, hands and faces at work, the
-   result; keep the same place, people, era and light within a section so the pictures follow each other like a film",
+ "queries": three stock footage searches, most specific first, then two broader phrasings or synonyms that still show
+   the same thing (a stock library matches words, so cast a wide net): ["black cat green eyes sitting on sofa", "black cat
+   on couch indoors", "cat resting living room"]; 3-8 words each; things, places, actions - never a person's name,
+ "shot": "the picture for this beat as ONE photorealistic 16:9 shot, 60-100 words of flowing description, because the picture
+   maker knows nothing of this story and you do: the subject and its exact look (colour, age, build, clothes, material,
+   brand-free details), what it is doing, the place and era it belongs to, time of day, light, camera angle and lens, mood.
+   Spell out anything a maker could misread (a construction crane, not the bird; a 1960s mainframe room, not a modern data
+   centre). No text, captions or logos in it. FIRST it must show what THIS beat's narration says - its concrete subject
+   (a line about Belarus and Poland losing a fifth of their people in World War Two -> a bombed-out 1940s Eastern European
+   street, not a control room; a line about a date or a person's age -> that person, place or moment, not a mood). Only
+   then keep the section flowing: a wide establishing shot first, closer details after, the same era and light where the
+   lines share them",
+ "avoid": "what a search or a picture maker could wrongly show for this beat, a few words (the bird, a modern car, a
+   cartoon), or an empty string",
  "gallery": null, or ONLY for a beat whose narration lists or compares several separate things (products, places, roles, options,
    steps, eras): 3 or 4 short photo prompts, one per thing, each a single photorealistic 16:9 shot with no text or logos
 }}, ...]}}
@@ -195,14 +205,14 @@ def plan_pool(cfg, job, items, log=print, stop=lambda: False):
         gleft = max(0, gmax - sum(1 for r in have.values() if r.get("gallery")))
         try:
             with LLM(cfg, log, stop) as llm:
-                for k in range(0, len(todo), 30):
-                    part = todo[k:k + 30]
+                for k in range(0, len(todo), 15):   # 15 a call: the long shot descriptions need the room
+                    part = todo[k:k + 15]
                     rows = "\n".join(json.dumps({"section": b.rsplit("_", 1)[0], "id": b, "narration": vo[:500], "shot": sh[:300]},
                                                    ensure_ascii=False) for b, vo, sh in part)
                     want = min(gleft, max(1 if gleft else 0, round(gmax * len(part) / max(1, len(items)))))
                     try:
                         j = llm.trace("conveyor pool").chat_json(POOL_SYS, POOL_ASK.format(gmax=want, rows=rows, facts=(
-                            "Story facts (never contradict them): " + facts) if facts else ""), max_tokens=max(2000, 230 * len(part) + 600))
+                            "Story facts (never contradict them): " + facts) if facts else ""), max_tokens=max(2500, 420 * len(part) + 600))
                     except Exception as e:
                         if str(e) in ("cancelled", "stopped"): raise
                         log(f"  conveyor pool: planning call failed ({str(e)[:120]}); plain searches for {len(part)} beat(s)"); j = {}
@@ -212,12 +222,15 @@ def plan_pool(cfg, job, items, log=print, stop=lambda: False):
                     for b, vo, sh in part:
                         r = got.get(b) or {}
                         row = _fallback_row(vo, sh)
-                        if str(r.get("q") or "").strip(): row["q"] = str(r["q"]).strip()[:60]
+                        qs = [" ".join(str(x).split())[:80] for x in (r.get("queries") or []) if str(x or "").strip()][:3]
+                        if not qs and str(r.get("q") or "").strip(): qs = [str(r["q"]).strip()[:80]]
+                        if qs: row["q"] = qs[0]; row["queries"] = qs
+                        row["avoid"] = " ".join(str(r.get("avoid") or "").split())[:80]
                         if str(r.get("similar") or "").strip(): row["similar"] = str(r["similar"]).strip()[:50]
                         if r.get("look") in ("specific", "made"): row["look"] = r["look"]
                         row["subject"] = " ".join(str(r.get("subject") or "").split())[:80] if row["look"] == "specific" else ""
                         if row["look"] == "specific" and not row["subject"]: row["look"] = "made"
-                        if len(str(r.get("shot") or "").split()) >= 6: row["shot"] = " ".join(str(r["shot"]).split())[:500]
+                        if len(str(r.get("shot") or "").split()) >= 6: row["shot"] = " ".join(str(r["shot"]).split())[:760]
                         g = r.get("gallery")
                         if isinstance(g, list) and gleft > 0:
                             g = [" ".join(str(x).split())[:300] for x in g if str(x or "").strip()][:4]
@@ -246,7 +259,9 @@ def _flow_beats(cfg, items, pool, source_ids, bible=None, labels=None):
         for k, p in enumerate(r.get("gallery") or []):
             gal.append({"id": f"{b}__g{k}", "prompt": p, "narration": vo, "_b": b})
         if b in source_ids: continue
-        x = {"id": b, "prompt": asset_bible.with_look(bible, vo, r.get("shot") or sh), "narration": vo, "_b": b}
+        pr = asset_bible.with_look(bible, vo, r.get("shot") or sh)
+        if r.get("avoid"): pr += f" Not: {r['avoid']}."
+        x = {"id": b, "prompt": pr, "narration": vo, "_b": b}
         if labels:
             refs = asset_bible.refs_for(bible, vo, labels)
             if refs: x["refs"] = refs
@@ -280,16 +295,35 @@ def api_search(q, vo, log, k=4):
     return [x for pair in __import__("itertools").zip_longest(*lists) for x in pair if x]
 
 
+def queries_of(row, sh=""):
+    r = row or {}
+    return [q for q in (r.get("queries") or [r.get("q") or r.get("subject") or " ".join(str(sh).split()[:4])]) if q]
+
+
+def wide_search(qs, vo, log, want=8, k=4):
+    """owner 2026-12-13 ("cast a wider net"): the most specific search first, the broader phrasings after, until `want`
+    candidates; duplicates dropped. -> candidates, most specific query's first."""
+    out, seen = [], set()
+    for q in qs:
+        for x in api_search(q, vo, log, k):
+            key = (x.get("src"), x.get("id"))
+            if key not in seen: seen.add(key); out.append(x)
+        if len(out) >= want: break
+    return out[:want]
+
+
 def _stock_cands(cfg, job, items, pool, source_ids, log, stop):
+    """Stock candidates searched in the pool: a specific beat over all its queries; a made beat (stock is its last resort)
+    over its first query only - the APIs' hourly limits stay far away."""
     cf = _dir(job) / "stock_cands.json"; have = _read(cf, {})
     n = 0
-    for b, vo, sh in items:
+    for b, vo, sh in sorted(items, key=lambda it: look_of(pool.get(it[0])) != "specific"):
         if stop(): return
         if b in have or b in source_ids: continue
         r = pool.get(b) or {}
-        q = r.get("q") or r.get("subject") or " ".join(sh.split()[:4])
-        c = api_search(q, vo, log)
-        have[b] = c[:8]; n += 1
+        qs = queries_of(r, sh)
+        have[b] = wide_search(qs if look_of(r) == "specific" else qs[:1], vo, log)
+        n += 1
         if n % 10 == 0: _write(cf, have)
     _write(cf, have)
     log(f"  conveyor pool: stock candidates for {len(have)} beat(s)")
@@ -365,6 +399,7 @@ CHECK = """You check one picture before it is used as B-roll in a news video.
 Narration over it: "{vo}"
 The shot wanted: "{shot}"
 B-roll rarely shows every detail of a line; judge it the way a film editor would.
+If the shot wanted says NOT something and the picture shows that thing, score 0.
 If the narration names a real person, a close-up or portrait of one stranger scores 0 (viewers would take him or her for
 that person); crowds, places, hands and objects are fine.
 Answer with JSON only:
@@ -394,12 +429,13 @@ This beat needs one specific subject: "{subject}". Add "subject_shown": true onl
 place, that kind of object or vehicle, that person) - not something merely similar, nearby or in the same setting."""
 
 
-def check(cfg, image, vo, shot, deadline, strict=True, log=print, subject="", need=None, meta=None):
+def check(cfg, image, vo, shot, deadline, strict=True, log=print, subject="", need=None, meta=None, avoid=""):
     """-> (ok, why). The local vision model looks at the picture (or a clip's middle frame); `strict` wants a fit, the similar
     rung only a related picture. When the model is down the picture passes (a check outage never stops the belt).
     subject: a specific beat's subject - real media must clearly show it (owner 2026-12-13); need: the score wanted (made
     beats' stock fallback wants 3, the line itself); meta: filled with {"score", "seen"} (the report's coherence column)."""
     from .llm import parse_json
+    if avoid: shot = f"{shot} (NOT {avoid})"
     left = deadline - time.time()
     if left < 6: return False, "no time left for the vision check"
     try:
@@ -604,12 +640,12 @@ def _r_flow(c):
     from . import flow_batch
     clip = flow_batch.clip_for(pic)
     if clip:
-        ok, why = check(c["cfg"], _mid_frame(clip, c["tmp"] / "veo.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}))
+        ok, why = check(c["cfg"], _mid_frame(clip, c["tmp"] / "veo.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
         if ok:
             _, how = adapt_clip(clip, c["secs"], c["out"], c["log"])
             c["ai"] = True
             return c["out"], f"Flow Veo clip: {how}"
-    ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}))
+    ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
     if not ok: return None, f"Flow picture rejected: {why}"
     c["ai"] = True
     return move_picture(c, pic, "Flow seed picture")
@@ -628,7 +664,7 @@ def _r_gallery(c):
     good = []
     for p, want in pics:   # each picture against its OWN prompt, as strictly as any picture rung
         if time.time() > c["deadline"] - 40: break
-        ok, why = check(c["cfg"], p, c["vo"], want, c["deadline"] - 30, True, c["log"], meta=c.setdefault("meta", {}))
+        ok, why = check(c["cfg"], p, c["vo"], want, c["deadline"] - 30, True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
         if ok: good.append(p)
         else: c["log"](f"    gallery picture {p.name} rejected: {why}")
     t = scene_lib.pick(c["vo"], len(good), c["idx"], c.get("prev_tpl"))
@@ -651,7 +687,7 @@ def _stock_try(c, cands, strict, label):
             if not frame.is_file(): frame = d / f"{cand['id']}.jpg"
         except Exception as e:
             c["log"](f"    {label} {cand.get('id')}: preview failed ({str(e)[:60]})"); continue
-        ok, why = check(c["cfg"], frame, c["vo"], c["shot"], c["deadline"] - 20, strict, c["log"], **(_real_media(c) if strict else {"meta": c.setdefault("meta", {})}))
+        ok, why = check(c["cfg"], frame, c["vo"], c["shot"], c["deadline"] - 20, strict, c["log"], **(_real_media(c) if strict else {"meta": c.setdefault("meta", {}), "avoid": _avoid(c)}))
         if not ok:
             c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: {why}"); continue
         try:
@@ -670,7 +706,7 @@ def _stock_try(c, cands, strict, label):
 def _r_stock(c):
     cands = (_read(_dir(c["job"]) / "stock_cands.json", {}) or {}).get(c["bid"])
     if cands is None:   # not searched in the pool (a source beat, or the pool was late): the APIs answer in seconds
-        cands = api_search((c["pool"] or {}).get("q") or " ".join(c["shot"].split()[:4]), c["vo"], c["log"])
+        cands = wide_search(queries_of(c["pool"], c["shot"]), c["vo"], c["log"])
     if not cands: return None, "no stock candidates"
     return _stock_try(c, cands, True, "stock")
 
@@ -680,7 +716,7 @@ def _r_cloud(c):
     pic = c["tmp"] / "cloud.jpg"
     r = cloudgen.generate(c["cfg"], c["shot"], pic, "16:9", c["log"], tag=f"{c['bid']} cloud", job=c["job"])
     if not r.get("ok") or not pic.is_file(): return None, f"no cloud still ({str(r.get('why'))[:100]})"
-    ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}))
+    ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
     if not ok: return None, f"cloud still rejected: {why}"
     keep = _dir(c["job"], "pictures") / f"{c['bid']}_cloud.jpg"; keep.write_bytes(pic.read_bytes())
     c["ai"] = True
@@ -697,12 +733,16 @@ def _r_stock_similar(c):
     return _stock_try(c, cands, False, f"similar stock '{q}'")
 
 
+def _avoid(c):
+    return str((c.get("pool") or {}).get("avoid") or "")
+
+
 def _real_media(c):
     """The check for real footage (Koda, stock): a specific beat's clip must clearly show its subject; a made beat's stock is a
     last resort and must show what the line itself is about (fit 3) - keyword B-roll is what read as random (2026-12-13)."""
     row = c.get("pool") or {}
-    if look_of(row) == "specific": return {"subject": row.get("subject") or "", "meta": c.setdefault("meta", {})}
-    return {"need": 3, "meta": c.setdefault("meta", {})}
+    if look_of(row) == "specific": return {"subject": row.get("subject") or "", "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
+    return {"need": 3, "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
 
 
 MAKERS_SKIP = ("wangp", "local_i2v_own_frame", "marble", "video", "physics_react", "blender", "meta_chain")
@@ -717,7 +757,7 @@ def _r_makers(c):
                                          key=f"conv_{c['bid']}")
     if not clip: return None, f"no maker gave a picture ({str(why)[:160]})"
     ok, why2 = check(c["cfg"], _mid_frame(clip, c["tmp"] / "maker.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],
-                     meta=c.setdefault("meta", {}))
+                     meta=c.setdefault("meta", {}), avoid=_avoid(c))
     if not ok: return None, f"{name} picture rejected: {why2}"
     _, how = adapt_clip(clip, c["secs"], c["out"], c["log"])
     c["ai"] = True
@@ -731,7 +771,7 @@ def _r_stage(c):
                             slot=c["bid"], work=c["tmp"] / "stage")
     if not out or not Path(out).is_file(): return None, "no STAGE scene"
     ok, why = check(c["cfg"], _mid_frame(out, c["tmp"] / "stage.jpg"), c["vo"], c["shot"], c["deadline"], False, c["log"],
-                    meta=c.setdefault("meta", {}))
+                    meta=c.setdefault("meta", {}), avoid=_avoid(c))
     if not ok: return None, f"STAGE scene rejected: {why}"
     _, how = adapt_clip(out, c["secs"], c["out"], c["log"])
     return c["out"], f"STAGE atlas scene: {how}"
