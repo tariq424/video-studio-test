@@ -397,10 +397,13 @@ def test_made_chain_has_makers_and_stage_before_the_card():
 def test_wide_search_most_specific_first_then_broader(monkeypatch):
     calls = []
     def fake(q, vo, log, k=4):
-        calls.append(q); return [{"src": "pexels", "id": f"{q[:3]}{i}"} for i in range(3)] + [{"src": "pexels", "id": "dup"}]
+        calls.append(q); return [{"src": "pexels", "id": f"{q}#{i}"} for i in range(3)] + [{"src": "pexels", "id": "dup"}]
     monkeypatch.setattr(conveyor, "api_search", fake)
     got = conveyor.wide_search(["black cat green eyes sofa", "black cat couch", "cat living room"], "x", print, want=8)
-    assert calls == ["black cat green eyes sofa", "black cat couch"] and len(got) == 7 and got[0]["id"] == "bla0"   # stops at 8 asked, dups once
+    # 4 + 3 new (the duplicate once) = 7 < 8, so the broadest query runs too; capped at 8, most specific first
+    assert calls == ["black cat green eyes sofa", "black cat couch", "cat living room"] and len(got) == 8 and got[0]["id"] == "black cat green eyes sofa#0"
+    calls.clear(); conveyor.wide_search(["a", "b", "c"], "x", print, want=4)
+    assert calls == ["a"]   # enough from the most specific search: no wider net needed
     assert conveyor.queries_of({"q": "harbour dawn"}) == ["harbour dawn"]
 
 
