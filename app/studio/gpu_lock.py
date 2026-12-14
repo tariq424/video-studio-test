@@ -34,6 +34,31 @@ def watch_give_ups():
     box = []; _GAVE.set(box); return box
 
 
+def light_skip(what):
+    """For GPU work that does not take this lock itself (WanGP, Blender Cycles): True - and the give-up is recorded - while
+    GPU-light mode is on, so the caller skips it and the walk takes the next rung."""
+    if _YIELD.get() is None: return False
+    if _GAVE.get() is not None: _GAVE.get().append(what)
+    return True
+
+
+BUSY = "GPU busy (another job); skipped, beat marked for a revisit"
+
+
+class GpuDeferred(RuntimeError):
+    """A local GPU model call (the Ollama vision check) put off because another process holds the GPU (review VS-001)."""
+
+
+def local_model_or_defer(what):
+    """Call before a local GPU model request that does not take this lock (Ollama). In GPU-light mode, while another process
+    holds the GPU, raise GpuDeferred (recorded as a give-up) instead of loading a model beside its work."""
+    if _YIELD.get() is None or held_by_me(): return
+    b = busy_elsewhere()
+    if b is None: return
+    if _GAVE.get() is not None: _GAVE.get().append(what)
+    raise GpuDeferred(f"GPU busy ({b.get('desc') or 'another job'}); {what} deferred")
+
+
 class GpuBusy(RuntimeError):
     pass
 
@@ -48,7 +73,8 @@ def yield_wait():
 
 
 def busy_elsewhere():
-    """The holder's metadata when another process (or thread) holds the GPU, else None."""
+    """The holder's metadata when ANOTHER PROCESS holds the GPU, else None. Any thread of this process counts as ours here
+    (review VS-R01): acquire() still serialises threads; this only answers "is another app on the GPU"."""
     st = status()
     return st if st.get("held") and not st.get("mine") else None
 
@@ -171,6 +197,22 @@ def release():
         finally:
             fh.close()
     _rl.release()
+    return True
+
+
+def release_all():
+    """Drop this thread's whole hold (every level). -> the depth to restore with reacquire(), 0 when it held nothing."""
+    if _owner != threading.get_ident(): return 0
+    n = _depth
+    for _ in range(n): release()
+    return n
+
+
+def reacquire(n, desc="gpu", timeout=None):
+    """Take the GPU back at the depth release_all() returned. -> False when `timeout` ran out (nothing held then)."""
+    if n <= 0: return True
+    if not acquire(desc=desc, timeout=timeout): return False
+    for _ in range(n - 1): acquire(desc=desc)
     return True
 
 

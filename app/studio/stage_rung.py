@@ -363,6 +363,8 @@ def render(cfg, prompt, narration, out_mp4, width=1920, height=1080, duration=6.
         why = f"timed out after {int(time.time() - t0)}s"
     except Exception as e:
         why = f"{type(e).__name__}: {' '.join(str(e).split())[:240]}"
+        if type(e).__name__ == "GpuBusy" or str(e) == "cancelled":
+            failed = None   # 2026-12-14 (review VS-002): a busy GPU or a stop is not a failed scene - the revisit renders it
     finally:
         if gen is not None:
             gen.unlink(missing_ok=True)

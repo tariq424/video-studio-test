@@ -104,5 +104,85 @@ def test_revisit_walks_marked_beats_again_once_the_gpu_is_free(tmp_path, monkeyp
 
 def test_picture_stages_of_both_video_kinds_are_gpu_light():
     from studio import pipeline
-    assert {"conveyor", "broll", "short_stock"} <= pipeline.GPU_LIGHT <= pipeline.GPU_STAGES
+    assert {"conveyor", "broll", "short_stock", "short_fallback"} <= pipeline.GPU_LIGHT <= pipeline.GPU_STAGES
     assert "short_voice" not in pipeline.GPU_LIGHT and "assemble" not in pipeline.GPU_LIGHT   # those really need the GPU
+
+
+def test_short_ladder_skips_unlocked_gpu_rungs_only_in_gpu_light_mode(tmp_path):
+    from studio import qc_repair, rung_walk
+    ctx = {"vo": "a storm over the harbour", "cfg": {}, "work": tmp_path, "key": "b1", "log": print}
+    gpu_lock.set_yield(0.5)
+    try:
+        gave = gpu_lock.watch_give_ups()
+        assert qc_repair._rung_wangp(ctx) == (None, None, gpu_lock.BUSY)
+        assert rung_walk._try_wangp({"prompt": "a storm", "work": tmp_path})[0] == "skipped"
+        assert gave == ["WanGP still", "WanGP still"]
+    finally:
+        gpu_lock.set_yield(None)
+    assert gpu_lock.light_skip("WanGP still") is False   # GPU held / free: everything runs as before
+
+
+def test_short_revisit_list_is_read_from_the_job(tmp_path):
+    from studio import director
+    assert director.short_revisits(tmp_path) == []
+    (tmp_path / "short" / "director").mkdir(parents=True)
+    (tmp_path / "short" / "director" / "revisit.json").write_text('["s2", "s5"]', encoding="utf-8")
+    assert director.short_revisits(tmp_path) == ["s2", "s5"]
+
+
+# ---- review 2026-12-14 (VS-001 .. VS-006)
+def test_vs001_no_vision_request_while_another_job_holds_the_gpu(other_holder, tmp_path, monkeypatch):
+    import requests
+    monkeypatch.setattr(requests, "post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Ollama called under another job's GPU")))
+    img = tmp_path / "p.jpg"
+    from PIL import Image
+    Image.new("RGB", (32, 32), (90, 90, 90)).save(img)
+    gpu_lock.set_yield(0.5)
+    gave = gpu_lock.watch_give_ups(); meta = {}
+    ok, why = conveyor.check({}, img, "a ship", "a ship", time.time() + 60, True, print, meta=meta)
+    assert ok and "deferred" in why and meta["deferred"] and meta["unverified"] and gave == ["vision check"]
+    from studio import footage
+    with pytest.raises(gpu_lock.GpuDeferred):
+        footage._vision({}, img, "x")
+
+
+def test_vs002_a_busy_gpu_is_never_cached_as_a_failed_stage_scene(tmp_path, monkeypatch):
+    from studio import atlas_beats, stage_rung
+    monkeypatch.setattr(stage_rung.shutil, "which", lambda n: "node")
+    wd = tmp_path / "stage"
+
+    def busy(*a, **k): raise gpu_lock.GpuBusy("GPU busy (factory)")
+    monkeypatch.setattr(atlas_beats, "filler_for", busy)
+    assert stage_rung.render({}, "a ship", "a ship at sea", tmp_path / "o.mp4", 1080, 1920, 6.0, print, "b1", tmp_path) is None
+    assert not list(wd.glob("*.failed"))
+
+    def broken(*a, **k): raise RuntimeError("renderer crashed")
+    monkeypatch.setattr(atlas_beats, "filler_for", broken)
+    stage_rung.render({}, "a ship", "a ship at sea", tmp_path / "o.mp4", 1080, 1920, 6.0, print, "b1", tmp_path)
+    assert list(wd.glob("*.failed"))   # a real failure is still remembered
+
+
+def test_vs003_a_timed_out_rung_has_its_child_process_stopped():
+    def slow(c):
+        subprocess.run([sys.executable, "-c", "import time; time.sleep(60)"]); return "late", "too late"
+    t0 = time.time()
+    res, why = conveyor._timed(slow, {"log": print}, 1.0, "stage")
+    assert res is None and "timed out" in why and time.time() - t0 < 25
+
+
+def test_vs005_release_all_and_reacquire_keep_the_depth(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPU_LOCK_FILE", str(tmp_path / "gpu.lock"))
+    assert gpu_lock.acquire("job") and gpu_lock.acquire("nested")
+    n = gpu_lock.release_all()
+    assert n == 2 and not gpu_lock.held_by_me() and not gpu_lock.status()["held"]
+    assert gpu_lock.reacquire(n, "job")
+    gpu_lock.release(); assert gpu_lock.held_by_me(); gpu_lock.release(); assert not gpu_lock.held_by_me()
+
+
+@pytest.mark.parametrize("v", [0, 1, 5, 9, 20])
+def test_vs006_black_and_near_black_pictures_are_lifted(v):
+    from PIL import Image, ImageStat
+    from studio import cards
+    for mode in ("RGB", "RGBA", "L"):
+        im = Image.new(mode, (40, 40), v if mode == "L" else (v, v, v) + ((255,) if mode == "RGBA" else ()))
+        assert ImageStat.Stat(cards._lift(im).convert("L")).mean[0] >= 59.5

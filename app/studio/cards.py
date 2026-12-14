@@ -53,9 +53,17 @@ def frame_of(path, at=1.0):
 def _lift(im, floor=60):
     """owner 2026-12-14 (a card is NEVER black): a dark picture blended toward the card's shade came out near black (mean luma
     15-25); lift it until its mean luma is at least `floor`."""
-    from PIL import ImageEnhance, ImageStat
-    m = ImageStat.Stat(im.convert("L")).mean[0]
-    return ImageEnhance.Brightness(im).enhance(min(6.0, floor / max(m, 1.0))) if m < floor else im
+    from PIL import Image, ImageEnhance, ImageStat
+    lum = lambda x: ImageStat.Stat(x.convert("L")).mean[0]
+    if im.mode not in ("RGB", "RGBA"): im = im.convert("RGB")
+    m = lum(im)
+    if m >= floor: return im
+    if m >= 4: im = ImageEnhance.Brightness(im).enhance(min(6.0, floor / m)); m = lum(im)
+    if m < floor:   # 2026-12-14 (review VS-006): black or near-black - scaling keeps 0 at 0, so blend in a lit slate tone
+        tone = Image.new(im.mode, im.size, (58, 70, 92) + ((255,) if im.mode == "RGBA" else ()))
+        a = min(1.0, (floor - m) / max(1.0, lum(tone) - m) + 0.02)
+        im = Image.blend(im, tone, a)
+    return im
 
 
 def _bg(still, size=None):

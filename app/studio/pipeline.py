@@ -15,7 +15,7 @@ SMOKE_SECS = 30.0   # "smoke test" Shorts: about 75 words of narration including
 # owner 2026-12-14: stages that never sit waiting on a GPU another job holds - they go on "GPU-light" (gpu_lock.set_yield): every
 # rung that needs the GPU takes it itself, gives up after gpu_light_wait_s and the next rung runs; the beats it could not serve
 # are revisited (conveyor.revisit) as soon as this job gets the GPU. broll is GPU-light only when it is the conveyor's file check.
-GPU_LIGHT = {"conveyor", "broll", "short_stock"}   # short_stock: the footage search goes first, the narration waits for the GPU
+GPU_LIGHT = {"conveyor", "broll", "short_stock", "short_fallback"}   # short_stock: the footage search goes first, the narration waits for the GPU
 GPU_STAGES = {"charts", "voice", "captions", "conveyor", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_premake",
               "short_stock", "short_voice", "short_fallback", "short_review", "short_render"}   # every render stage (Claude: the draft left out short_render/assemble/charts)
 
@@ -160,6 +160,12 @@ def _send_plan_batch(j, cfg, log):
         if vids: threading.Thread(target=music_exchange.send, args=(cfg, j.dir, vids, log), daemon=True).start()
     except Exception as e_:
         log(f"Music requests not sent ({str(e_)[:100]})")
+
+
+def _director_short(j, cfg):
+    """The Short's beats are walked by the Director (director.short_fallback) - the path that can run GPU-light."""
+    try: return bool(j.short_plan().get("director_version") or cfg.get("own_source"))
+    except Exception: return False
 
 
 def _conveyed(j, cfg):
@@ -820,6 +826,8 @@ class Studio:
                 source_visuals.wait_full_download(j.dir, log, float(cfg.get("source_download_wait_min", 10)))
 
             gpu_lock.set_yield(None)   # GPU-light lasts one stage
+            if gpu_held and not gpu_lock.held_by_me():   # a stage handed the GPU back (the conveyor's Flow wait) and lost it
+                gpu_held = False
             if gpu_held and st not in GPU_STAGES:
                 release_gpu()
 
@@ -834,19 +842,22 @@ class Studio:
                         return
                 if not gpu_held:
                     light = (st in GPU_LIGHT and cfg.get("gpu_light_on", True)
-                             and (st != "broll" or _conveyed(j, cfg)) and (st == "short_stock") == (mode == "short"))
+                             and (st != "broll" or _conveyed(j, cfg))
+                             and (st != "short_fallback" or _director_short(j, cfg)))
                     wait_s = float(cfg.get("gpu_light_wait_s", 20))
                     told = []
 
                     def _waiting(m, st=st):
                         if not told: told.append(1); log(f"Waiting: GPU busy ({(m or {}).get('desc') or 'another job'}) before {st}")
-                    if (not light and mode == "long" and st in ("charts", "voice") and "broll" not in j.state.get("done", [])
+                    if (not light and mode != "short" and st in ("charts", "voice") and "broll" not in j.state.get("done", [])
                             and gpu_lock.busy_elsewhere()):
                         try:   # owner 2026-12-14: the web picture plan (stock, Flow batch, Koda) starts while we wait for the GPU
                             from . import conveyor as _conv
                             if _conv.on(cfg):
                                 log("GPU busy elsewhere: the picture plan starts now, while this job waits for the GPU")
-                                _conv.start(cfg, j.dir, j.plan(), log, stop)
+                                gpu_lock.set_yield(wait_s)   # its vision checks defer to the conveyor's own check (review VS-001)
+                                try: _conv.start(cfg, j.dir, j.plan(), log, stop)
+                                finally: gpu_lock.set_yield(None)
                         except Exception as e_: log(f"  early picture plan skipped ({str(e_)[:120]})")
                     if gpu_lock.acquire(desc=f"job:{jid}:{st}", timeout=wait_s if light else None, on_wait=None if light else _waiting):
                         gpu_held = True
@@ -855,7 +866,15 @@ class Studio:
                         log(f"GPU busy ({b.get('desc') or 'another job'}): {st} goes on without it - rungs that need the GPU give up "
                             f"after {wait_s:.0f}s, the next rung runs, and their beats are revisited once this job has the GPU")
                         gpu_lock.set_yield(wait_s)
-                    if gpu_held and mode == "long" and st != "conveyor" and "conveyor" in j.state.get("done", []):
+                    if gpu_held and st.startswith("short_") and "short_fallback" in j.state.get("done", []) and _director_short(j, cfg):
+                        from . import director as _dir
+                        _todo = _dir.short_revisits(j.dir)
+                        if _todo:
+                            try: _dir.short_fallback(j.dir, j.short_plan(), cfg, wg, log, stop, only=set(_todo))
+                            except Exception as e_:
+                                if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
+                                log(f"Short revisit stopped ({type(e_).__name__}: {str(e_)[:200]}); those beats keep their cards")
+                    if gpu_held and mode != "short" and st != "conveyor" and "conveyor" in j.state.get("done", []):
                         from . import conveyor as _conv
                         if _conv.pending_revisits(j.dir):
                             try:

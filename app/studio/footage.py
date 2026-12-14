@@ -405,6 +405,8 @@ def sharpness(path):
 def _vision(cfg, image, prompt):
     prov = cfg.get("vet_provider", "local")
     if prov == "local":
+        from . import gpu_lock
+        gpu_lock.local_model_or_defer("vision check")   # never loads the model beside another job's GPU work
         url = cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
         b64 = base64.b64encode(Path(image).read_bytes()).decode()
         r = requests.post(url + "/api/chat", timeout=300, json={"model": cfg.get("vet_model", "qwen2.5vl:7b"), "stream": False, "keep_alive": "5m",
@@ -846,6 +848,8 @@ def verify(cfg, c, sheet_path, log, subject=None, ref=None, avoid=None, narratio
     if v2 and mv.get("setting"): prompt += SETTING_Q.format(setting=mv["setting"])
     try: j = parse_json(_vision(cfg, img, prompt))
     except Exception as e:
+        if type(e).__name__ == "GpuDeferred":   # GPU-light: the conveyor checks the locked clip again once the job has the GPU
+            return True, "vision check deferred (GPU busy)", c["desc"]
         if subject: return False, f"vision check unavailable ({str(e)[:60]}); subject can't be confirmed", c["desc"]
         if cfg.get("stock_fail_closed", True): return False, f"vision check unavailable ({str(e)[:60]}); failing closed", c["desc"]
     yes = lambda k, d: str(j.get(k, d)).strip().lower() in ("true", "yes", "1")

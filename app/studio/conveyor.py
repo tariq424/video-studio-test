@@ -387,7 +387,8 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
             st["planned"].set(); st["stock_done"].set()
             if not st["flow_ids"]: st["flow_done"].set()
             log(f"  conveyor pool: bulk fetch planned and searched in {(time.time() - st['t0']) / 60:.1f} min")
-    st["thread"] = threading.Thread(target=run, daemon=True, name=f"conveyor-pool-{Path(job).name}")
+    import contextvars   # the pool runs in the caller's context: started while another job holds the GPU, its vision checks defer
+    st["thread"] = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True, name=f"conveyor-pool-{Path(job).name}")
     st["thread"].start()
     log("Conveyor pool: source decisions, picture plan, Koda batch, Flow batch and stock search started beside the narration")
     return st
@@ -419,6 +420,8 @@ def _vision(cfg, image, prompt, timeout):
     if cfg.get("vet_provider", "local") not in ("local", "", None, "off"):
         from . import footage
         return footage._vision(cfg, image, prompt)
+    from . import gpu_lock
+    gpu_lock.local_model_or_defer("vision check")
     url = cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
     r = requests.post(url + "/api/chat", timeout=max(5, timeout), json={"model": cfg.get("vet_model", "qwen2.5vl:7b"), "stream": False,
         "keep_alive": "10m", "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(Path(image).read_bytes()).decode()]}],
@@ -446,7 +449,12 @@ def check(cfg, image, vo, shot, deadline, strict=True, log=print, subject="", ne
         if subject: ask = ask.replace("\nAnswer with JSON only:", SUBJECT.format(subject=str(subject)[:80].replace('"', "'")) + "\nAnswer with JSON only:")
         j = parse_json(_vision(cfg, image, ask, left - 2)) or {}
     except Exception as e:
-        log(f"    vision check unavailable ({str(e)[:80]}); picture kept"); return True, "vision check unavailable"
+        # owner: a check outage never stops the belt - but the picture is recorded as unverified and checked again once the job
+        # has the GPU (review VS-001 / VS-R02); GPU-light mode defers the check instead of loading the model beside another job
+        if meta is not None: meta.update(unverified=True, deferred=type(e).__name__ == "GpuDeferred")
+        if type(e).__name__ == "GpuDeferred":
+            log("    vision check deferred (another job has the GPU); picture kept for now, checked again later"); return True, "vision check deferred"
+        log(f"    vision check unavailable ({str(e)[:80]}); picture kept, unverified"); return True, "vision check unavailable"
     yes = lambda k: str(j.get(k)).strip().lower() in ("true", "yes", "1")
     seen = " ".join(str(j.get("seen") or "").split())[:140]
     if yes("broken"): return False, f"broken or watermarked ({seen})"
@@ -802,28 +810,19 @@ PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "styl
 CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs"}   # rungs with their own cap (the shared ladder walks several makers)
 
 
-def _timed(fn, c, cap):
-    """Run one rung with a hard wall-clock cap. -> (result, why). A rung past its cap is abandoned (it writes only to its own
-    temporary file, so a late finish can never overwrite a locked beat)."""
-    box = {}
-    import contextvars
-    from . import gpu_lock
-    owner = threading.get_ident() if gpu_lock.held_by_me() else None
-    ctx = contextvars.copy_context()   # GPU-light mode and the beat's give-up list reach the rung thread
-
-    def go():
-        # 2026-12-14: the rung borrows the job's GPU hold (STAGE's own holder() used to block on its own job until the cap)
-        if owner is not None: gpu_lock.lend_to_me(owner)
-        try: box["r"] = fn(c)
-        except Exception as e: box["e"] = e
-        finally: gpu_lock.unlend()
-    t = threading.Thread(target=lambda: ctx.run(go), daemon=True); t.start(); t.join(cap)
-    if t.is_alive(): return None, f"timed out after {cap:.0f} s"
-    if "e" in box:
-        e = box["e"]
-        if str(e) == "cancelled": raise e
+def _timed(fn, c, cap, name="rung"):
+    """Run one rung with a hard wall-clock cap. -> (result, why). 2026-12-14 (review VS-003): supervised by rung_guard.timed -
+    a rung past its cap has its child processes (STAGE's node, ffmpeg, Blender) killed and its late result thrown away; the
+    worker borrows the job's GPU hold and sees the beat's context (GPU-light mode, give-up list) only while it lives."""
+    from . import rung_guard
+    log = c.get("log") if isinstance(c, dict) and callable(c.get("log")) else print
+    try:
+        res, runaway = rung_guard.timed(lambda: fn(c), cap, name, log, "  conveyor ")
+    except Exception as e:
+        if str(e) == "cancelled": raise
         return None, f"error ({type(e).__name__}: {' '.join(str(e).split())[:120]})"
-    return box.get("r") or (None, "nothing")
+    if runaway: return None, f"timed out after {cap:.0f} s (its processes were stopped)"
+    return res or (None, "nothing")
 
 
 # ------------------------------------------------------------------ another creator's footage: a short evidence snippet only
@@ -945,7 +944,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             if why:
                 tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": why}); log(f"  {bid}: source: skipped: {why}"); continue
             c = {"cfg": cfg, "job": job, "v": v, "bid": bid, "vo": vo, "log": log}
-            res, why = _timed(RUNGS["source"], c, cap)
+            res, why = _timed(RUNGS["source"], c, cap, "source")
             if res and c.get("source_item", {}).get("type") == "video":
                 try:
                     item = c["source_item"]
@@ -967,7 +966,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
              "out": tmp / f"{rung}.mp4", "meta": {},
              # owner: AI renditions of real people carry the GENERATED tag - a cast name in the line, or a person's name in the shot
              "named": any(n.lower() in vo.lower() for n in named) or bool(NAME.search(" ".join([shot] + list((pool_row or {}).get("gallery") or []))))}
-        res, why = _timed(RUNGS[rung], c, float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap)
+        res, why = _timed(RUNGS[rung], c, float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap, rung)
         dt = round(time.time() - t0, 1)
         tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200]})
         log(f"  {bid}: {rung}: {'fired' if res else 'failed'} ({dt:.0f}s): {why}")
@@ -981,8 +980,10 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         if res:
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))
-            return {"rung": rung, "file": rel, "why": str(why)[:300], "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
-                    "look": look_of(pool_row), "fit": c.get("meta", {}).get("score")}
+            rec = {"rung": rung, "file": rel, "why": str(why)[:300], "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
+                   "look": look_of(pool_row), "fit": c.get("meta", {}).get("score")}
+            if c.get("meta", {}).get("unverified"): rec["revisit"] = "check"   # looked at again once the job has the GPU
+            return rec
     if snippet: legal["used"] -= snippet["secs"]   # the card alone; the snippet is not shown
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
     log(f"  {bid}: card (no rung passed in {time.time() - t_b:.0f}s)")
@@ -1034,7 +1035,21 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
         if not waited and look_of(pool.get(v["id"])) == "made" and st and st.get("flow_ids") and not st["flow_done"].is_set():
             waited = True; w0 = time.time()
             log(f"  conveyor: waiting for the Flow batch before the made beats (up to {float(cfg.get('conveyor_flow_wait_secs', 900)) / 60:.0f} min)")
-            st["flow_done"].wait(float(cfg.get("conveyor_flow_wait_secs", 900)))
+            from . import gpu_lock   # 2026-12-14 (review VS-005): a web batch needs no GPU - hand it back while we wait
+            held = gpu_lock.release_all() if gpu_lock.yield_wait() is None else 0
+            if held: log("  conveyor: the GPU is free for other jobs while the Flow batch runs")
+            end = time.time() + float(cfg.get("conveyor_flow_wait_secs", 900))
+            try:
+                while not st["flow_done"].wait(5):
+                    if stop(): raise RuntimeError("cancelled")
+                    if time.time() >= end: break
+            finally:
+                if held:
+                    w = float(cfg.get("gpu_light_wait_s", 20))
+                    if not gpu_lock.reacquire(held, "conveyor", timeout=w):
+                        b = gpu_lock.busy_elsewhere() or {}
+                        log(f"  conveyor: another job took the GPU ({b.get('desc') or 'unknown'}); the made beats go on GPU-light")
+                        gpu_lock.set_yield(w)
             log(f"  conveyor: Flow batch {'done' if st['flow_done'].is_set() else 'still running'} after {(time.time() - w0) / 60:.1f} min")
         slot = secs_of.get(v["id"], 6.0)
         secs = round(slot * 1.08 + OVERLAP, 2)
@@ -1048,8 +1063,10 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
     if waiting:
         log(f"Conveyor: {len(waiting)} beat(s) wait for the GPU ({', '.join(waiting[:12])}); they are walked again as soon as "
             "this job gets the GPU, before assembly")
-    try: footage.unload_vet_model(cfg)
-    except Exception: pass
+    from . import gpu_lock
+    if gpu_lock.yield_wait() is None:   # unload only the model session this job used (never under another job's GPU hold)
+        try: footage.unload_vet_model(cfg)
+        except Exception: pass
     tally = {}
     for _, v in todo:
         r = (state.get(v["id"]) or {}).get("rung") or "?"; tally[r] = tally.get(r, 0) + 1
@@ -1076,7 +1093,7 @@ def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
     gpu_lock.set_yield(None)
     cfg = story_facts.with_facts(cfg, job, log)
     t0 = time.time()
-    log(f"Conveyor: the GPU is free - revisiting {len(want)} beat(s) that skipped it")
+    log(f"Conveyor: the GPU is free - revisiting {len(want)} beat(s) that skipped it or kept a picture unchecked")
     pool = _read(_dir(job) / "pool.json", {})
     secs_of = slot_secs(cfg, job, plan, log)
     try: footage.ensure_vet_model(cfg, log)
@@ -1088,6 +1105,19 @@ def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
     prev = {}; better = 0
     for idx, s, v in want:
         if stop(): raise RuntimeError("cancelled")
+        old = state.get(v["id"]) or {}
+        if old.get("revisit") == "check" and locked(job, v, state) and v.get("stock"):
+            # the picture was kept without its vision check (GPU busy / check down): check the locked clip now; walk again only
+            # when it fails
+            vo = vo_of(plan, s, v); row = pool.get(v["id"]) or {}; shot = row.get("shot") or shot_of(v, vo); m = {}
+            ok, why = check(cfg, _mid_frame(job / v["stock"], _dir(job, "work", v["id"]) / "revisit.jpg"), vo, shot, time.time() + 120,
+                            old.get("rung") not in ("stage", "stylized", "stock_similar"), log, meta=m)
+            if ok and not m.get("unverified"):
+                old.pop("revisit", None); old.update(fit=m.get("score"), revisited=True); state[v["id"]] = old; _write(sf, state)
+                log(f"  {v['id']}: checked now - kept ({str(why)[:100]})"); better += 1; continue
+            if ok:   # still no vision model: the owner's rule keeps the picture; it stays marked unverified in the report
+                old.pop("revisit", None); old.update(unverified=True); state[v["id"]] = old; _write(sf, state); continue
+            log(f"  {v['id']}: the kept picture fails its check now ({str(why)[:100]}); the beat walks again")
         secs = round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2)
         rec = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, named, legal)
         rec["revisited"] = True; rec.pop("revisit", None)
@@ -1096,7 +1126,7 @@ def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
         if save: save(plan)
     try: footage.unload_vet_model(cfg)
     except Exception: pass
-    log(f"Conveyor: revisit done in {(time.time() - t0) / 60:.1f} min - {better} of {len(want)} beat(s) now have a picture")
+    log(f"Conveyor: revisit done in {(time.time() - t0) / 60:.1f} min - {better} of {len(want)} beat(s) now have a checked picture")
     return len(want)
 
 
