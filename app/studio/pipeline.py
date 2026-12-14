@@ -82,6 +82,53 @@ def finish_partial(j, cfg, log):
         log(f"  could not assemble the stopped job ({' '.join(str(e).split())[:200]}); it stays stopped, Resume continues")
         return None
 
+
+_OWNER = re.compile(r"press Resume|paste the transcript|Paste transcript|YouTube blocked|Install it|not set\b|sign(ed)? in", re.I)
+
+
+def needs_owner(e):
+    """A failure only the owner can clear (start WanGP, paste a transcript, sign in, set a key): no blind retry."""
+    return bool(_OWNER.search(str(e)))
+
+
+def crash_snapshot(j, stage, e, tb, attempt, jobs_dir):
+    """Owner 2026-12-14: on a crash, save the job's state before anything else, so nothing is redone from scratch and the bug
+    can be fixed from the record. <job>/crash/<time>/ gets state.json, the plans and a crash.json (stage, error, traceback,
+    what was finished, what files exist); <jobs>/../crashes/inbox.jsonl lists every crash for the fix."""
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    d = j.dir / "crash" / ts; d.mkdir(parents=True, exist_ok=True)
+    for f in ["state.json"] + [str(p.relative_to(j.dir)) for p in j.dir.glob("*.json")] + \
+             [str(p.relative_to(j.dir)) for k in ("build", "short") for p in (j.dir / k).glob("*plan*.json")]:
+        src = j.dir / f
+        if src.is_file():
+            try: shutil.copy2(src, d / f.replace("/", "_").replace("\\", "_"))
+            except OSError: pass
+    have = {}
+    for k in ("src", "build", "short", "output"):
+        p = j.dir / k
+        if p.is_dir(): have[k] = sum(1 for x in p.rglob("*") if x.is_file())
+    rec = {"job": j.dir.name, "time": ts, "stage": stage, "attempt": attempt + 1, "error": str(e)[:1000],
+           "type": type(e).__name__, "traceback": tb[-6000:], "done": list(j.state.get("done", [])), "files": have,
+           "needs_owner": needs_owner(e), "fixed": False}
+    (d / "crash.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
+    inbox = Path(jobs_dir).parent / "crashes"; inbox.mkdir(parents=True, exist_ok=True)
+    with open(inbox / "inbox.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({k: rec[k] for k in ("job", "time", "stage", "attempt", "type", "error", "needs_owner")}) + "\n")
+    j.log(f"  crash state saved: {d}")
+    return d
+
+
+FAILED = ("error", "stopped", "cancelled", "paused")
+
+
+def order_failed_last(jobs):
+    """Owner 2026-12-14: successful and live jobs on top; failed / stopped / paused jobs at the bottom, except the newest of
+    them, which keeps its place so it can be resumed at a glance. `jobs` is newest first; order within each group kept."""
+    bad = [s for s in jobs if s.get("status") in FAILED]
+    keep = bad[0]["id"] if bad else None
+    return [s for s in jobs if s.get("status") not in FAILED or s["id"] == keep] + \
+           [s for s in jobs if s.get("status") in FAILED and s["id"] != keep]
+
 class _StudioQueue:
     """Priority queue: editor-owned work, then Newsroom jobs, then hand jobs.
 
@@ -358,7 +405,8 @@ class Studio:
                 v = video_secs(f)
                 if v: s[k] = v
         # newest first by when the job was made (a hand-named folder like 20261027_nea_dixon sorts wrong by name)
-        return sorted(out, key=lambda s: (float(s.get("created") or 0), s["id"]), reverse=True)
+        out = sorted(out, key=lambda s: (float(s.get("created") or 0), s["id"]), reverse=True)
+        return order_failed_last(out)
 
     def _prio(self, jid):
         try:
@@ -647,18 +695,28 @@ class Studio:
             jid = self.q.get()
             try: self._run(jid)
             except Exception as e:
-                j = self.job(jid); j.log("ERROR: " + str(e)); j.log(traceback.format_exc()[-1500:])
-                n = int(j.state.get("auto_retries", 0))
-                rendering = j.state.get("stage") in ("charts", "voice", "captions", "conveyor", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render")
-                if jid in self.cancel and "cancelled" in str(e):   # hard stop (Abort) interrupted a step: stopped, not an error
+                j = self.job(jid); tb = traceback.format_exc(); j.log("ERROR: " + str(e)); j.log(tb[-1500:])
+                # owner 2026-12-14: "upon crash save system state, fix the bug, don't wait for me. resume." Every stage (not only
+                # the render stages) is retried from where it stopped: finished stages are skipped and each stage reuses what it
+                # already made (script, prompts, pictures, voice-over). The crash is snapshotted for the fix first.
+                stg = j.state.get("stage") or ""
+                n = int(j.state.get("auto_retries", 0)) if j.state.get("retry_stage") == stg else 0   # 3 tries per stage
+                hard = jid in self.cancel and "cancelled" in str(e)
+                if not hard:
+                    try: crash_snapshot(j, stg, e, tb, n, self.jobs_dir())
+                    except Exception as e_: j.log(f"  crash snapshot not saved ({str(e_)[:120]})")
+                if hard:   # hard stop (Abort) interrupted a step: stopped, not an error
                     self.cancel.discard(jid); j.save(status="stopped", cancelled=True); j.log("Stopped")
                     finish_partial(j, config.load(), j.log)
-                elif rendering and n < 3 and jid not in self.cancel:
-                    j.save(status="queued", error="", auto_retries=n + 1)
-                    j.log(f"Retrying automatically in 60s (attempt {n + 1} of 3); finished work is kept")
+                elif n < 3 and jid not in self.cancel and not needs_owner(e):
+                    j.save(status="queued", error="", auto_retries=n + 1, retry_stage=stg)
+                    j.log(f"Crashed at {stg or 'start'}: state saved; retrying automatically in 60s from this stage "
+                          f"(attempt {n + 1} of 3); finished work is kept")
                     threading.Timer(60, lambda jid=jid: self._enqueue(jid)).start()
                 else:
                     j.save(status="error", error=str(e)[:500])
+                    if not hard and not needs_owner(e):
+                        j.log("Still crashing after 3 tries at this stage: kept as failed for the fix; Resume continues from here")
             finally:
                 self.current = None
                 try:   # a job never leaves an on-demand WanGP holding VRAM (error, cancel or success)

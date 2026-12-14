@@ -468,7 +468,7 @@ def _new_images(page, before, pattern=None, min_side=400):
     except Exception: return []
 
 
-def _session_chatgpt(cfg, image, aspect, vo, out, timeout, log, evidence, extras=()):
+def _session_chatgpt(cfg, image, aspect, vo, out, timeout, log, evidence, extras=(), styled=None):
     from playwright.sync_api import sync_playwright
     from .flow import _first
     shape = "Tall vertical 9:16 portrait image." if aspect == "9:16" else "Wide horizontal 16:9 landscape image."
@@ -507,8 +507,11 @@ def _session_chatgpt(cfg, image, aspect, vo, out, timeout, log, evidence, extras
                 log(f"  chatgpt: screenshot attached ({Path(image).name}); asking for an image of that scene")
             else:
                 from . import story_facts
-                shot = story_facts.shot_prompt(cfg, vo, log)   # owner 2026-11-30: a written shot from the line + the story facts
-                if shot:
+                shot = None if styled else story_facts.shot_prompt(cfg, vo, log)   # owner 2026-11-30: a written shot from the line + the story facts
+                if styled:   # the stylized fallback's own prompt (woodcut / court sketch / editorial): no "photograph", no "Photorealistic"
+                    prompt = f"Create this illustration: {styled} {shape} No text, letters, logos or brand names."
+                    log(f"  chatgpt: asking for a stylized picture: {styled[:140]}")
+                elif shot:
                     prompt = f"Create this photograph: {shot} {shape} {rules}"
                     log(f"  chatgpt: asking for a written shot: {shot[:140]}")
                 else:
@@ -650,7 +653,7 @@ def _session_hf(cfg, sec, aspect, out, timeout, log, evidence, extras=()):
     import shutil
     prompt = re.sub(r"(?i)slow (cinematic )?camera move[^.]*\.?", "", sec.get("described_prompt") or visual_prompt(cfg, sec, log))
     from . import people
-    prompt = re.sub(r"\s+", " ", people.scrub(prompt)).strip()[:700] + people.tail(sec) + _facts()
+    prompt = re.sub(r"\s+", " ", people.scrub(prompt)).strip()[:700] + people.tail(sec, photo=not sec.get("stylized")) + _facts()
     w, h = (768, 1344) if aspect == "9:16" else (1344, 768)
     _pause(cfg, log, "this beat's image", "hf")
     log(f"  hf: prompt ({len(prompt.split())} words): \"{prompt[:140]}...\"")
@@ -698,7 +701,7 @@ def _text_prompt(cfg, sec, log, limit=700):
     prompt = re.sub(r"(?i)slow (cinematic )?camera move[^.]*\.?", "", sec.get("described_prompt") or visual_prompt(cfg, sec, log))
     from . import people
     shot = re.sub(r"\s+", " ", people.scrub(prompt)).strip()
-    tail = people.tail(sec) + _fit(_facts(), max(0, limit // 3))
+    tail = people.tail(sec, photo=not sec.get("stylized")) + _fit(_facts(), max(0, limit // 3))   # a stylized picture is never told "Photorealistic"
     room = max(200, limit - len(tail))
     if len(shot) > room:
         cut = shot[:room].rsplit(" ", 1)[0]
@@ -1089,7 +1092,8 @@ def generate_many(cfg, sd, sec, key, log, aspect="9:16", image=None, count=1):
             if site == "gemini":
                 prompt = _session(cfg, image, aspect, vo, out, timeout, log, evidence, extras)
             elif site == "chatgpt":
-                prompt = _session_chatgpt(cfg, image, aspect, vo, out, timeout, log, evidence, extras)
+                prompt = _session_chatgpt(cfg, image, aspect, vo, out, timeout, log, evidence, extras,
+                                          **({"styled": sec.get("described_prompt")} if sec.get("stylized") else {}))
             elif site in ("hf", "bing", "cloudflare", "meta", "flow", "grok"):
                 if image and described is None:
                     described = describe_local(cfg, image, vo, log)

@@ -59,7 +59,7 @@ def make(cfg, shot, vo, out, key, log=print, aspect="16:9"):
     c = dict(cfg or {}, imagegen_providers=list((cfg or {}).get("stylized_makers") or MAKERS), imagegen_per_beat=1)
     sd = Path(out).parent / "stylized_gen"; sd.mkdir(parents=True, exist_ok=True)
     try:
-        img, site, _ = imagegen.generate(c, str(sd), {"id": key, "vo": vo or shot, "described_prompt": p}, key, log, aspect=aspect)
+        img, site, _ = imagegen.generate(c, str(sd), {"id": key, "vo": vo or shot, "described_prompt": p, "stylized": True}, key, log, aspect=aspect)
     except RuntimeError:
         raise
     except Exception as e:
