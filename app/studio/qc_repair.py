@@ -216,11 +216,11 @@ def _rung_stock(ctx):
         if c.get("script_provider") == "claude" and not c.get("anthropic_api_key"): c["script_provider"] = "deepseek" if c.get("deepseek_api_key") else "local"
         with LLM(c, log, lambda: False) as llm:
             qs = llm.chat_json("You pick stock-footage searches. Reply with JSON only.",
-                               "Narration:\n" + vo[:700] + '\n\nGive 2 short stock-video searches (2-4 words each) for footage that shows what this is about. Never a person\'s name (stock footage would show a stranger viewers take for them): places, objects, scenes.\n{"queries": ["...", "..."]}',
+                               "Narration:\n" + vo[:700] + '\n\nGive 3 stock-video searches for footage that shows what this is about: the most specific first (4-7 words: the exact subject, action and setting), then two broader ones that still show the same kind of thing. Never a person\'s name (stock footage would show a stranger viewers take for them): places, objects, scenes.\n{"queries": ["...", "..."]}',
                                max_tokens=200).get("queries") or []
     except Exception:
         qs = []
-    qs = [q for q in qs if isinstance(q, str) and q.strip()][:2] or [" ".join(sorted(footage.narration_words(vo))[:3])]
+    qs = [q for q in qs if isinstance(q, str) and q.strip()][:3] or [" ".join(sorted(footage.narration_words(vo))[:3])]
     orient = "portrait" if ctx["vert"] else "landscape"; want = max(ctx["W"], ctx["H"])
     cands = []
     for q in qs:

@@ -71,7 +71,9 @@ For each beat also give:
   Vary the kinds across beats. Keep all graphic text short. Quotes and stats name the person in full ("who"/"sub").
   A stat must be a real quantity from the notes (a percentage, multiple, count, amount): never a model version, year or name.
   The number counts up on screen, so "prefix"/"suffix" are only symbols or units ("$", ">", "%", "x", "B"), never numbers or ranges.
-- "queries": 2 stock-video search phrases (3-5 words each) for what to SHOW while this beat plays. Be specific and visual:
+- "queries": 3 stock-video search phrases for what to SHOW while this beat plays: the most specific first (4-7 words: subject +
+  action + setting, as a stock site's own titles read), then two broader ones that still show the same kind of thing (a wider net
+  when the exact one finds nothing). Be specific and visual:
   subject + action + setting, people doing things where possible, e.g. "hands signing contract close-up", "trader watching
   stock screens", "surgeon in operating room", "students walking campus". No abstract words ("AI", "future", "concept",
   "technology", "innovation"), no famous people, nothing that is mostly text. Match the MOOD and the PLACE of the beat: for an
@@ -90,8 +92,9 @@ For each beat also give:
    (role: "origin", "planned" = intended destination shown dashed, "actual" = where it really went, "stop" = a place on the way,
    "place" = just a location; real coordinates in decimal degrees). Otherwise a headline card:
    {{"kind":"headline","kicker":"1-3 words","text":"4-9 words summing up the beat","sub":"optional 3-8 words"}}
-- "still_prompt": a 30-50 word prompt for a photorealistic AI image of THIS beat, vertical framing. Describe the subject, the
-  setting and the mood, at the exact moment the narration describes (e.g. if the plane dropped, it is diving steeply; if it sat on
+- "still_prompt": a 60-90 word prompt for a photorealistic AI image of THIS beat, vertical framing - the image model knows
+  nothing about the story, so spell it out (not "a cat" but "a black cat with green eyes on a worn velvet settee"). Lead with the
+  beat's own subject, then the setting and the mood, at the exact moment the narration describes (e.g. if the plane dropped, it is diving steeply; if it sat on
   the tarmac, it is parked with emergency vehicles around; tense, never cheerful, for an emergency). The AI garbles marks, so
   NEVER ask for any text, letters, numbers, logos, brand names, airline names or livery lettering, flags, registrations, signs
   or real people's faces (describe generic people from behind or at a distance). For a subject, describe it by type, shape
@@ -350,7 +353,7 @@ def write_short(cfg, meta, transcript, secs, mode, long_title, log, stop, srcdir
                                      "subject": sj, "backdrop": _clean_backdrop(b.get("backdrop"), b["vo"]),
                                      "source_visual": b.get("source_visual"), "take": str(b.get("take") or ""), "joke": str(b.get("joke") or ""),
                                      "protect": [str(b.get("take") or "")] if _quoted(b.get("take"), b["vo"]) else [],
-                                     "still_prompt": str(b.get("still_prompt") or "")[:500], "motion": str(b.get("motion") or "")[:160],
+                                     "still_prompt": str(b.get("still_prompt") or "")[:800], "motion": str(b.get("motion") or "")[:160],
                                      "visuals": [{"type": "chart", "chart": g["g"], "at": g.get("at")} for g in gs]})
         # step 2, straight after the script in the same chat: every beat's visual prompt in the owner's template
         # (template_prompts.py, the same AI_INSTRUCTIONS.txt as the explainer); the narration is not sent back

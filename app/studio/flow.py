@@ -39,12 +39,17 @@ def _ledger(sd):
         return f, {}
 
 
-PROMPT = """Write ONE prompt for an AI video generator (Google Flow / Veo) for an 8-second clip that illustrates this beat of
-a news explainer. Narration: "{vo}"
+PROMPT = """Write ONE prompt for an AI image / video generator (Google Flow / Veo, FLUX, Grok) for the picture shown while this
+beat of a news explainer is narrated. The generator knows NOTHING about the story - only your words. Narration: "{vo}"
 {hint}
-Rules: describe a single concrete, filmable scene (subject, action, setting, camera move, lighting). Photorealistic,
-documentary look. No text, captions, logos, brand names, real people's names or likenesses, and no screens showing words.
-Max 60 words. Reply with JSON only: {{"prompt": "..."}}"""
+Rules (owner 2026-12-13: "the media is as good as the input prompt"): 60-100 words of flowing description of ONE concrete,
+filmable scene. Lead with what THIS narration line is literally about - its subject, at the moment the line describes - then
+the place, era, time of day, light, lens and framing. Be concrete: not "a black cat" but "a black cat with green eyes sitting
+on a worn velvet settee by a rain-streaked window"; not "technology" but "rows of server racks with blue status lights in a
+dim data hall, shot down the aisle at eye level". Think what the generator could get wrong (the wrong country, era, vehicle
+type, scale, a cheerful scene for a crisis, a metaphor instead of the thing) and rule it out with the words you choose.
+Photorealistic, documentary look. No text, captions, logos, brand names, real people's names or likenesses, and no screens
+showing words. Reply with JSON only: {{"prompt": "..."}}"""
 
 
 def _style(cfg):
@@ -59,7 +64,7 @@ def visual_prompt(cfg, sec, log):
     if base:
         p = base + (". " + motion if motion else ". Slow cinematic camera move")
         from . import people
-        return re.sub(r"\s+", " ", p)[:600] + "." + people.tail(sec)
+        return re.sub(r"\s+", " ", p)[:900] + "." + people.tail(sec)
     hint = ("Stock-search ideas for the beat: " + "; ".join(sec.get("queries") or [])) if sec.get("queries") else ""
     try:
         from .llm import LLM
@@ -68,9 +73,9 @@ def visual_prompt(cfg, sec, log):
                               PROMPT.format(vo=str(sec.get("vo", ""))[:600].replace('"', "'"), hint=hint) + _style(cfg)
                               + (f"\nStory facts the prompt must obey (the people's origin and uniforms, the vehicle's exact model and "
                                  f"livery, nothing under Never show; show the line's literal subject, never a metaphor): {cfg['story_facts'][:900]}"
-                                 if cfg.get("story_facts") else ""), max_tokens=300,
-                              check=lambda j: None if len(str(j.get("prompt") or "").split()) >= 8 else (_ for _ in ()).throw(ValueError("prompt too short")))
-        return str(j["prompt"]).strip()[:600]
+                                 if cfg.get("story_facts") else ""), max_tokens=500,
+                              check=lambda j: None if len(str(j.get("prompt") or "").split()) >= 40 else (_ for _ in ()).throw(ValueError("prompt too short")))
+        return str(j["prompt"]).strip()[:900]
     except Exception as e:
         q = "; ".join(sec.get("queries") or []) or str(sec.get("vo", ""))[:160]
         log(f"  flow: prompt model unavailable ({str(e)[:80]}); using the beat's stock ideas")
