@@ -488,7 +488,9 @@ def _rung_blender(ctx):
     """Rung 3b: a complete Blender scene (Poly Haven assets, Cycles on the GPU)."""
     if not ctx["vo"]: return None, None, "no narration for the span"
     from . import mediaroutes
-    clip = mediaroutes.blender_rung(ctx["cfg"], _space(ctx, "blender"), _sec(ctx), f"{ctx['key']}_blender", ctx["log"], aspect=_aspect(ctx))
+    from . import gpu_lock   # Blender Cycles does not take the GPU lock itself: skipped while another job holds it
+    clip = None if gpu_lock.light_skip("Blender scene") else \
+        mediaroutes.blender_rung(ctx["cfg"], _space(ctx, "blender"), _sec(ctx), f"{ctx['key']}_blender", ctx["log"], aspect=_aspect(ctx))
     if not clip and ctx["cfg"].get("stage_on", True):   # owner, 2026-11-29: a STAGE scene made for this span (fill-in template)
         from . import stage_rung
         sd = _space(ctx, "blender")
@@ -533,6 +535,8 @@ def _rung_cloud(ctx):
 def _rung_wangp(ctx):
     """A WanGP still (local GPU; WanGP starts on demand and stops right after - owner: its rung should rarely be hit)."""
     if not ctx["vo"]: return None, None, "no narration for the span"
+    from . import gpu_lock
+    if gpu_lock.light_skip("WanGP still"): return None, None, gpu_lock.BUSY
     from .wangp import WanGP
     from .render import _still
     png = ctx["work"] / f"{ctx['key']}_wangp.png"

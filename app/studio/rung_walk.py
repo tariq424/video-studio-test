@@ -405,6 +405,9 @@ def _try_wangp(ctx):
     lock = wangp_lock({"vo": prompt, "still_prompt": prompt}, ctx.get("ents") or [])
     if lock:
         return "skipped", lock, None
+    from . import gpu_lock
+    if gpu_lock.light_skip("WanGP still"):
+        return "skipped", gpu_lock.BUSY, None
     wg = ctx.get("wg")
     if wg is None:
         return "failed", "WanGP is not running", None

@@ -406,8 +406,14 @@ def _src_video(job):
     return render._source_video(job)
 
 
-def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
-    """One independent source + shared eighteen-rung walk per spoken beat."""
+def short_revisits(job):
+    """owner 2026-12-14: the Short's beats that fell to the card only because another job held the GPU."""
+    return list(_read(Path(job) / "short" / "director" / "revisit.json", []) or [])
+
+
+def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
+    """One independent source + shared eighteen-rung walk per spoken beat. only: walk just these beats again (the GPU revisit);
+    every other beat keeps what it has."""
     from . import rung_walk
     job = Path(job); sd = job / "short"
     route_plan(job, plan, cfg, log, stop)
@@ -416,6 +422,11 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
     timings = json.loads((sd / "timings.json").read_text(encoding="utf-8"))
     picks = json.loads((sd / "stock" / "pick.json").read_text(encoding="utf-8"))
     output, chains = {}, {}
+    if only:
+        output = _read(sd / "fallback.json", {}) or {}; chains = _read(sd / "fallback" / "chains.json", {}) or {}
+        log(f"Short: the GPU is free - revisiting {len(only)} beat(s) that skipped it ({', '.join(sorted(only))})")
+    from . import gpu_lock
+    revisit = set(short_revisits(job)) - set(only or ())
     # owner 2026-12-05 ("have assets and backups in tow", "wire Shorts"): every beat's backup - a still of the source at the
     # moment its line is made - is on disk before the walk; the walk tries it just before the card, and a beat that has spent
     # its budget failing rungs takes it at once
@@ -429,6 +440,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
             rmb = {"beats": [{"id": b, "backup": v} for b, v in got_bk.items()]}
             log(f"Short: backups in tow - {len(got_bk)} of {len(spoken)} beat(s) have a still of the source ready before the walk")
         except Exception as e: log(f"  Short backups skipped ({str(e)[:120]})")
+    if only: spoken = [s_ for s_ in spoken if s_["id"] in only]   # the Flow batch / Grok prebake are reused, never re-sent
     # owner 2026-12-06 ("also prebake grok media for shorts"): like the explainer, the beats the walk will bring to Grok (no
     # source evidence allowed, no checked stock clip) get their Grok clip / still made NOW, in story order, each seeded from its
     # Asset Bible place / object or the previous Grok picture; the walk's grok rung (qc_repair._rung_grok) then finds it
@@ -475,7 +487,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
             log(f"  Short Grok prebake skipped ({' '.join(str(e).split())[:120]})")
     budget_s, spent = float(cfg.get("beat_budget_min", 8)) * 60, {}
     for section in plan["sections"]:
-        if section.get("cta"):
+        if section.get("cta") or (only and section["id"] not in only):
             continue
         if stop():
             raise RuntimeError("cancelled")
@@ -594,8 +606,13 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None):
         from . import media_plan   # owner 2026-12-10: the plan's judgement (stock on top / animate / AI), else stock early
         names = media_plan.order(names, vo, media_plan.use(job, "short", bid))
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
+        gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,
                                guard=rung_guard.for_job(job))
+        if gave and rung in (None, "card"):
+            revisit.add(bid); log(f"  {bid}: marked for a revisit when the GPU is free (skipped: {', '.join(sorted(set(gave)))[:120]})")
+        else: revisit.discard(bid)
+        _save(sd / "director" / "revisit.json", sorted(revisit))
         assets = []
         if "item" in selected:
             output[bid] = [selected["item"]]
