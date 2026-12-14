@@ -344,7 +344,7 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
         st = _RUN.get(key)
         if st and st["thread"].is_alive(): return st
         st = {"planned": threading.Event(), "flow_done": threading.Event(), "stock_done": threading.Event(), "flow_ids": set(),
-              "t0": time.time()}
+              "standin_done": threading.Event(), "standin_stop": threading.Event(), "t0": time.time()}
         _RUN[key] = st
     pc = copy.deepcopy(plan)
     thin(cfg, pc, lambda m: None)   # the same beats the belt will walk (run() thins the job's own plan the same way)
@@ -380,12 +380,19 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
             st["flow_ids"] = {b["id"] for b in fb}
             threading.Thread(target=_flow_thread, args=(c, job, fb, log, stop, st, project, len(labels) + 1 if labels else 1),
                              daemon=True).start()
+            if fb and c.get("flow_standins", True):
+                import contextvars
+                st["standin_thread"] = threading.Thread(target=contextvars.copy_context().run,
+                                                        args=(_standin_thread, c, job, fb, log, stop, st), daemon=True,
+                                                        name=f"conveyor-standin-{Path(job).name}")
+                st["standin_thread"].start()
+            else: st["standin_done"].set()
             _stock_cands(c, job, items, pool, src, log, stop)
         except Exception as e:
             log(f"  conveyor pool stopped ({type(e).__name__}: {str(e)[:120]})")
         finally:
             st["planned"].set(); st["stock_done"].set()
-            if not st["flow_ids"]: st["flow_done"].set()
+            if not st["flow_ids"]: st["flow_done"].set(); st["standin_done"].set()
             log(f"  conveyor pool: bulk fetch planned and searched in {(time.time() - st['t0']) / 60:.1f} min")
     import contextvars   # the pool runs in the caller's context: started while another job holds the GPU, its vision checks defer
     st["thread"] = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True, name=f"conveyor-pool-{Path(job).name}")
@@ -638,8 +645,78 @@ def _flow_pic(c, fid):
     wd = c["job"] / "build" / "conveyor_flow"; p = wd / f"{fid}.jpg"
     st = _state_of(c["job"])
     while not p.is_file() and st and fid in st.get("flow_ids", set()) and not st["flow_done"].is_set() and time.time() < c["deadline"] - 45:
+        if standin_of(c["job"], fid): break   # owner 2026-12-14 "don't pend": the local stand-in is ready, Flow is not awaited
         time.sleep(3)
     return p if p.is_file() else None
+
+
+def standin_of(job, bid):
+    p = Path(job) / "build" / "conveyor_standin" / f"{bid}.mp4"
+    return p if p.is_file() and p.stat().st_size > 1000 else None
+
+
+def _standin_thread(cfg, job, fb, log, stop, st):
+    """Owner 2026-12-14: "if flow fails to deliver, do local render that does it with .js like atlas/stage or three.js. minimize
+    processing time. don't pend." While the Flow batch runs, every shot sent to Flow gets a STAGE (three.js atlas) stand-in
+    drawn here, in beat order. A Flow shot that never comes back (failed, blocked, stopped, late) takes its stand-in at once.
+    The GPU is only borrowed when free: in GPU-light mode a busy GPU (narration, another job) skips the shot for now and
+    it is tried again a little later; drawing stops when Flow is done and every shot is delivered or stood in for."""
+    from . import gpu_lock, stage_rung
+    gpu_lock.set_yield(float(cfg.get("standin_gpu_wait_s", 5)))
+    wd = Path(job) / "build" / "conveyor_standin"; wd.mkdir(parents=True, exist_ok=True)
+    fdir = Path(job) / "build" / "conveyor_flow"
+    todo = [b for b in fb if "__g" not in b["id"]]
+    tries = {}
+    t0, made = time.time(), 0
+    try:
+        halt = lambda: stop() or (st.get("standin_stop") is not None and st["standin_stop"].is_set())
+        while todo and not halt():
+            nxt = []
+            for b in todo:
+                if halt(): return
+                bid = b["id"]
+                if (fdir / f"{bid}.jpg").is_file() or standin_of(job, bid): continue   # Flow delivered, or already drawn
+                if tries.get(bid, 0) >= 2: continue
+                try:
+                    out = stage_rung.render(cfg, b["prompt"], b.get("narration") or "", wd / f"{bid}.mp4", W, H, duration=12.0,
+                                            log=lambda m: None, slot=f"standin_{bid}", work=wd / f"{bid}_work")
+                    if out and Path(out).is_file(): made += 1; continue
+                    tries[bid] = tries.get(bid, 0) + 1
+                except Exception as e:
+                    if str(e) == "cancelled": return
+                    if type(e).__name__ != "GpuBusy": tries[bid] = tries.get(bid, 0) + 1
+                nxt.append(b)
+            todo = [b for b in nxt if tries.get(b["id"], 0) < 2]
+            if todo:
+                if st["flow_done"].is_set() and all((fdir / f"{b['id']}.jpg").is_file() for b in todo): break
+                time.sleep(10)   # the GPU was busy: try the rest again shortly
+    finally:
+        gpu_lock.set_yield(None)
+        st["standin_done"].set()
+        log(f"  conveyor pool: {made} STAGE stand-in(s) drawn for the Flow shots in {(time.time() - t0) / 60:.1f} min")
+
+
+def standins_cover(job, st):
+    """True when every Flow shot is delivered or has a stand-in: nothing left to wait for."""
+    ids = [b for b in (st or {}).get("flow_ids", set()) if "__g" not in b]
+    fdir = Path(job) / "build" / "conveyor_flow"
+    return bool(ids) and all((fdir / f"{b}.jpg").is_file() or standin_of(job, b) for b in ids)
+
+
+def _use_standin(c, why):
+    """A Flow shot that didn't come back -> its pre-drawn STAGE stand-in, else a STAGE scene drawn now (not the web makers)."""
+    p = standin_of(c["job"], c["bid"])
+    if p:
+        ok, why2 = check(c["cfg"], _mid_frame(p, c["tmp"] / "standin.jpg"), c["vo"], c["shot"], c["deadline"], False, c["log"],
+                         meta=c.setdefault("meta", {}), avoid=_avoid(c))
+        if ok:
+            _, how = adapt_clip(p, c["secs"], c["out"], c["log"])
+            return c["out"], f"STAGE stand-in ({why}): {how}"
+        why = f"{why}; stand-in rejected: {why2}"
+    if c.get("stage_tried"): return None, why
+    c["stage_tried"] = True
+    out, why3 = _r_stage(c, force=True)
+    return (out, f"{why3} ({why})") if out else (None, f"{why}; STAGE now: {why3}")
 
 
 def _r_flow(c):
@@ -647,7 +724,7 @@ def _r_flow(c):
     if not (c["job"] / "build" / "conveyor_flow" / f"{c['bid']}.jpg").is_file() and not (st and c["bid"] in st.get("flow_ids", set())):
         return None, "not in this video's Flow batch"
     pic = _flow_pic(c, c["bid"])
-    if not pic: return None, "Flow picture not back in time"
+    if not pic: return _use_standin(c, "Flow didn't deliver")
     from . import flow_batch
     clip = flow_batch.clip_for(pic)
     if clip:
@@ -657,7 +734,7 @@ def _r_flow(c):
             c["ai"] = True
             return c["out"], f"Flow Veo clip: {how}"
     ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
-    if not ok: return None, f"Flow picture rejected: {why}"
+    if not ok: return _use_standin(c, f"Flow picture rejected: {why}")
     c["ai"] = True
     return move_picture(c, pic, "Flow seed picture")
 
@@ -775,8 +852,10 @@ def _r_makers(c):
     return c["out"], f"{name}: {how}"
 
 
-def _r_stage(c):
+def _r_stage(c, force=False):
     """The STAGE atlas scene (drawn, .js): the last picture before the card."""
+    if c.get("stage_tried") and not force: return None, "STAGE already tried right after Flow"
+    c["stage_tried"] = True
     from . import stage_rung
     out = stage_rung.render(c["cfg"], c["shot"], c["vo"], c["tmp"] / "stage_raw.mp4", W, H, duration=min(12.0, c["secs"]), log=c["log"],
                             slot=c["bid"], work=c["tmp"] / "stage")
@@ -1043,7 +1122,13 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
                 while not st["flow_done"].wait(5):
                     if stop(): raise RuntimeError("cancelled")
                     if time.time() >= end: break
+                    if standins_cover(job, st):   # owner 2026-12-14 "don't pend": every Flow shot is back or has its stand-in
+                        log("  conveyor: every Flow shot is back or has a STAGE stand-in; not waiting for the rest of the batch"); break
             finally:
+                t = st.get("standin_thread")
+                if held and t and t.is_alive():   # let the stand-in render in hand finish (it holds the GPU), then take it back
+                    st["standin_stop"].set(); t.join(float(cfg.get("standin_join_s", 240)))
+                st["standin_stop"].set()   # the belt draws any missing stand-in itself now (_use_standin)
                 if held:
                     w = float(cfg.get("gpu_light_wait_s", 20))
                     if not gpu_lock.reacquire(held, "conveyor", timeout=w):

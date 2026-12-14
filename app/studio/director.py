@@ -406,6 +406,20 @@ def _src_video(job):
     return render._source_video(job)
 
 
+
+JS_RUNGS = ("blender", "threejs")   # "blender" is the atlas STAGE kit (a three.js scene); real Blender templates are off
+
+
+def js_after_flow(names):
+    """Owner 2026-12-14: a beat Flow didn't deliver -> the local .js rungs (STAGE atlas, three.js) right after the source moment,
+    ahead of the web makers and Grok, which are slower and can block."""
+    names = list(names); front = [n for n in JS_RUNGS if n in names]
+    for n in front: names.remove(n)
+    at = 0
+    while at < len(names) and names[at] in ("source", "snapshot"): at += 1
+    names[at:at] = front
+    return names
+
 def short_revisits(job):
     """owner 2026-12-14: the Short's beats that fell to the card only because another job held the GPU."""
     return list(_read(Path(job) / "short" / "director" / "revisit.json", []) or [])
@@ -467,6 +481,10 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         except Exception as e:
             if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
             log(f"  Short Flow batch skipped ({' '.join(str(e).split())[:120]})")
+    # owner 2026-12-14: "if flow fails to deliver, do local render that does it with .js like atlas/stage or three.js. minimize
+    # processing time. don't pend." A beat sent to Flow that didn't come back walks the local .js rungs first (below).
+    flow_missed = {x["id"] for x in fscenes} - set(flow_pics)
+    if flow_missed: log(f"Short: Flow didn't deliver {len(flow_missed)} beat(s); they get a local .js scene (STAGE / three.js) first")
     if cfg.get("grok_rung_on", True) and cfg.get("grok_prebake_short", True):
         try:
             from . import asset_bible, grok_rung
@@ -477,7 +495,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
                 if "grok" not in rung_walk.walk_names(s_["vo"]) or (s_.get("director") or {}).get("source_allowed"): continue
                 if not rung_walk.motion_needed(s_["vo"]): continue   # owner 2026-12-07: static AI image first; Grok only for movement
                 if any(media.ok(sd / "stock" / "clips" / f"{c['id']}.mp4", 0.3) for c in picks.get(b, [])): continue
-                if grok_rung.premade(gw) or b in flow_pics: continue
+                if grok_rung.premade(gw) or b in flow_pics or b in flow_missed: continue   # missed: the .js scene comes first
                 ent = asset_bible.match(bible, s_["vo"]) if bible else None
                 g_items.append({"id": b, "prompt": s_.get("template_prompt") or grok_rung.shot(cfg, s_["vo"], log), "section": "short", "work": gw,
                                 "seed": str(job / ent["file"]) if ent and ent.get("kind") != "character" and ent.get("file") else None})
@@ -605,6 +623,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         names = rung_walk.atlas_first(names, vo)   # owner 2026-12-07: narrative beat -> Atlas scene first, then Flow; card last
         from . import media_plan   # owner 2026-12-10: the plan's judgement (stock on top / animate / AI), else stock early
         names = media_plan.order(names, vo, media_plan.use(job, "short", bid))
+        if bid in flow_missed: names = js_after_flow(names)
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
         gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,
