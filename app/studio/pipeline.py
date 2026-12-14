@@ -15,7 +15,7 @@ SMOKE_SECS = 30.0   # "smoke test" Shorts: about 75 words of narration including
 # owner 2026-12-14: stages that never sit waiting on a GPU another job holds - they go on "GPU-light" (gpu_lock.set_yield): every
 # rung that needs the GPU takes it itself, gives up after gpu_light_wait_s and the next rung runs; the beats it could not serve
 # are revisited (conveyor.revisit) as soon as this job gets the GPU. broll is GPU-light only when it is the conveyor's file check.
-GPU_LIGHT = {"conveyor", "broll"}
+GPU_LIGHT = {"conveyor", "broll", "short_stock"}   # short_stock: the footage search goes first, the narration waits for the GPU
 GPU_STAGES = {"charts", "voice", "captions", "conveyor", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_premake",
               "short_stock", "short_voice", "short_fallback", "short_review", "short_render"}   # every render stage (Claude: the draft left out short_render/assemble/charts)
 
@@ -833,8 +833,8 @@ class Studio:
                         release_gpu()
                         return
                 if not gpu_held:
-                    light = (st in GPU_LIGHT and cfg.get("gpu_light_on", True) and mode == "long"
-                             and (st != "broll" or _conveyed(j, cfg)))
+                    light = (st in GPU_LIGHT and cfg.get("gpu_light_on", True)
+                             and (st != "broll" or _conveyed(j, cfg)) and (st == "short_stock") == (mode == "short"))
                     wait_s = float(cfg.get("gpu_light_wait_s", 20))
                     told = []
 
@@ -951,7 +951,19 @@ class Studio:
                 from . import premake; premake.run_short(j.dir, j.short_plan(), cfg, log, stop)
             elif st in ("short_stock", "short_voice", "short_fallback", "short_render"):
                 sp = j.short_plan()
-                if st == "short_stock":
+                if st == "short_stock" and not gpu_held:
+                    # owner 2026-12-14 (GPU-light): another job holds the GPU - the footage (network + DeepSeek) is searched now
+                    # without it, and only the narration waits for the GPU
+                    gpu_lock.set_yield(None)
+                    short.do_stock(j.dir, sp, cfg, log, stop); _plan_long_stock(j, mode, cfg, log, stop)
+                    if "short_voice" not in j.state.get("done", []):
+                        log("Footage done while the GPU was busy; the narration waits for the GPU")
+                        gpu_lock.acquire(desc=f"job:{jid}:short_voice",
+                                         on_wait=lambda m: log(f"Waiting: GPU busy ({(m or {}).get('desc') or 'another job'}) before the narration"))
+                        gpu_held = True
+                        _need_tts(wg, cfg); short.do_voice(j.dir, sp, cfg, wg, log, stop)
+                        d = j.state.get("done", []); d.append("short_voice"); j.save(done=d)
+                elif st == "short_stock":
                     from . import tts
                     kok = tts.is_local(cfg)
                     if "short_voice" not in j.state.get("done", []) and (kok or wg.alive()):

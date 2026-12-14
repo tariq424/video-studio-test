@@ -100,3 +100,9 @@ def test_revisit_walks_marked_beats_again_once_the_gpu_is_free(tmp_path, monkeyp
     st = conveyor._read(conveyor._dir(tmp_path) / "state.json", {})
     assert st["b1"]["rung"] == "stage" and st["b1"]["revisited"] and st["b2"] == {"rung": "stock"}
     assert a["stock"] == "build/conveyor/clips/b1.mp4"
+
+
+def test_picture_stages_of_both_video_kinds_are_gpu_light():
+    from studio import pipeline
+    assert {"conveyor", "broll", "short_stock"} <= pipeline.GPU_LIGHT <= pipeline.GPU_STAGES
+    assert "short_voice" not in pipeline.GPU_LIGHT and "assemble" not in pipeline.GPU_LIGHT   # those really need the GPU
