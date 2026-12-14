@@ -7,7 +7,7 @@ Claude fixes over the DeepSeek draft: Windows LK_LOCK gives up after ~10 s, so a
 per thread with a count (nested holders no longer deadlock or release early); force-release never deletes the file.
 CLI (for the WanGP watchdog):  python -m studio.gpu_lock status | force-release
 """
-import argparse, contextlib, json, os, threading, time
+import argparse, contextlib, contextvars, json, os, threading, time
 from pathlib import Path
 
 if os.name == "nt":
@@ -20,6 +20,37 @@ _fh = None; _owner = None; _depth = 0; _desc = ""; _since = 0.0
 # 2026-11-30: a rung attempt runs in a worker thread (rung_guard time budget) while the walk's own thread already holds the GPU.
 # The worker borrows that hold: its nested holder() is a no-op instead of waiting on its own process forever (STAGE runaways).
 _lent = {}   # worker thread id -> owner thread id
+# owner 2026-12-14: never sit waiting on the GPU while other work can go on. A stage that runs "GPU-light" (the conveyor while
+# the Factory or another process holds the GPU) sets this: every acquire()/holder() inside it - its rung threads too, via the
+# copied context - waits at most this many seconds, then gives up (holder() raises GpuBusy) so the walk takes the next rung.
+_YIELD = contextvars.ContextVar("gpu_yield", default=None)
+
+
+_GAVE = contextvars.ContextVar("gpu_gave_up", default=None)   # a list a beat watches: who gave up on the busy GPU
+
+
+def watch_give_ups():
+    """A fresh list (shared with this context's rung threads) that records every GPU-light give-up from now on."""
+    box = []; _GAVE.set(box); return box
+
+
+class GpuBusy(RuntimeError):
+    pass
+
+
+def set_yield(wait):
+    """Turn GPU-light mode on (seconds to wait) or off (None) for this thread's context."""
+    _YIELD.set(None if wait is None else float(wait))
+
+
+def yield_wait():
+    return _YIELD.get()
+
+
+def busy_elsewhere():
+    """The holder's metadata when another process (or thread) holds the GPU, else None."""
+    st = status()
+    return st if st.get("held") and not st.get("mine") else None
 
 
 def lend_to_me(owner_tid):
@@ -98,8 +129,13 @@ def acquire(desc="gpu", timeout=None, poll=0.5, on_wait=None):
     on_wait(holder_meta) is called once when we first have to wait (for 'Waiting: GPU busy' messages)."""
     global _fh, _owner, _depth, _desc, _since
     if _borrowed(): return True
+    y = _YIELD.get()
+    if y is not None and _owner != threading.get_ident():   # GPU-light: a short wait, then the caller moves on
+        timeout = y if timeout is None else min(float(timeout), y)
     t0 = time.time()
-    if not _rl.acquire(timeout=-1 if timeout is None else timeout): return False
+    if not _rl.acquire(timeout=-1 if timeout is None else timeout):
+        if y is not None and _GAVE.get() is not None: _GAVE.get().append(desc)
+        return False
     try:
         if _owner == threading.get_ident():
             _depth += 1; return True
@@ -110,7 +146,9 @@ def acquire(desc="gpu", timeout=None, poll=0.5, on_wait=None):
                 except Exception: pass
                 told = True
             if timeout is not None and time.time() - t0 >= timeout:
-                fh.close(); _rl.release(); return False
+                fh.close(); _rl.release()
+                if y is not None and _GAVE.get() is not None: _GAVE.get().append(desc)
+                return False
             time.sleep(poll)
         _fh, _owner, _depth, _desc, _since = fh, threading.get_ident(), 1, desc, time.time()
         _write_meta({"pid": os.getpid(), "desc": desc, "t": _since})
@@ -170,7 +208,9 @@ def force_release(reason="manual force-release"):
 
 @contextlib.contextmanager
 def holder(desc="gpu", on_wait=None):
-    acquire(desc=desc, on_wait=on_wait)
+    if not acquire(desc=desc, on_wait=on_wait):   # only in GPU-light mode can a no-timeout acquire give up
+        b = busy_elsewhere() or {}
+        raise GpuBusy(f"GPU busy ({b.get('desc', 'another job')}); skipped, beat marked for a revisit")
     try: yield
     finally: release()
 

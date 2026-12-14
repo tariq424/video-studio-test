@@ -806,11 +806,18 @@ def _timed(fn, c, cap):
     """Run one rung with a hard wall-clock cap. -> (result, why). A rung past its cap is abandoned (it writes only to its own
     temporary file, so a late finish can never overwrite a locked beat)."""
     box = {}
+    import contextvars
+    from . import gpu_lock
+    owner = threading.get_ident() if gpu_lock.held_by_me() else None
+    ctx = contextvars.copy_context()   # GPU-light mode and the beat's give-up list reach the rung thread
 
     def go():
+        # 2026-12-14: the rung borrows the job's GPU hold (STAGE's own holder() used to block on its own job until the cap)
+        if owner is not None: gpu_lock.lend_to_me(owner)
         try: box["r"] = fn(c)
         except Exception as e: box["e"] = e
-    t = threading.Thread(target=go, daemon=True); t.start(); t.join(cap)
+        finally: gpu_lock.unlend()
+    t = threading.Thread(target=lambda: ctx.run(go), daemon=True); t.start(); t.join(cap)
     if t.is_alive(): return None, f"timed out after {cap:.0f} s"
     if "e" in box:
         e = box["e"]
@@ -920,6 +927,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     """One beat down the belt. -> state record {rung, why, secs, tries}. legal: the third-party budget (legal_budget) - under it
     the source rung makes only a short muted evidence snippet and the rest of the beat walks on for our own picture."""
     job = Path(job); bid = v["id"]; t_b = time.time()
+    from . import gpu_lock
+    gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the busy GPU
     vo = vo_of(plan, s, v); shot = (pool_row or {}).get("shot") or shot_of(v, vo)
     tmp = _dir(job, "work", bid)
     cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
@@ -977,8 +986,12 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     if snippet: legal["used"] -= snippet["secs"]   # the card alone; the snippet is not shown
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
     log(f"  {bid}: card (no rung passed in {time.time() - t_b:.0f}s)")
-    return {"rung": "card", "file": None, "why": "no rung passed", "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
-            "look": look_of(pool_row), "fit": None}
+    rec = {"rung": "card", "file": None, "why": "no rung passed", "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
+           "look": look_of(pool_row), "fit": None}
+    if gave:   # owner 2026-12-14: a GPU rung was skipped because another job held the GPU - walk this beat again once it is free
+        rec["revisit"] = "gpu"
+        log(f"  {bid}: marked for a revisit when the GPU is free (skipped: {', '.join(sorted(set(gave)))[:120]})")
+    return rec
 
 
 def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
@@ -1031,6 +1044,10 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
         if n_new % 10 == 0:
             done = sum(1 for _, x in todo if locked(job, x, state))
             log(f"Conveyor: {done} of {len(todo)} beats locked ({(time.time() - t_all) / 60:.1f} min)")
+    waiting = [v["id"] for _, v in todo if (state.get(v["id"]) or {}).get("revisit")]
+    if waiting:
+        log(f"Conveyor: {len(waiting)} beat(s) wait for the GPU ({', '.join(waiting[:12])}); they are walked again as soon as "
+            "this job gets the GPU, before assembly")
     try: footage.unload_vet_model(cfg)
     except Exception: pass
     tally = {}
@@ -1041,6 +1058,46 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
     report(job, plan)
     log("  " + coherence(state))
     return state
+
+
+def pending_revisits(job):
+    return [k for k, r in _read(_dir(job) / "state.json", {}).items() if isinstance(r, dict) and r.get("revisit")]
+
+
+def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
+    """owner 2026-12-14: beats that fell to the card only because another job held the GPU walk their full chain again now
+    (the caller holds the GPU). -> how many were walked."""
+    job = Path(job)
+    sf = _dir(job) / "state.json"; state = _read(sf, {})
+    todo = beats(plan)
+    want = [(i, s, v) for i, (s, v) in enumerate(todo) if (state.get(v["id"]) or {}).get("revisit")]
+    if not want: return 0
+    from . import director, story_facts, footage, gpu_lock
+    gpu_lock.set_yield(None)
+    cfg = story_facts.with_facts(cfg, job, log)
+    t0 = time.time()
+    log(f"Conveyor: the GPU is free - revisiting {len(want)} beat(s) that skipped it")
+    pool = _read(_dir(job) / "pool.json", {})
+    secs_of = slot_secs(cfg, job, plan, log)
+    try: footage.ensure_vet_model(cfg, log)
+    except Exception: pass
+    try: named = director._cast_names(job)
+    except Exception: named = []
+    legal = legal_budget(cfg, job, sum(secs_of.values()))
+    if legal: legal["used"] = sum(float(v.get("third_party_secs") or 0) for _, v in todo if locked(job, v, state))
+    prev = {}; better = 0
+    for idx, s, v in want:
+        if stop(): raise RuntimeError("cancelled")
+        secs = round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2)
+        rec = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, named, legal)
+        rec["revisited"] = True; rec.pop("revisit", None)
+        state[v["id"]] = rec; better += rec["rung"] != "card"
+        _write(sf, state)
+        if save: save(plan)
+    try: footage.unload_vet_model(cfg)
+    except Exception: pass
+    log(f"Conveyor: revisit done in {(time.time() - t0) / 60:.1f} min - {better} of {len(want)} beat(s) now have a picture")
+    return len(want)
 
 
 def check_files(job, plan, log=print):

@@ -12,6 +12,10 @@ def stages_for(mode): return [s for s in STAGES if not ((mode == "short" and s i
 
 SMOKE_SECS = 30.0   # "smoke test" Shorts: about 75 words of narration including the closing line
 
+# owner 2026-12-14: stages that never sit waiting on a GPU another job holds - they go on "GPU-light" (gpu_lock.set_yield): every
+# rung that needs the GPU takes it itself, gives up after gpu_light_wait_s and the next rung runs; the beats it could not serve
+# are revisited (conveyor.revisit) as soon as this job gets the GPU. broll is GPU-light only when it is the conveyor's file check.
+GPU_LIGHT = {"conveyor", "broll"}
 GPU_STAGES = {"charts", "voice", "captions", "conveyor", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_premake",
               "short_stock", "short_voice", "short_fallback", "short_review", "short_render"}   # every render stage (Claude: the draft left out short_render/assemble/charts)
 
@@ -786,6 +790,7 @@ class Studio:
     def _stages(self, j, s, cfg, wg, log, stop, dbg, jid):
         mode = s.get("mode", "long")
         gpu_held = False
+        gpu_lock.set_yield(None)
 
         def release_gpu():
             nonlocal gpu_held
@@ -814,6 +819,7 @@ class Studio:
                 from . import source_visuals
                 source_visuals.wait_full_download(j.dir, log, float(cfg.get("source_download_wait_min", 10)))
 
+            gpu_lock.set_yield(None)   # GPU-light lasts one stage
             if gpu_held and st not in GPU_STAGES:
                 release_gpu()
 
@@ -827,8 +833,36 @@ class Studio:
                         release_gpu()
                         return
                 if not gpu_held:
-                    gpu_lock.acquire(desc=f"job:{jid}:{st}")
-                    gpu_held = True
+                    light = (st in GPU_LIGHT and cfg.get("gpu_light_on", True) and mode == "long"
+                             and (st != "broll" or _conveyed(j, cfg)))
+                    wait_s = float(cfg.get("gpu_light_wait_s", 20))
+                    told = []
+
+                    def _waiting(m, st=st):
+                        if not told: told.append(1); log(f"Waiting: GPU busy ({(m or {}).get('desc') or 'another job'}) before {st}")
+                    if (not light and mode == "long" and st in ("charts", "voice") and "broll" not in j.state.get("done", [])
+                            and gpu_lock.busy_elsewhere()):
+                        try:   # owner 2026-12-14: the web picture plan (stock, Flow batch, Koda) starts while we wait for the GPU
+                            from . import conveyor as _conv
+                            if _conv.on(cfg):
+                                log("GPU busy elsewhere: the picture plan starts now, while this job waits for the GPU")
+                                _conv.start(cfg, j.dir, j.plan(), log, stop)
+                        except Exception as e_: log(f"  early picture plan skipped ({str(e_)[:120]})")
+                    if gpu_lock.acquire(desc=f"job:{jid}:{st}", timeout=wait_s if light else None, on_wait=None if light else _waiting):
+                        gpu_held = True
+                    else:
+                        b = gpu_lock.busy_elsewhere() or {}
+                        log(f"GPU busy ({b.get('desc') or 'another job'}): {st} goes on without it - rungs that need the GPU give up "
+                            f"after {wait_s:.0f}s, the next rung runs, and their beats are revisited once this job has the GPU")
+                        gpu_lock.set_yield(wait_s)
+                    if gpu_held and mode == "long" and st != "conveyor" and "conveyor" in j.state.get("done", []):
+                        from . import conveyor as _conv
+                        if _conv.pending_revisits(j.dir):
+                            try:
+                                _p = j.plan(); _conv.revisit(cfg, j.dir, _p, log, stop, save=j.save_plan); j.save_plan(_p)
+                            except Exception as e_:
+                                if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
+                                log(f"Conveyor revisit stopped ({type(e_).__name__}: {str(e_)[:200]}); those beats keep their cards")
 
             dbg.manual(st)
             j.save(prog={"out": output_of(st), "stage": st, "n": 0, "of": 0})
