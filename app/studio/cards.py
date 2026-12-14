@@ -50,6 +50,14 @@ def frame_of(path, at=1.0):
     return out if out.is_file() else None
 
 
+def _lift(im, floor=60):
+    """owner 2026-12-14 (a card is NEVER black): a dark picture blended toward the card's shade came out near black (mean luma
+    15-25); lift it until its mean luma is at least `floor`."""
+    from PIL import ImageEnhance, ImageStat
+    m = ImageStat.Stat(im.convert("L")).mean[0]
+    return ImageEnhance.Brightness(im).enhance(min(6.0, floor / max(m, 1.0))) if m < floor else im
+
+
 def _bg(still, size=None):
     W, H = size or (globals()['W'], globals()['H'])
     if still and Path(still).is_file():
@@ -59,7 +67,7 @@ def _bg(still, size=None):
             im = im.resize((int(im.width * r + 1), int(im.height * r + 1)))
             x, y = (im.width - W) // 2, (im.height - H) // 2
             im = im.crop((x, y, x + W, y + H)).filter(ImageFilter.GaussianBlur(18))
-            return Image.blend(im, Image.new("RGB", (W, H), (8, 10, 14)), 0.55)
+            return _lift(Image.blend(im, Image.new("RGB", (W, H), (8, 10, 14)), 0.55))
         except Exception:
             pass
     return _abstract(W, H)
@@ -129,10 +137,27 @@ def end_card(title, still, out):
     return Path(out)
 
 
+def stage_frame(out_dir, size, key, log=print):
+    """Owner 2026-12-14 ("a card must NEVER be black"): an abstract STAGE pattern frame to put a card's words over when the video
+    has no picture to blur. -> Path of a still, or None (the caller's own gradient, _abstract, then stands in)."""
+    try:
+        from . import config, stage_rung
+        cfg = config.load()
+        if not cfg.get("card_stage_bg", True): return None
+        out = Path(out_dir) / f"_card_bg_{key}.mp4"; out.parent.mkdir(parents=True, exist_ok=True)
+        clip = out if out.is_file() and out.stat().st_size > 10000 else stage_rung.render_pattern(
+            cfg, out, int(size[0]), int(size[1]), 3.0, None, log, f"{key}_card")
+        return frame_of(clip) if clip else None
+    except Exception as e:
+        log(f"  STAGE card background failed ({str(e)[:80]}); a lit gradient instead")
+        return None
+
+
 def cards_over_pictures(data, pub, log=print, size=None):
     """Owner 2026-12-08: the worst case is the card's words over a picture, never a black card with an emoji. Every drawn
     headline card in a timeline becomes the same words over the nearest picture of the video (blurred, darkened; the
-    camera move still runs over it). A card with no picture anywhere stays drawn. -> number replaced."""
+    camera move still runs over it). Owner 2026-12-14: a card with no picture anywhere goes over an abstract STAGE pattern
+    (else a lit gradient) - never the drawn card on black. -> number replaced."""
     pub = Path(pub); beats = data.get("beats") or []
     flat = [(bi, i, bg) for bi, b in enumerate(beats) for i, bg in enumerate(b.get("bgs") or [])]
     pics = [(bi, i, bg) for bi, i, bg in flat if bg.get("type") in ("image", "video") and bg.get("src")
@@ -144,11 +169,10 @@ def cards_over_pictures(data, pub, log=print, size=None):
         if bg.get("type") != "graphic" or g.get("kind") != "headline" or not g.get("text"): continue
         if beats[bi].get("id") in ("end", "cold_open"): continue
         near = min(pics, key=lambda p: (abs(p[0] - bi), abs(p[1] - i)), default=None)
-        if not near: continue
-        frame = frame_of(pub / str(near[2]["src"]).split("?")[0], 1.0)
-        if not frame: continue
+        frame = frame_of(pub / str(near[2]["src"]).split("?")[0], 1.0) if near else None
         import hashlib
-        key = hashlib.sha1(f"{g.get('text')}|{g.get('sub')}|{near[2]['src']}|{size}".encode()).hexdigest()[:10]
+        key = hashlib.sha1(f"{g.get('text')}|{g.get('sub')}|{near[2]['src'] if near else ''}|{size}".encode()).hexdigest()[:10]
+        if not frame: frame = stage_frame(pub / "media" / "cards", size or (W, H), key, log)   # None -> the lit gradient
         out = pub / "media" / "cards" / f"card_{key}.jpg"
         try:
             if not out.is_file(): title_card(g.get("text") or "", frame, out, g.get("sub") or "", size=size)

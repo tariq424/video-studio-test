@@ -142,6 +142,10 @@ def walk_names(text=None):
     from .rungs import physics_after_stage
     names = physics_after_stage(names)
     if text: names = static_first(names, text)
+    if text and "stylized" in names and "threejs" in names and names.index("stylized") > names.index("threejs"):
+        from . import stylized   # owner 2026-12-14: a historical beat tries the woodcut / sketch before the three.js scene
+        if stylized.historical(text):
+            names.remove("stylized"); names.insert(names.index("threejs"), "stylized")
     try:   # owner 2026-12-07: rungs the idle postmortem found failing most of the time move down to just above the floor
         from . import postmortem
         names = postmortem.apply(names)

@@ -40,9 +40,12 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # suit, JFK at a forum). Generic "similar" stock is gone from both chains: it is what read as random.
 # owner 2026-12-13 (later): "if flow limits you can always use grok, cloudflare, bing, .js videos, unreal engine, stage atlas" -
 # "makers" walks the shared picture ladder (rungs.picture_walk); a seed picture becomes a Three.js scene-library move (seed_scene)
-CHAINS = {"made": ["source", "gallery", "flow", "makers", "koda", "stock", "stage"],
-          "specific": ["source", "koda", "stock", "gallery", "flow", "makers", "stage"]}
-NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene"}
+# owner 2026-12-14 ("keep trying different visual mediums before giving up to a card"): after the STAGE scene, a STYLIZED
+# picture (stylized.py: woodcut for a historical scene, courtroom sketch for people, editorial illustration otherwise); a
+# historical beat tries the stylized picture before STAGE (chain()).
+CHAINS = {"made": ["source", "gallery", "flow", "makers", "koda", "stock", "stage", "stylized"],
+          "specific": ["source", "koda", "stock", "gallery", "flow", "makers", "stage", "stylized"]}
+NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
          "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card"}
 PROV = {"source": "source", "koda": "stock_exchange", "gallery": "threejs", "flow": "flow_batch", "stock": "stock",
@@ -777,11 +780,26 @@ def _r_stage(c):
     return c["out"], f"STAGE atlas scene: {how}"
 
 
+def _r_stylized(c):
+    """The court-artist / stylized fallback (stylized.py): the same shot as a woodcut, courtroom sketch or editorial illustration,
+    checked for its subject only (it need not look like a photograph), then a rigid camera move. Carries the GENERATED tag."""
+    from . import stylized
+    pic = _dir(c["job"], "pictures") / f"{c['bid']}_stylized.jpg"
+    img, style, why = stylized.make(c["cfg"], c["shot"], c["vo"], pic, f"conv_{c['bid']}_sty", c["log"])
+    if not img: return None, why
+    ok, why2 = check(c["cfg"], img, c["vo"], c["shot"], c["deadline"], False, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
+    if not ok: return None, f"stylized ({style}) picture rejected: {why2}"
+    c["ai"] = True
+    move = render_still(img, c["secs"], c["out"], c["idx"], c.get("prev_move"))
+    c["move"] = move
+    return c["out"], f"stylized {style} picture ({why}), {move} camera move"
+
+
 RUNGS = {"source": _r_source, "koda": _r_koda, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
-         "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage}
+         "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage, "stylized": _r_stylized}
 NAMES.update(NAMES_MORE)
-PROV.update({"makers": "picture_walk", "stage": "stage_atlas"})
-CAPS = {"makers": "conveyor_makers_secs"}   # rungs with their own cap (the shared ladder walks several makers)
+PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "stylized"})
+CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs"}   # rungs with their own cap (the shared ladder walks several makers)
 
 
 def _timed(fn, c, cap):
@@ -890,6 +908,11 @@ def locked(job, v, state):
 def chain(cfg, pool_row):
     ch = [x for x in (cfg.get("conveyor_rungs") or CHAINS[look_of(pool_row)]) if x in RUNGS]
     if not (pool_row or {}).get("gallery"): ch = [x for x in ch if x != "gallery"]
+    row = pool_row or {}
+    if "stylized" in ch and "stage" in ch and ch.index("stylized") > ch.index("stage"):
+        from . import stylized
+        if stylized.historical(row.get("shot"), row.get("vo"), row.get("subject")):   # a woodcut of 1850 before a 3D blueprint
+            ch.remove("stylized"); ch.insert(ch.index("stage"), "stylized")
     return ch
 
 

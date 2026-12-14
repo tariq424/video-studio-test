@@ -251,17 +251,18 @@ def _font(size, bold=False):
         except Exception: continue
     return ImageFont.load_default()
 
-def headline_clip(text, kicker, out, secs, size=(1920, 1080)):
+def headline_clip(text, kicker, out, secs, size=(1920, 1080), still=None):
     from .made_with import note as _made; _made("headline card text", f"{kicker} {text}".strip())
     """Last-resort visual for a subject-locked long-video shot: a dark headline card with a slow drift (drawn here, never by an
     image model, so it can't show the wrong subject)."""
     if media.ok(out): return out
     from PIL import Image, ImageDraw
     W, H = size; out = Path(out); out.parent.mkdir(parents=True, exist_ok=True)
-    im = Image.new("RGB", (W, H)); d = ImageDraw.Draw(im)
-    for y in range(H):   # dark blue -> near black gradient
-        t = y / H; d.line([(0, y), (W, y)], fill=(int(16 - 9 * t), int(26 - 16 * t), int(46 - 28 * t)))
-    for x in range(-H, W, 70): d.line([(x, H), (x + H, 0)], fill=(30, 40, 62), width=2)
+    # owner 2026-12-14 ("a card must NEVER be black"): the words go over the previous picture (blurred), else an abstract STAGE
+    # pattern, else a lit gradient - never the old dark-blue-to-black fill
+    from . import cards
+    bg = Path(still) if still and Path(still).is_file() else cards.stage_frame(out.parent, size, out.stem)
+    im = cards._bg(bg, (W, H)); d = ImageDraw.Draw(im)
     words, lines, cur = text.split(), [], ""
     f = _font(int(H * 0.075), True)
     for w in words:

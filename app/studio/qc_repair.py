@@ -405,10 +405,33 @@ def _rung_static(ctx):
     return None, None, "no image made for this span passed the frame check"
 
 
+def _rung_stylized(ctx):
+    """owner 2026-12-14: before any card, the shot as a stylized picture (stylized.py: woodcut for a historical scene, courtroom
+    sketch for people, editorial illustration otherwise) from the free makers, held with a rigid camera move."""
+    if not ctx["vo"]: return None, None, "no narration for the span"
+    from . import stylized
+    img, style, why = stylized.make(ctx["cfg"], _prompt(ctx), ctx["vo"], ctx["work"] / f"{ctx['key']}_stylized.jpg", f"sty_{ctx['key']}",
+                                    ctx["log"], aspect=_aspect(ctx))
+    if not img: return None, None, why
+    out = still_clip(img, ctx["work"] / f"{img.stem}_still.mp4", ctx["need"], ctx["W"], ctx["H"])
+    if not out: return None, img, "stylized picture: could not make a still clip"
+    good, why2 = clip_ok(ctx["cfg"], out, ctx["work"], f"{img.stem}_still")
+    if not good: return None, img, f"stylized {style} picture failed the frame check ({why2})"
+    return out, img, f"stylized {style} picture ({why})"
+
+
 def _rung_card(ctx):
     from . import photos
     text = " ".join((ctx["vo"] or "").split()[:14]) or "..."
-    out = photos.headline_clip(text, "", str(ctx["work"] / f"card_{ctx['key']}.mp4"), ctx["need"], (ctx["W"], ctx["H"]))
+    prev = None   # owner 2026-12-14: never black - the words over the video's own previous picture (blurred), else a STAGE pattern
+    try:
+        if Path(ctx["mp4"]).is_file():
+            prev = ctx["work"] / f"card_prev_{ctx['key']}.jpg"
+            media.ff("-ss", f"{max(0.0, float(ctx.get('a') or 0) - 0.5):.2f}", "-i", ctx["mp4"], "-frames:v", "1", prev, timeout=60)
+            if not prev.is_file(): prev = None
+    except Exception:
+        prev = None
+    out = photos.headline_clip(text, "", str(ctx["work"] / f"card_{ctx['key']}.mp4"), ctx["need"], (ctx["W"], ctx["H"]), still=prev)
     return Path(out), None, "headline card"
 
 
@@ -594,7 +617,7 @@ RUNGS = build_registry({
     "unreal": _rung_unreal, "blender": _rung_blender, "physics_react": _rung_physics_react, "video": _rung_video, "cloud": _rung_cloud, "marble": _rung_marble,
     "local_i2v_own_frame": _rung_ownframe, "wangp": _rung_wangp, "static_image": _rung_static,
     "studio3d": _rung_studio3d, "physics": _rung_physics, "motion": _rung_motion, "hyperframes": _rung_hyperframes,
-    "threejs": _rung_threejs, "card": _rung_card,
+    "threejs": _rung_threejs, "stylized": _rung_stylized, "card": _rung_card,
 })
 
 
@@ -620,7 +643,7 @@ def splice(mp4, reps, W, H, fps, out):
     return Path(out)
 
 
-AI_RUNGS = {"ai_image", "chatgpt_chain", "marble"}
+AI_RUNGS = {"ai_image", "chatgpt_chain", "marble", "stylized"}
 
 
 def mark_timeline(job_dir, vert, a, b, rung, how):

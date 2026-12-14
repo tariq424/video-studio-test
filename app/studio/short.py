@@ -1534,10 +1534,9 @@ def build(job, plan, cfg, log, _cut=0):
     try:   # owner 2026-12-05: every beat checked against the catalog of bugs already fixed (beat_smoke.CATALOG)
         from . import beat_smoke; beat_smoke.guard(data, pub, log)
     except Exception as e: log(f"  smoke guard skipped ({str(e)[:120]})")
-    if cfg.get("card_over_picture", True):
-        try:
-            from . import cards; cards.cards_over_pictures(data, pub, log, size=(int(data.get("w") or 1080), int(data.get("h") or 1920)))
-        except Exception as e: log(f"  cards over pictures skipped ({str(e)[:120]})")
+    try:   # owner 2026-12-14: a card is NEVER black, in every path - no setting turns this off
+        from . import cards; cards.cards_over_pictures(data, pub, log, size=(int(data.get("w") or 1080), int(data.get("h") or 1920)))
+    except Exception as e: log(f"  cards over pictures skipped ({str(e)[:120]})")
     (pub / "teaser.json").write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     log(f"Short timeline: {t:.1f}s, {len(beats)} beats, {sum(len(b['bgs']) for b in beats)} clips")
     return t
