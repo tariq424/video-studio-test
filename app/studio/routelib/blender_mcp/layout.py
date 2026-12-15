@@ -13,7 +13,10 @@ def _words(s):
     for w in re.sub(r"[^a-z0-9 ]+", " ", (s or "").lower()).split():
         if len(w) > 2 and w not in _STOP:
             w = re.sub(r"ies$", "y", w)
-            out.append(re.sub(r"(es|s)$", "", w))
+            # boxes -> box, benches -> bench, trees -> tree (was "tre"), glass stays glass
+            w = re.sub(r"(?<=(s|x|z))es$|(?<=(ch|sh))es$", "", w) if re.search(r"(s|x|z|ch|sh)es$", w) else \
+                re.sub(r"(?<!s)s$", "", w)
+            out.append(w)
     return out
 
 
@@ -45,7 +48,15 @@ def relevance(query, asset):
     if not q:
         return 1.0
     hay = set(_words(f"{asset['name']} {asset['tags']} {asset['category']} {asset['desc']}"))
+    # 2026-12-15: "ceramic coffee mug" took Poly Haven's "Ceramic Pot" (2 of 3 words) and the beat showed a cooking pot.
+    # The thing itself - the query's last word, its head noun - must match; a missing model drops to the next rung.
+    if len(q) > 1 and not _head_match(q[-1], hay):
+        return 0.0
     return sum(1 for w in q if w in hay) / len(q)
+
+
+def _head_match(word, hay):
+    return word in hay
 
 
 def _rng(seed):

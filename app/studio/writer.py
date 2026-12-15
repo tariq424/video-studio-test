@@ -695,12 +695,15 @@ def _editorial_review_candidate(llm, plan, meta, transcript, cfg, log, stop=None
     """
     feedback = ""
     budgets = {s["id"]: _nw(s["vo"]) for s in plan["sections"] if not s.get("cta")}
-    tries = max(1, int(cfg.get("editorial_attempts", 5)))   # regenerate with the failure as feedback until every beat passes
+    tries = max(1, int(cfg.get("editorial_attempts", 5)))   # regenerate the beats that failed, with the failure as feedback
+    slack = 1.0 + float(cfg.get("editorial_word_slack", 0.10))   # 2026-12-15: every job overshot max_words by a few words
+    accepted = {}   # beat id -> {"vo", "analysis", "humor"}: a beat that passed once stays passed (it used to be all or nothing)
     for attempt in range(tries):
-        if attempt: log(f"  editorial review: attempt {attempt + 1} of {tries}")
+        if attempt: log(f"  editorial review: attempt {attempt + 1} of {tries} ({len(accepted)} of {len(budgets)} beats passed so far)")
         grow = (1.15, 3) if plan.get("smoke") else (1.7, 15)   # a 30-second smoke test must stay ~30 s after this pass
         sections = [{"id": s["id"], "vo": s["vo"], "max_words": int(grow[0] * budgets[s["id"]] + grow[1])}
-                    for s in plan["sections"] if not s.get("cta")]
+                    for s in plan["sections"] if not s.get("cta") and s["id"] not in accepted]
+        if not sections: break
         prompt = ("Final editorial pass for generated TLDR narration. Every content beat needs substantial, original analysis "
                   "and unique commentary: explain the implication, limitation, or evidential strength of EACH selected fact, "
                   "rather than merely retelling it. Every beat needs one original opinion of ours (marked as ours) and one dry, "
@@ -726,74 +729,90 @@ def _editorial_review_candidate(llm, plan, meta, transcript, cfg, log, stop=None
             except OSError:
                 pass
         revised = {s.get("id"): s for s in response.get("sections", []) if isinstance(s, dict)}
-        annotations = {}
         failures = []
         for section in sections:
             revision = revised.get(section["id"], {})
             vo = str(revision.get("vo") or "").strip()
+            # 2026-12-15: the model often writes its joke into "humor" but not into vo (or as a longer version of a vo
+            # sentence), which failed EVERY beat of EVERY job. The sentence it wrote is put into vo instead.
+            for key in ("analysis", "humor"):
+                vo = _editorial_insert(vo, str(revision.get(key) or ""))
             analysis = _editorial_span(vo, str(revision.get("analysis") or ""))
             humor = _editorial_span(vo, str(revision.get("humor") or ""))
-            why = ("analysis or humor is not an exact quote from vo" if not analysis or not humor or analysis not in vo or humor not in vo else
+            limit = int(section["max_words"] * slack)
+            why = ("no revised narration" if not vo else
+                   "analysis or humor is not an exact quote from vo" if not analysis or not humor or analysis not in vo or humor not in vo else
                    "analysis and humor must be DIFFERENT sentences (one opinion, one joke)" if analysis.lower() in humor.lower() or humor.lower() in analysis.lower() else
                    "dropped technical name(s) " + ", ".join(sorted(_tech_acros(section["vo"]) - _tech_acros(vo))) if audience_key(cfg) == "beginner" and _tech_acros(section["vo"]) - _tech_acros(vo) else
                    "analysis is copied from the source; it must be our own" if " ".join(analysis.lower().split()) in " ".join(transcript.lower().split()) else
-                   f"vo is {_nw(vo)} words; it must be {int(0.5 * budgets[section['id']])}-{section['max_words']}" if not 0.5 * budgets[section["id"]] <= _nw(vo) <= section["max_words"] else "")
+                   f"vo is {_nw(vo)} words; it must be {int(0.5 * budgets[section['id']])}-{section['max_words']}" if not 0.5 * budgets[section["id"]] <= _nw(vo) <= limit else "")
             if why:
                 failures.append(f"{section['id']}: {why}")
                 continue
-            annotations[section["id"]] = {"analysis": analysis, "humor": humor}
-        if len(annotations) != len(sections):
-            feedback = "PREVIOUS ATTEMPT FAILED:\n" + "\n".join(failures)
+            accepted[section["id"]] = {"vo": vo, "analysis": analysis, "humor": humor}
+        if failures:
+            feedback = "PREVIOUS ATTEMPT FAILED (fix these beats; the others already passed):\n" + "\n".join(failures)
             log("  editorial review: " + "; ".join(failures)[:300])
-            continue
-        for section in plan["sections"]:
-            if section["id"] in annotations:
-                section["vo"] = revised[section["id"]]["vo"]
-                section["protect"] = [annotations[section["id"]]["analysis"], annotations[section["id"]]["humor"]]
-        previous_questions = list(plan.get("questions", []))
+    if not accepted:
+        raise RuntimeError(f"Editorial review could not add original analysis and a joke to any content beat after {tries} attempts")
+    missed = [b for b in budgets if b not in accepted]
+    if missed:
+        log(f"  editorial review: {', '.join(missed)} keep their source-checked narration without the added opinion/joke")
+    annotations = {bid: {"analysis": a["analysis"], "humor": a["humor"]} for bid, a in accepted.items()}
+    for section in plan["sections"]:
+        if section["id"] in accepted:
+            section["vo"] = accepted[section["id"]]["vo"]
+            section["protect"] = [annotations[section["id"]]["analysis"], annotations[section["id"]]["humor"]]
+    previous_questions = list(plan.get("questions", []))
+    fact_check(llm, plan, meta, transcript, log, stop, cfg)
+    before_jargon = [s["vo"] for s in plan["sections"]]
+    jargon_check(llm, plan, cfg, log, source_notes=transcript[:16000])
+    intermediate_questions = list(plan.get("questions", []))
+    if before_jargon != [s["vo"] for s in plan["sections"]]:
         fact_check(llm, plan, meta, transcript, log, stop, cfg)
-        # The initial smoke pass already constrained breadth. Do not let its
-        # 70-word ceiling erase the analysis this final pass just added.
-        smoke = None   # (was: popped so jargon review could exceed the smoke ceiling; a smoke test now stays ~30 s)
-        before_jargon = [s["vo"] for s in plan["sections"]]
-        try:
-            jargon_check(llm, plan, cfg, log, source_notes=transcript[:16000])
-        finally:
-            if smoke is not None:
-                plan["smoke"] = smoke
-        intermediate_questions = list(plan.get("questions", []))
-        if before_jargon != [s["vo"] for s in plan["sections"]]:
-            fact_check(llm, plan, meta, transcript, log, stop, cfg)
-        plan["questions"] = list(dict.fromkeys(previous_questions + intermediate_questions + plan.get("questions", [])))
-        if any(not all(_editorial_span(s["vo"], phrase) for phrase in annotations[s["id"]].values())
-               for s in plan["sections"] if s["id"] in annotations):
-            # A valid explanation can interrupt a quoted sentence. Audit the
-            # final text without rewriting or undoing the fact/jargon checks.
-            audit = llm.trace("final editorial annotations").chat_json(SYSTEM,
-                "Do NOT rewrite narration. For each content section quote one contiguous sentence containing its original "
-                "analysis and one contiguous phrase containing its mild wit/analogy. If genuinely absent, return an empty "
-                "string. Return JSON {sections:[{id,analysis,humor}]}.\n" +
-                json.dumps([{ "id": s["id"], "vo": s["vo"]} for s in plan["sections"] if s["id"] in annotations]), max_tokens=4000)
-            refreshed = {s.get("id"): s for s in audit.get("sections", []) if isinstance(s, dict)}
-            for bid in annotations:
-                annotations[bid] = {key: str(refreshed.get(bid, {}).get(key) or "") for key in ("analysis", "humor")}
-        valid = True
-        for section in plan["sections"]:
-            annotation = annotations.get(section["id"])
-            if annotation:
-                annotation = {key: _editorial_span(section["vo"], text) for key, text in annotation.items()}
-                if (not all(annotation.values()) or
-                        " ".join(annotation["analysis"].lower().split()) in " ".join(transcript.lower().split())):
-                    valid = False
-                    break
-                section["editorial"] = annotation
-        if valid:
-            log(f"Editorial review: passed on attempt {attempt + 1}; {len(annotations)} content beats keep original analysis and a joke after source checking")
-            for section in plan["sections"]:
-                if section.get("editorial"): log(f"    {section['id']} analysis: {section['editorial']['analysis'][:140]} | joke: {section['editorial']['humor'][:120]}")
-            return plan
-        feedback = "The source checker changed an annotated phrase. Supply new brief analysis and wit that are source-grounded and survive checking."
-    raise RuntimeError(f"Editorial review could not preserve original analysis and a joke in every content beat after {tries} attempts")
+    plan["questions"] = list(dict.fromkeys(previous_questions + intermediate_questions + plan.get("questions", [])))
+    if any(not all(_editorial_span(s["vo"], phrase) for phrase in annotations[s["id"]].values())
+           for s in plan["sections"] if s["id"] in annotations):
+        # A valid explanation can interrupt a quoted sentence. Audit the
+        # final text without rewriting or undoing the fact/jargon checks.
+        audit = llm.trace("final editorial annotations").chat_json(SYSTEM,
+            "Do NOT rewrite narration. For each content section quote one contiguous sentence containing its original "
+            "analysis and one contiguous phrase containing its mild wit/analogy. If genuinely absent, return an empty "
+            "string. Return JSON {sections:[{id,analysis,humor}]}.\n" +
+            json.dumps([{ "id": s["id"], "vo": s["vo"]} for s in plan["sections"] if s["id"] in annotations]), max_tokens=4000)
+        refreshed = {s.get("id"): s for s in audit.get("sections", []) if isinstance(s, dict)}
+        for bid in annotations:
+            annotations[bid] = {key: str(refreshed.get(bid, {}).get(key) or "") for key in ("analysis", "humor")}
+    kept = 0
+    for section in plan["sections"]:
+        annotation = annotations.get(section["id"])
+        if not annotation: continue
+        annotation = {key: _editorial_span(section["vo"], text) for key, text in annotation.items()}
+        if (not all(annotation.values()) or
+                " ".join(annotation["analysis"].lower().split()) in " ".join(transcript.lower().split())):
+            # the source check rewrote this beat's opinion/joke: its checked narration stays, only the tag is dropped
+            log(f"  editorial review: {section['id']}: the source check changed its opinion/joke; kept as checked")
+            continue
+        section["editorial"] = annotation; kept += 1
+    log(f"Editorial review: {kept} of {len(budgets)} content beats keep original analysis and a joke after source checking")
+    for section in plan["sections"]:
+        if section.get("editorial"): log(f"    {section['id']} analysis: {section['editorial']['analysis'][:140]} | joke: {section['editorial']['humor'][:120]}")
+    return plan
+
+
+def _editorial_insert(vo, phrase):
+    """Make sure the model's analysis/joke sentence is in its vo. Already there -> unchanged. A longer version of a vo
+    sentence (same opening words) replaces that sentence; otherwise the sentence is appended."""
+    phrase = " ".join(str(phrase).split()).strip().strip('"\u201c\u201d')
+    if not vo or not phrase or _editorial_span(vo, phrase): return vo
+    sentences = re.split(r"(?<=[.!?])\s+", vo)
+    words = re.findall(r"\w+", phrase.lower())
+    for i, sent in enumerate(sentences):
+        sw = re.findall(r"\w+", sent.lower())
+        if len(sw) >= 3 and words[:len(sw)] == sw:
+            sentences[i] = phrase if phrase[-1:] in ".!?" else phrase + "."
+            return " ".join(sentences)
+    return vo.rstrip() + " " + (phrase if phrase[-1:] in ".!?" else phrase + ".")
 
 
 def normalize(plan):

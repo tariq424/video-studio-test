@@ -252,7 +252,8 @@ def inset_for(sd, sec, ents):
     snap = ex / f"{bid}_snap.png"
     if snap.is_file(): return snap
     try:
-        led = json.loads((ex / "usage.json").read_text(encoding="utf-8")).get(bid) or {}
+        from .source_visuals import read_ledger
+        led = read_ledger(ex / "usage.json").get(bid) or {}
         clip = ex / str(led.get("asset") or "")
         if led.get("asset") and clip.is_file():
             if clip.suffix.lower() == ".png": return clip

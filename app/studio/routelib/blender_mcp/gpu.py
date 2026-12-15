@@ -15,10 +15,15 @@ import subprocess
 import time
 from pathlib import Path
 
-MCP_PORT = int(os.environ.get("BLENDER_MCP_PORT", "9876"))
+# r11 runs its own Blender on its own port (2026-12-15): another MCP add-on (blender_mcp_ultra) also binds 9876 on every
+# Blender start and answers "unauthorized: invalid or missing token", which made every r11 call fail. 9886 keeps the
+# owner's own Blender sessions on 9876 untouched.
+MCP_PORT = int(os.environ.get("BLENDER_MCP_PORT", "9886"))
 NEED_MB = {"preview": int(os.environ.get("BLENDER_VRAM_PREVIEW_MB", "6000")),
            "final": int(os.environ.get("BLENDER_VRAM_FINAL_MB", "10000"))}
-_GPU_LOCK_FILE = Path(__file__).resolve().parents[2] / "app" / "studio" / "gpu_lock.py"
+# studio/routelib/blender_mcp/gpu.py -> studio/gpu_lock.py (the old media-poc path looked one folder too deep, so r11
+# ran WITHOUT the shared GPU lock)
+_GPU_LOCK_FILE = Path(__file__).resolve().parents[2] / "gpu_lock.py"
 
 
 def _load_gpu_lock():
@@ -34,13 +39,19 @@ def _load_gpu_lock():
 def gpu_lock(desc, log):
     mod = _load_gpu_lock()
     if mod is None:
-        log("GPU lock: studio/gpu_lock.py not found next to media-poc - running without the shared lock")
+        raise RuntimeError(f"GPU lock not found at {_GPU_LOCK_FILE}; r11 never runs without the shared GPU lock")
+
+    if os.environ.get("VS_GPU_LOCK_HELD") == "1":
+        # the Studio step that started this route already holds the GPU for it: waiting here would deadlock
+        log("GPU lock held by the calling Video Studio step")
         yield
         return
 
     def waiting(meta):
         log(f"GPU busy (held by pid {meta.get('pid', '?')}: {meta.get('desc', 'unknown')}) - waiting")
-    mod.acquire(desc=desc, on_wait=waiting)
+    wait = float(os.environ.get("VS_GPU_LOCK_WAIT", "600"))
+    if not mod.acquire(desc=desc, timeout=wait, on_wait=waiting):
+        raise RuntimeError(f"GPU still busy after {wait:.0f} s; next rung")
     log(f"GPU lock taken ({mod.lock_path()})")
     try:
         yield
@@ -107,6 +118,34 @@ def find_blender():
     return str(found[0]) if found else (shutil.which("blender") or None)
 
 
+_STARTUP = """
+import bpy, sys
+def _vs_mcp_port(tries=[0]):
+    tries[0] += 1
+    # the add-on's own module only (bpy.ops answers hasattr() for ANY name, so look in each module's __dict__)
+    m = next((x for x in list(sys.modules.values())
+              if "_blendermcp_schedule_auto_start" in (getattr(x, "__dict__", None) or {})
+              and "BlenderMCPServer" in (getattr(x, "__dict__", None) or {})), None)
+    s = getattr(bpy.context, "scene", None)
+    if (m is None or s is None) and tries[0] < 60: return 0.5
+    if m is None or s is None: return None
+    srv = getattr(bpy.types, "blendermcp_server", None)
+    if srv is not None and srv.running and getattr(srv, "port", PORT) != PORT: srv.stop()
+    s.blendermcp_port = PORT
+    s.blendermcp_auto_start_server = True
+    m._user_stopped_server = False
+    m._blendermcp_schedule_auto_start(0.1)
+    return None
+bpy.app.timers.register(_vs_mcp_port, first_interval=0.5, persistent=True)
+"""
+
+
+def startup_expr(port):
+    """Python run in the Blender r11 starts: point the MCP for Blender add-on at r11's own port (session only, nothing
+    is saved to the owner's preferences), whatever else listens on 9876."""
+    return _STARTUP.replace("PORT", str(int(port)))
+
+
 def start_blender(log, timeout_s=180):
     """Start Blender WITH its window (the MCP add-on cannot serve in background mode) and wait
     for the add-on's auto-started MCP bridge. Returns the Popen."""
@@ -114,7 +153,7 @@ def start_blender(log, timeout_s=180):
     if not exe:
         raise FileNotFoundError("Blender not installed")
     log(f"Starting Blender: {exe}")
-    proc = subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen([exe, "--python-expr", startup_expr(MCP_PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     t0 = time.time()
     while time.time() - t0 < timeout_s:
         if proc.poll() is not None:

@@ -102,7 +102,8 @@ def clip_origin(job, src):
     for d in ("short", "build"):
         ledger = Path(job) / d / "source_excerpts" / "usage.json"
         if not ledger.is_file(): continue
-        led = json.loads(ledger.read_text(encoding="utf-8"))
+        from .source_visuals import read_ledger
+        led = read_ledger(ledger)
         e = next((x for x in led.values() if x.get("asset") == m[1] + ".mp4" and x.get("kind") == "clip"), None)
         if not e: continue
         local = Path(job) / "src" / "source_video.mp4"

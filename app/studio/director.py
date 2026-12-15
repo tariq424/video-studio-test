@@ -842,8 +842,8 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                 log(f"  faces: unavailable ({str(e)[:120]})"); _faces[picture] = None
         return _faces[picture]
     def _taken():   # source starts already shown (so a person's clips are different moments)
-        try: led = json.loads((job / "build" / "source_excerpts" / "usage.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError): return ()
+        from .source_visuals import read_ledger
+        led = read_ledger(job / "build" / "source_excerpts" / "usage.json")
         return tuple(float(e.get("start") or 0) for e in led.values())
     def _person_clip(visual, vo, bid, feat):
         """A face-checked (when feat) clip of the person from the source for this beat; the visual is set to it. -> item or None"""

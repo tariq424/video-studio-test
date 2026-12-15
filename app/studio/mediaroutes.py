@@ -62,6 +62,11 @@ def run(cfg, route, desc, aspect, out, log, image=None, timeout=None):
     cmd = [sys.executable, "-m", "studio.routelib.run_route", route, "--desc", str(desc)[:1500], "--aspect", aspect, "--out", str(out)]
     if image: cmd += ["--image", str(image)]
     env = dict(os.environ, VS_MEDIA_DATA=str(d), PYTHONIOENCODING="utf-8")
+    try:
+        from . import gpu_lock
+        if gpu_lock.held_by_me(): env["VS_GPU_LOCK_HELD"] = "1"   # r11 then uses this hold instead of deadlocking on it
+    except Exception:
+        pass
     t0 = time.time()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     limit = int(timeout or cfg.get("media_routes_timeout", 900))

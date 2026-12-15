@@ -28,6 +28,8 @@ class BlenderMCP:
         env = dict(os.environ)
         env.setdefault("BLENDER_MCP_SAFE_MODE", "1")
         env["DISABLE_TELEMETRY"] = "true"
+        from .gpu import MCP_PORT
+        env["BLENDER_PORT"] = str(MCP_PORT)   # r11's own Blender port (see gpu.MCP_PORT)
         cmd = os.environ.get("BLENDER_MCP_COMMAND", "uvx")
         args = os.environ.get("BLENDER_MCP_ARGS", "mcp-for-blender").split()
         self._stack = contextlib.AsyncExitStack()

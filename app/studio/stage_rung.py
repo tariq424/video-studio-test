@@ -347,11 +347,19 @@ def render(cfg, prompt, narration, out_mp4, width=1920, height=1080, duration=6.
             left = timeout - (time.time() - t0)
             if left < 60:
                 raise subprocess.TimeoutExpired("render.mjs", timeout)
-            r = subprocess.run([node, "tools/render.mjs", *page, "--style", slug, "--video", str(out_mp4.resolve()),
-                                "--samples", str(int(cfg.get("stage_samples", 24)))],
-                               cwd=str(KIT), capture_output=True, text=True, timeout=left)
+            vcmd = [node, "tools/render.mjs", *page, "--style", slug, "--video", str(out_mp4.resolve()),
+                    "--samples", str(int(cfg.get("stage_samples", 24)))]
+            r = subprocess.run(vcmd, cwd=str(KIT), capture_output=True, text=True, timeout=left)
+            if (r.returncode != 0 or not out_mp4.exists()) and not (r.stdout or "").strip() and not (r.stderr or "").strip() \
+                    and timeout - (time.time() - t0) > 60:
+                # 2026-12-11 "render failed:" with nothing after it: the renderer quit silently, like the stills step
+                # above (a clash with a render still shutting down). One retry before the next rung.
+                log(f"  {slot}: the STAGE renderer quit with no output (exit {r.returncode}); one retry")
+                time.sleep(3)
+                r = subprocess.run(vcmd, cwd=str(KIT), capture_output=True, text=True, timeout=timeout - (time.time() - t0))
         if r.returncode != 0 or not out_mp4.exists():
-            raise RuntimeError("render failed: " + " ".join(((r.stdout or "") + (r.stderr or "")).split()[-30:])[:240])
+            raise RuntimeError("render failed: " + (" ".join(((r.stdout or "") + (r.stderr or "")).split()[-30:])[:240]
+                                                    or f"the renderer quit with exit code {r.returncode} and no output"))
         from . import media
         got = media.dur(out_mp4)
         if got < duration - 0.5:
@@ -587,7 +595,8 @@ def render_sequence(cfg, parts, out_mp4, width=1920, height=1080, look=None, tit
                             "--style", slug, "--video", str(out_mp4.resolve()), "--samples", str(int(cfg.get("stage_samples", 24)))],
                            cwd=str(KIT), capture_output=True, text=True, timeout=int(cfg.get("stage_sequence_timeout_s", 1800)))
         if r.returncode != 0 or not out_mp4.exists():
-            raise RuntimeError("render failed: " + " ".join(((r.stdout or "") + (r.stderr or "")).split()[-30:])[:240])
+            raise RuntimeError("render failed: " + (" ".join(((r.stdout or "") + (r.stderr or "")).split()[-30:])[:240]
+                                                    or f"the renderer quit with exit code {r.returncode} and no output"))
         log(f"  {slot}: STAGE sequence ({first_look} look, {len(merged)} scene(s)) rendered in {time.time() - t0:.0f}s")
         return out_mp4, scenes
     except subprocess.TimeoutExpired:

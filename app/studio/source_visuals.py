@@ -16,6 +16,36 @@ import time
 from pathlib import Path
 from . import media
 from .render_media import inspect_video
+import threading
+
+_LEDGER_LOCK = threading.Lock()
+
+
+def read_ledger(path):
+    """A source ledger (usage.json, snap_usage.json, failed.json) -> dict. A file two parallel beats once wrote at the
+    same time (a JSON object plus a stale tail, "Extra data" - 2026-12-11) still reads: its first object counts."""
+    path = Path(path)
+    if not path.exists(): return {}
+    try: text = path.read_text(encoding="utf-8")
+    except OSError: return {}
+    try: return json.loads(text)
+    except ValueError:
+        try:
+            got, _ = json.JSONDecoder().raw_decode(text.lstrip())
+            return got if isinstance(got, dict) else {}
+        except ValueError:
+            return {}
+
+
+def ledger_set(path, key, value, indent=2):
+    """Add one entry to a source ledger: re-read under a lock and written atomically, so parallel beats never overwrite
+    or interleave each other's entries. -> the ledger as written."""
+    from .config import _atomic_write
+    with _LEDGER_LOCK:
+        led = read_ledger(path)
+        led[key] = value
+        _atomic_write(path, json.dumps(led, indent=indent))
+        return led
 
 
 def _run_downloader(command, timeout=90):
@@ -590,7 +620,7 @@ def make(cfg, job, workspace, sec, log):
     ledger_path = directory / "usage.json"
     dest = None
     try:
-        ledger = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else {}
+        ledger = read_ledger(ledger_path)
         bid = str(sec.get("id") or "beat")
         limit = max_uses(cfg, job=job)
         if not limit or (bid not in ledger and len(ledger) >= limit):
@@ -614,8 +644,7 @@ def make(cfg, job, workspace, sec, log):
         # was re-checked from scratch, ~3.5 min each time, for every slot whose narration matched it (39 x the cue at
         # 90.0 s). A moment that failed is remembered for the job: later slots skip it at once.
         failed_path = directory / "failed.json"
-        try: failed = json.loads(failed_path.read_text(encoding="utf-8")) if failed_path.exists() else {}
-        except (OSError, ValueError): failed = {}
+        failed = read_ledger(failed_path)
         if key in failed:
             log(f"  {bid}: source moment at {req['start']:.1f}s was already found unusable ({failed[key][:80]}); continuing visual ladder")
             return None
@@ -629,7 +658,7 @@ def make(cfg, job, workspace, sec, log):
                         raise ValueError(f"the clip shows someone else most of the time ({got:.0%} of frames are the person)")
             except Exception as error:
                 failed[key] = " ".join(str(error).split())[:300]
-                try: failed_path.write_text(json.dumps(failed, indent=1), encoding="utf-8")
+                try: ledger_set(failed_path, key, failed[key], indent=1)
                 except OSError: pass
                 raise
         elif req["kind"] == "clip":
@@ -639,9 +668,8 @@ def make(cfg, job, workspace, sec, log):
             with Image.open(dest) as image:
                 image.verify()
         credit = str(meta.get("channel") or meta.get("uploader") or meta.get("title") or "Original source")
-        ledger[bid] = {**req, "asset": dest.name, "credit": credit, "source_url": meta.get("webpage_url", ""),
-                       "review": "Editorial use only; fair use and monetization are not guaranteed"}
-        ledger_path.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+        ledger = ledger_set(ledger_path, bid, {**req, "asset": dest.name, "credit": credit, "source_url": meta.get("webpage_url", ""),
+                                               "review": "Editorial use only; fair use and monetization are not guaranteed"})
         tag = f"SOURCE · {credit[:40]}"
         if req["kind"] == "clip":
             # Full-frame video, the same item type as stock and Flow clips (copied into the render's public dir and
@@ -689,7 +717,7 @@ def apply_long(job, plan, cfg, log, safe=None):
             if visual.get("stock_src") == "yours" or visual.get("edit_bgs") or visual.get("edit_clip"):
                 continue
             ledger = job / "build" / "source_excerpts" / "usage.json"
-            try: full = len(json.loads(ledger.read_text(encoding="utf-8"))) >= max_uses(cfg)
+            try: full = len(read_ledger(ledger)) >= max_uses(cfg)
             except (OSError, ValueError): full = False
             if full:
                 log("  source clips: budget of 2 per video reached; the other sections use the rest of the ladder")
@@ -740,7 +768,7 @@ def snapshot(cfg, job, workspace, sec, log, source_item=None):
             if not req:
                 return None
             ledger_path = directory / "snap_usage.json"
-            ledger = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else {}
+            ledger = read_ledger(ledger_path)
             limit = max_uses(cfg, "source_snapshot_max_uses", 6)
             if bid not in ledger and len(ledger) >= limit:
                 log(f"  {bid}: source snapshot budget reached; continuing visual ladder")
@@ -752,8 +780,7 @@ def snapshot(cfg, job, workspace, sec, log, source_item=None):
             still = directory / f"{key}_snap.png"
             if not still.exists():
                 _extract(job, req, still, meta, log)
-            ledger[bid] = {"start": req["start"], "asset": still.name}
-            ledger_path.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+            ledger = ledger_set(ledger_path, bid, {"start": req["start"], "asset": still.name})
             origin = f"screenshot at {req['start']:.1f}s"
         if not still or not still.is_file():
             return None

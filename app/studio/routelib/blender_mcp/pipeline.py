@@ -33,11 +33,7 @@ def preflight():
         raise Blocked("uvx not found (needed to run the MCP for Blender server)")
     if not shutil.which("ffmpeg"):
         raise Blocked("ffmpeg not on PATH (needed to encode the frames)")
-    up, has = planner.available()
-    if not up:
-        raise Blocked("Ollama is not running (planner model %s)" % planner.MODEL)
-    if not has:
-        raise Blocked(f"planner model {planner.MODEL} not pulled in Ollama")
+    # the planner needs no check here: without Ollama it plans with Video Studio's script model (planner.plan_shot)
 
 
 async def _find(mcp, query, kind, source="polyhaven", min_size=None, strict=True, attributes=None):
@@ -66,6 +62,10 @@ async def _build_and_render(mcp, plan, job, frames, quality, aspect, frames_dir,
     res = ASSET_RES[quality]
     text, _ = await mcp.tool("get_addon_status")
     st = json.loads(text)
+    if not isinstance(st, dict) or st.get("status") == "error" or not st.get("addon_version"):
+        # a different add-on answered on the port (e.g. "unauthorized: invalid or missing token"): say so plainly
+        raise RuntimeError("the MCP for Blender add-on did not answer on its port: "
+                           + str((st or {}).get("message") or (st or {}).get("error") or text)[:200])
     log(f"Blender {st.get('blender_version')}, add-on {'.'.join(map(str, st.get('addon_version', [])))}, "
         f"telemetry {'ON' if st.get('telemetry_consent') else 'off'}")
     await mcp.py("import bpy\nbpy.context.scene.blendermcp_use_polyhaven = True\nprint('{\"ok\": true}')")
@@ -205,7 +205,7 @@ async def _run(desc, aspect, work, quality, duration_s, log):
         if v:
             log(f"VRAM at start: {v[0]} MB used, {v[1]} MB free")
         log(f"Planning with {planner.MODEL} (loaded on demand)")
-        job["plan"] = plan = await asyncio.to_thread(planner.plan_shot, desc)
+        job["plan"] = plan = await asyncio.to_thread(planner.plan_shot, desc, log)
         await asyncio.to_thread(planner.unload)
         log(f"Plan: '{plan['title']}' - {len(plan['objects'])} object(s), camera {plan['camera']['move']}, "
             f"sky '{plan['sky']['query']}'; planner unloaded")

@@ -85,8 +85,25 @@ def available():
         return False, False
 
 
-def plan_shot(prompt):
-    r = requests.post(f"{OLLAMA}/api/chat", timeout=300, json={
+def plan_shot(prompt, log=None):
+    """The local planner first; when Ollama does not answer (2026-12-15: its llama-server hung on GPU discovery and every
+    load timed out after 5 min), the same plan is asked of Video Studio's script model (DeepSeek) instead."""
+    try:
+        return _plan_local(prompt)
+    except Exception as e:
+        why = f"{type(e).__name__}: {str(e)[:160]}"
+        if log: log(f"Local planner unavailable ({why}); planning with Video Studio's script model")
+        try:
+            return _plan_remote(prompt)
+        except Exception as e2:
+            raise RuntimeError(f"planner failed: local {why}; script model {type(e2).__name__}: {str(e2)[:160]}") from e2
+
+
+def _plan_local(prompt):
+    up, has = available()
+    if not up or not has:
+        raise RuntimeError("Ollama is not running" if not up else f"{MODEL} not pulled in Ollama")
+    r = requests.post(f"{OLLAMA}/api/chat", timeout=int(os.environ.get("BLENDER_PLANNER_TIMEOUT", "150")), json={
         "model": MODEL, "stream": False, "think": False, "keep_alive": 0, "format": SCHEMA,
         "options": {"temperature": 0.4, "num_ctx": 8192},
         "messages": [{"role": "system", "content": SYSTEM},
@@ -97,6 +114,17 @@ def plan_shot(prompt):
         return normalize(json.loads(raw))
     except json.JSONDecodeError as e:
         raise ValueError(f"planner returned invalid JSON: {raw[:200]}") from e
+
+
+def _plan_remote(prompt):
+    from studio import config, llm as _llm
+    cfg = config.load()
+    model = _llm.LLM(cfg, lambda m: None)
+    got = model.chat_json(SYSTEM + "\nReturn ONLY one JSON object matching this JSON schema:\n" + json.dumps(SCHEMA),
+                          f"Shot description: {prompt}", max_tokens=3000)
+    if not isinstance(got, dict) or not got.get("objects") and not got.get("sky"):
+        raise ValueError(f"no usable plan: {str(got)[:160]}")
+    return normalize(got)
 
 
 def unload():
