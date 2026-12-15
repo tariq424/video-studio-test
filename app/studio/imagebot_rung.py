@@ -1,6 +1,6 @@
 """ImageBot rung (owner 2026-12-15): a still from the "ImageBot" bot in the Grok Bot desktop app, right after the grok rung.
 
-ImageBot makes a picture with Grok Imagine, copies it to F:\\ImageBot\\<name>.jpg and replies with that path on its own line.
+ImageBot makes a picture with Grok Imagine and attaches it to its reply; the bridge saves it and the CLI returns its path.
 Video Studio reaches it through the local grok-bridge with a small Node CLI that sits beside the bridge:
 
     node <imagebot_bridge>\\imagebot_request.mjs --prompt-file <txt> --wait <s> [--file <seed picture>]
@@ -10,8 +10,9 @@ The CLI never restarts Grok Bot (it answers "not reachable" when the debug port 
 Video Studio and Video Factory never drive the one app window at the same time; here a process lock serializes our calls too.
 
 Beats never wait: a hard timeout (imagebot_timeout, 180 s). A timeout, no path, a missing/old file or a failed fit returns
-nothing and the ladder climbs. Each copy to the PC currently needs the owner's "Allow once" click in Grok Bot, so unattended
-runs time out: that is a normal climb, logged like any other rung, not an error.
+nothing and the ladder climbs, logged like any other rung. Since 2026-12-15 the shared bridge CLI (Video Factory's session
+wrote it) pulls the picture out of the chat into F:\\ImageBot\\<run-id>\\ (G:\\ImageBot without F:), so no "Allow once" click
+is needed; its JSON "sent" (the exact text ImageBot got) is logged. Tests never run the real CLI (PYTEST_CURRENT_TEST).
 
 The prompt: the beat's written shot (grok_rung.shot), the video's shape (16:9 / 9:16), and the beat's Asset Bible picture
 attached as the look to keep (the grok rung's seed; never a character seed). A beat about a named real person asks for the
@@ -32,6 +33,7 @@ from pathlib import Path
 BRIDGE = r"G:\C_offload\Users\Tarri\mcp\grok-bridge"
 NODE = r"C:\Program Files\nodejs\node.exe"
 OUT_DIR = r"F:\ImageBot"
+FALLBACK_DIR = r"G:\ImageBot"   # the bridge CLI's folder when F: is missing
 _LOCK = threading.Lock()   # one request at a time: the bridge drives a single app window (never waited on)
 FIT = "imagebot_fit.jpg"
 
@@ -94,7 +96,8 @@ def request(cfg, prompt, work, log, seed=None):
     limit = int(cfg.get("imagebot_timeout", 180))
     work = Path(work); work.mkdir(parents=True, exist_ok=True)
     pf = work / "imagebot_prompt.txt"
-    pf.write_text(prompt, encoding="utf-8")
+    with open(pf, "w", encoding="utf-8", newline="") as f:   # newline="": a "\n" must not become "\r\n" on Windows
+        f.write(prompt)
     cmd = [node, str(cli), "--prompt-file", str(pf), "--wait", str(max(20, limit - 10))]
     if seed: cmd += ["--file", str(seed)]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -118,10 +121,13 @@ def request(cfg, prompt, work, log, seed=None):
         return None, "the CLI gave no answer (" + ((r.stderr or r.stdout or "").strip().splitlines() or ["?"])[-1][:160] + ")"
     if not res.get("ok"):
         return None, str(res.get("reason") or "failed")[:240]
+    if res.get("sent") and res["sent"] != prompt:
+        log(f"    imagebot: ImageBot was sent: {res['sent']!r}")   # the CLI adds its own attach-the-image line
     p = Path(str(res.get("path") or ""))
-    out_dir = str(cfg.get("imagebot_dir") or OUT_DIR).rstrip("\\/").lower()
-    if not re.match(re.escape(out_dir) + r"[\\/]", str(p).lower()):
-        return None, f"the reply names a file outside {out_dir}: {p}"
+    # F:\ImageBot\<run-id>\image-<row>-<n>.<ext>, or G:\ImageBot when F: is missing (the shared bridge CLI, 2026-12-15)
+    roots = [str(cfg.get("imagebot_dir") or OUT_DIR), *([] if cfg.get("imagebot_dir") else [FALLBACK_DIR])]
+    if not any(re.match(re.escape(r.rstrip("\\/").lower()) + r"[\\/]", str(p).lower()) for r in roots):
+        return None, f"the reply names a file outside {' / '.join(roots)}: {p}"
     if not p.is_file() or p.stat().st_size < 2000:
         return None, f"the named file is missing: {p}"
     if p.stat().st_mtime < t0 - 5:

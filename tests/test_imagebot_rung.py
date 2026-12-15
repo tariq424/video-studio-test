@@ -155,7 +155,9 @@ process.stdout.write(JSON.stringify({ ok: true, path: pic, reply: pic }) + '\n')
             with patch.dict(os.environ, {"ECHO_TO": str(echo), "PIC": str(pic)}):
                 got, why = imagebot_rung.request(cfg, sent, d / "work", print)
             self.assertEqual(got, pic, why)
-            self.assertEqual(echo.read_text(encoding="utf-8"), sent)
+            # bytes, not text mode: text mode would hide a "\n" -> "\r\n" change made on the way
+            self.assertEqual(echo.read_bytes(), sent.encode("utf-8"))
+            self.assertNotIn(b"\r\n", (d / "work" / "imagebot_prompt.txt").read_bytes())
             self.assertIn(self.TRICKY, echo.read_text(encoding="utf-8"))
 
     def test_the_exact_prompt_is_logged(self):
