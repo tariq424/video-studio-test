@@ -860,8 +860,14 @@ def _tl_props(job, k, sd, bid, lay, dest, tz=None, swap_only=False):
     for b in props["beats"]:
         for g in b["bgs"]:
             pre = base if (b["id"] != bid or dest is not None) else sdbase
-            if g.get("src") and not g["src"].startswith("http"): g["src"] = pre + g["src"]
-            if g.get("layers"): g["layers"] = [x if x.startswith("http") else pre + x for x in g["layers"]]
+            # 2026-12-14 (beat-editor smoke): an explainer section beat holds several slots; a slot spliced earlier has its
+            # media in the timeline folder (pub), not the editor's workspace (sd) - previewing its neighbour asked sd for it
+            # (404) and the preview render failed. Each file is served from where it is.
+            def _root(rel, pre=pre):
+                if pre is sdbase and not (Path(sd) / rel).exists() and (Path(pub) / rel).exists(): return base
+                return pre
+            if g.get("src") and not g["src"].startswith("http"): g["src"] = _root(g["src"]) + g["src"]
+            if g.get("layers"): g["layers"] = [x if x.startswith("http") else _root(x) + x for x in g["layers"]]
             if (g.get("inset") or {}).get("src") and not g["inset"]["src"].startswith("http"): g["inset"]["src"] = base + g["inset"]["src"]
         for gr in b.get("graphics", []):
             th = gr.get("g", {}).get("thumb")

@@ -486,7 +486,8 @@ def start(studio, jid, bid, kind, payload=None, ws=None):
     job = ws or studio.job(jid).dir
     _busy(job, bid, {"expand": "Generating options...", "animate": "Animating (several minutes)...", "more_stock": "Searching more stock footage...",
                      "storyboard": "Storyboarding this beat...", "photo": "Searching real photos...", "imagegen": "Asking the image services...",
-                     "wangp": "WanGP is making a still...", "shots": "Rendering camera shots..."}.get(kind, "Working on your instruction..."))
+                     "wangp": "WanGP is making a still...", "shots": "Rendering camera shots...",
+                     "ladder": f"Rendering this beat with the chosen rung ({(payload or {}).get('rung', '')})..."}.get(kind, "Working on your instruction..."))
     def run():
         log = studio.job(jid).log
         try:

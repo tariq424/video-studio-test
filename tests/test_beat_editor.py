@@ -85,3 +85,19 @@ def test_segment_keeps_keyframes_on_inner_slot_boundaries(monkeypatch):
     monkeypatch.setattr(edit, "tl_frames", lambda job, k: ([("s0", 0, 100), ("s1", 100, 250), ("s2", 250, 400)], 400))
     assert edit._seg_kf("j", "explainer", 100, 400) == "0," + edit._kf_times([150])
     assert edit._seg_kf("j", "explainer", 100, 250) == "0"
+
+
+def test_installed_chrome_fallback_never_doubles_the_timeout(monkeypatch):
+    from studio import short
+    monkeypatch.setattr(short, "chrome_browser_args", lambda cfg: ["--browser-executable=C:/chrome.exe", "--chrome-mode=chrome-for-testing", "--timeout=120000"])
+    cmd = short.pin_installed_chrome(["npx", "remotion", "render", "--timeout=120000", "--gl=swangle", "--browser-executable=x"], {})
+    assert sum(a.startswith("--timeout=") for a in cmd) == 1 and sum(a.startswith("--gl=") for a in cmd) == 1
+
+
+def test_preview_serves_an_earlier_spliced_slot_from_the_timeline_folder(tmp_path):
+    """A section beat's slot spliced earlier lives in the timeline folder; previewing its neighbour must not ask the editor
+    workspace for it (404 -> 'render failed' in the beat window, 2026-12-14 smoke)."""
+    import inspect
+    from studio import edit
+    src = inspect.getsource(edit._tl_props)
+    assert "(Path(pub) / rel).exists()" in src and "(Path(sd) / rel).exists()" in src

@@ -1756,7 +1756,10 @@ def pin_installed_chrome(cmd, cfg):
     """Select installed Chrome with the configured backend, defaulting to ANGLE."""
     flags = chrome_browser_args(cfg)
     if not flags: return list(cmd)
-    cmd = [a for a in cmd if not a.startswith(("--browser-executable=", "--chrome-mode=", "--gl="))]
+    # 2026-12-14 (beat-editor smoke): the timeout too - the installed-Chrome flags bring their own, and Remotion refuses a
+    # doubled --timeout ("'timeoutInMilliseconds' should be a number, but is: [120000,120000]"), so every fallback render failed
+    drop = ("--browser-executable=", "--chrome-mode=", "--gl=") + (("--timeout=",) if any(f.startswith("--timeout=") for f in flags) else ())
+    cmd = [a for a in cmd if not a.startswith(drop)]
     return cmd + [f"--gl={_gl(cfg)}"] + flags
 
 
