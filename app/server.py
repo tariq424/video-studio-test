@@ -263,7 +263,8 @@ def beat_info(jid, bid):
 def beat_act(jid, bid, action):
     from studio import beat_editor, review, edit, gpu_lock
     b = request.get_json(silent=True) or {}; j = studio.job(jid); cfg = config.load(); ws = _ws(jid)
-    heavy = action in ("preview", "splice", "shots") or (action == "rung" and b.get("rung") in beat_editor.HEAVY)
+    heavy = action in ("preview", "splice", "shots") or (action == "rung" and (b.get("rung") in beat_editor.HEAVY or
+                                                                         str(b.get("rung") or "").replace("ladder:", "") in beat_editor.LADDER_HEAVY))
     busy = beat_editor.pipeline_busy(studio, jid) if heavy else ""
     if busy: return jsonify(error=busy, busy=True), 409   # never slow down or interrupt a video being made
     try:
@@ -277,6 +278,10 @@ def beat_act(jid, bid, action):
                 review.decide(ws, bid, "choose", [cid], cfg, j.log)
             elif r == "own":
                 review.supply(ws, bid, b.get("src", ""), b.get("tag", ""), cfg, j.log); j.log(f"Beat editor {bid}: your file added")
+            elif str(r or "").startswith("ladder:"):   # owner 2026-12-14: any ladder rung, this beat only
+                err = review.start(studio, jid, bid, "ladder", {"rung": r[7:]}, ws=ws)
+                if err: return jsonify(error=err), 409
+                j.log(f"Beat editor {bid}: rendering ladder rung {r[7:]}")
             elif r in {x for x, _, _ in beat_editor.RUNGS}:
                 err = review.start(studio, jid, bid, {"stock": "more_stock", "all": "expand"}.get(r, r), {"tag": b.get("tag", "")}, ws=ws)
                 if err: return jsonify(error=err), 409

@@ -953,6 +953,14 @@ def _kf_times(frames):
     doesn't round past the frame and put the keyframe on the next one (then every splice fell back to a full re-encode)."""
     return ",".join(f"{(a - 0.5) / FPS_S:.6f}" for a in frames if a > 0)
 
+DISSOLVE_TAIL = 15   # frames of the next shot re-rendered after an edited one: its 0.35 s dissolve (11 frames) + margin
+
+def _seg_kf(job, k, a, e):
+    """-force_key_frames for a segment of frames [a, e): its first frame and every slot boundary inside it (2026-12-14)."""
+    try: inner = [x[1] - a for x in tl_frames(job, k)[0] if a < x[1] < e]
+    except Exception: inner = []
+    return "0" + ("," + _kf_times(inner) if inner else "")
+
 def _stamp_keyframes(job, k):
     job = Path(job); outp = _tl_out(job, k); kf = job / "edit" / ("keyframes.json" if k == "short" else f"keyframes_{k}.json")
     kf.parent.mkdir(parents=True, exist_ok=True)
@@ -963,14 +971,19 @@ def _clear_prev(job):
     for p in list(Path(job).glob("output/*.prev")) + list(Path(job).glob("short/public/*.prev")) + list(Path(job).glob("build/*.prev")):
         p.unlink(missing_ok=True)
 
-def _vstats(p):
-    """Frame count, audio fingerprint/duration and decode errors of a video (for checking a splice)."""
+def _vstats(p, decode=True, window=None):
+    """Frame count, audio fingerprint/duration and decode errors of a video (for checking a splice). decode=False skips the decode
+    check (the 'before' stats never use it); window=(t0, t1) decodes only that stretch - a splice copies everything else bit for
+    bit, so only the new beat and its two joins can break (2026-12-14: a 16-min explainer decoded twice cost ~56 s per edit)."""
     import hashlib
     a = subprocess.run([media._bin("ffmpeg"), "-v", "error", "-i", str(p), "-map", "0:a:0", "-c", "copy", "-f", "data", "-"], capture_output=True).stdout
     try: ad = float(subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0", str(p)],
                                    capture_output=True, text=True).stdout.strip().strip(",") or 0)
     except ValueError: ad = 0.0
-    errs = subprocess.run([media._bin("ffmpeg"), "-v", "error", "-i", str(p), "-f", "null", "-"], capture_output=True, text=True).stderr.strip()
+    win = ["-ss", f"{max(0.0, window[0]):.3f}"] if window else []
+    dur = ["-t", f"{max(0.5, window[1] - max(0.0, window[0])):.3f}"] if window else []
+    errs = subprocess.run([media._bin("ffmpeg"), "-v", "error", *win, "-i", str(p), *dur, "-f", "null", "-"], capture_output=True,
+                          text=True).stderr.strip() if decode else ""
     return {"frames": _nframes(p), "audio_md5": hashlib.md5(a).hexdigest(), "audio_dur": ad, "decode_errors": len([l for l in errs.splitlines() if l.strip()])}
 
 def _ostamp(p): p = Path(p); return {"size": p.stat().st_size, "mtime": int(p.stat().st_mtime)}
@@ -1148,7 +1161,10 @@ def apply(job, bid, cids, fit, cfg, log):
     clean_leftovers(job)
     _clear_prev(job)   # older single-step undo files: the stack replaces them
     outp = _tl_out(job, k) if k in TL else Path(Job(job).state["output"])
-    pre = _vstats(outp)
+    pre = _vstats(outp, decode=False)
+    try:
+        bt = next(x for x in beats(job).get("beats", []) if x["id"] == bid); win = (float(bt["start"]) - 2.0, float(bt["start"]) + float(bt["dur"]) + 2.0)
+    except Exception: win = None
     if not v2():   # as before: only the last edit can be undone (post_edit_v2 keeps every step)
         for h in history(job): shutil.rmtree(_hroot(job) / f"{h['n']:03d}", ignore_errors=True)
     hd = _hnew(job)
@@ -1168,7 +1184,7 @@ def apply(job, bid, cids, fit, cfg, log):
         b["decision"], b["chosen"] = "chosen", list(cids); b["current"] = list(cids)
         b["msg"] = f"Applied ({FIT_NAME.get(mode, mode)})."
         review.save(ws, rv)
-    post = _vstats(outp)
+    post = _vstats(outp, window=win if k in TL else None)   # the long (non-timeline) path re-joins sections: decode it all
     ver = {"frames_same": pre["frames"] == post["frames"], "decode_ok": post["decode_errors"] == 0,
            "audio_same": (pre["audio_md5"] == post["audio_md5"]) if k in TL else abs(pre["audio_dur"] - post["audio_dur"]) < 0.05,
            "frames": post["frames"]}
@@ -1188,31 +1204,34 @@ def _splice(job, k, outp, a, e, seg, log, keep_old=None):
     n = e - a; total = tl_frames(job, k)[1]
     parts = ed / "parts"; shutil.rmtree(parts, ignore_errors=True); parts.mkdir()
     cuts = [x / FPS_S - 0.001 for x in (a, e) if 0 < x < total]
-    vcopy = ed / "video_only.mp4"; media.ff("-i", outp, "-map", "0:v", "-c", "copy", vcopy)
-    if cuts: media.ff("-i", vcopy, "-c", "copy", "-f", "segment", "-segment_times", ",".join(f"{c:.6f}" for c in cuts), "-reset_timestamps", 1, parts / "p%03d.mp4")
-    else: shutil.copy2(vcopy, parts / "p000.mp4")
+    # 2026-12-14 (smoke test, 16-min explainer on F: at ~20 MB/s): the video was written four times per splice (video copy,
+    # segments, join, mux) - ~160 s of a 295 s edit. Now twice: segments straight from the output, then join + narration in one.
+    vcopy = outp
+    if cuts: media.ff("-i", outp, "-map", "0:v", "-c", "copy", "-f", "segment", "-segment_times", ",".join(f"{c:.6f}" for c in cuts), "-reset_timestamps", 1, parts / "p%03d.mp4")
+    else: media.ff("-i", outp, "-map", "0:v", "-c", "copy", parts / "p000.mp4")
     ps = sorted(parts.glob("p*.mp4")); mid = 1 if a > 0 else 0
-    total_before = _nframes(vcopy)
+    total_before = _nframes(outp)
     ok = len(ps) == len(cuts) + 1 and _nframes(ps[mid]) == n
     if keep_old is not None:
         if ok: shutil.copy2(ps[mid], keep_old)   # bit-exact old frames
-        else: media.ff("-ss", f"{a / FPS_S:.6f}", "-i", vcopy, "-an", *ENC_S, "-frames:v", n, "-force_key_frames", "0", "-forced-idr", 1, keep_old)
+        else: media.ff("-ss", f"{a / FPS_S:.6f}", "-i", vcopy, "-an", *ENC_S, "-frames:v", n, "-force_key_frames", _seg_kf(job, k, a, e), "-forced-idr", 1, keep_old)
     newv = ed / "video_new.mp4"
-    if ok:
+    tmp = outp.with_name("_edit_" + outp.name)
+    if ok:   # join the parts and put the narration back in ONE pass
         lst = ed / "join.txt"; lst.write_text("".join(f"file '{(Path(seg) if i == mid else p).resolve().as_posix()}'\n" for i, p in enumerate(ps)), encoding="utf-8")
-        media.ff("-f", "concat", "-safe", 0, "-i", lst, "-c", "copy", newv)
-        ok = _nframes(newv) == total_before
+        media.ff("-f", "concat", "-safe", 0, "-i", lst, "-i", outp, "-map", "0:v", "-map", "1:a?", "-c", "copy", "-movflags", "+faststart", tmp)
+        ok = _nframes(tmp) == total_before
+        if not ok: tmp.unlink(missing_ok=True)
     if not ok:   # keyframes not where expected: re-encode the video track with the segment overlaid (slower, always correct)
         log("  keyframes didn't line up; re-encoding the video track once (slower)")
         times = _kf_times(x for _, x, _ in tl_frames(job, k)[0])
         media.ff("-i", vcopy, "-i", seg, "-filter_complex", f"[1:v]setpts=PTS-STARTPTS+{a / FPS_S:.6f}/TB[s];[0:v][s]overlay=eof_action=pass:enable='between(n,{a},{e - 1})'[v]",
                  "-map", "[v]", *ENC_S, "-force_key_frames", times, "-forced-idr", 1, newv, timeout=7200)
-    tmp = outp.with_name("_edit_" + outp.name)
-    media.ff("-i", newv, "-i", outp, "-map", "0:v", "-map", "1:a?", "-c", "copy", "-movflags", "+faststart", tmp)
+        media.ff("-i", newv, "-i", outp, "-map", "0:v", "-map", "1:a?", "-c", "copy", "-movflags", "+faststart", tmp)
     if abs(_nframes(tmp) - total_before) > 0: tmp.unlink(missing_ok=True); raise RuntimeError("the edited video has a different length; the original is unchanged")
     try: how = replace_file(tmp, outp, log)
     finally:
-        for p in (vcopy, newv): Path(p).unlink(missing_ok=True)
+        Path(newv).unlink(missing_ok=True)
         shutil.rmtree(parts, ignore_errors=True)
     if how == "copied": log("  (the video was open elsewhere: written over it in place)")
     try:   # owner, 2026-11-24: every finished render goes to the main channel; edits within 10 min make one drop
@@ -1427,7 +1446,7 @@ def apply_many(job, edits, cfg, log, label="batch"):
     t0 = time.time(); outp = _tl_out(job, k); ed = job / "edit"; ed.mkdir(exist_ok=True)
     ensure_keyframes(job, log, k)
     clean_leftovers(job); _clear_prev(job)
-    pre = _vstats(outp); pub = _tl_pub(job, k)
+    pre = _vstats(outp, decode=False); pub = _tl_pub(job, k)   # the before-stats never use the decode check
     hd = _hnew(job); shutil.copy2(pub / "teaser.json", hd / "teaser.json")
     tz = _tl_json(job, k); got, ranges, plan_prev = {}, [], []
     try:
@@ -1479,7 +1498,7 @@ def apply_many(job, edits, cfg, log, label="batch"):
             if man.get(seg.name) == key and seg.exists() and _nframes(seg) == e - a:
                 log(f"  {bid}: reused the {e - a} frames already rendered"); return n, (a, e, seg, hd / f"old_{n}.mp4")
             _render(job, "Teaser", props, raw, rcfg, log, frames=(a, e - 1), scale=1.0, audio=False)
-            media.ff("-i", raw, "-an", *ENC_S, "-frames:v", e - a, "-force_key_frames", "0", "-forced-idr", 1, seg)
+            media.ff("-i", raw, "-an", *ENC_S, "-frames:v", e - a, "-force_key_frames", _seg_kf(job, k, a, e), "-forced-idr", 1, seg)
             raw.unlink(missing_ok=True)
             if _nframes(seg) != e - a: raise RuntimeError(f"rendered {_nframes(seg)} frames for {bid}, expected {e - a}")
             with lock:
@@ -1550,8 +1569,27 @@ def _apply_timeline(job, k, bid, sd, lay, cfg, log, hd):
     props, (a, e), tz = _tl_props(job, k, sd, bid, lay, dest=pub)
     n = e - a
     raw = ed / "seg_raw.mp4"; seg = ed / "seg.mp4"
-    _render(job, "Teaser", props, raw, cfg, log, frames=(a, e - 1), scale=1.0, audio=False)
-    media.ff("-i", raw, "-an", *ENC_S, "-frames:v", n, "-force_key_frames", "0", "-forced-idr", 1, seg)
+    # 2026-12-14 (smoke test): a segment that spans two slots (the edited slot + the next one it dissolves into) keeps a keyframe
+    # on the slot boundary inside it (_seg_kf), or the next edit of that slot can't cut there and re-encodes the whole video.
+    # And only the next shot's first DISSOLVE_TAIL frames differ - the rest is copied from the video as it is, instead of
+    # Remotion re-rendering the whole shot (553 frames -> ~300 for a 9 s beat: ~65 s less per edit).
+    e0 = next((x[2] for x in tl_frames(job, k)[0] if x[0] == bid), e)
+    cut = e0 + DISSOLVE_TAIL
+    if cfg.get("edit_reuse_next_shot", True) and e0 < cut < e:
+        _render(job, "Teaser", props, raw, cfg, log, frames=(a, cut - 1), scale=1.0, audio=False)
+        tail = ed / "seg_tail.mp4"
+        media.ff("-ss", f"{cut / FPS_S:.6f}", "-i", outp, "-an", "-map", "0:v", "-frames:v", e - cut, *ENC_S, tail)
+        if _nframes(raw) == cut - a and _nframes(tail) == e - cut:
+            media.ff("-i", raw, "-i", tail, "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", *ENC_S,
+                     "-frames:v", n, "-force_key_frames", _seg_kf(job, k, a, e), "-forced-idr", 1, seg)
+        Path(tail).unlink(missing_ok=True)
+        if not (seg.exists() and _nframes(seg) == n):   # anything off: the whole range from Remotion, as before
+            log("  the next shot couldn't be reused; rendering the whole range")
+            seg.unlink(missing_ok=True); _render(job, "Teaser", props, raw, cfg, log, frames=(a, e - 1), scale=1.0, audio=False)
+            media.ff("-i", raw, "-an", *ENC_S, "-frames:v", n, "-force_key_frames", _seg_kf(job, k, a, e), "-forced-idr", 1, seg)
+    else:
+        _render(job, "Teaser", props, raw, cfg, log, frames=(a, e - 1), scale=1.0, audio=False)
+        media.ff("-i", raw, "-an", *ENC_S, "-frames:v", n, "-force_key_frames", _seg_kf(job, k, a, e), "-forced-idr", 1, seg)
     if _nframes(seg) != n: raise RuntimeError(f"rendered {_nframes(seg)} frames for the beat, expected {n}")
     shutil.copy2(pub / "teaser.json", hd / "teaser.json")
     _splice(job, k, outp, a, e, seg, log, keep_old=hd / "old.mp4")

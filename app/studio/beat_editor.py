@@ -115,7 +115,8 @@ def info(studio, jid, bid, kind=None):
     return {"job": jid, "title": s.get("title") or s.get("src_title") or jid, "kind": k, "space": "short" if k == "short" else "long",
             "beat": {x: b.get(x) for x in ("id", "label", "start", "dur", "vo", "editable", "source", "rungs", "ladder", "n", "pic", "prompt", "prompt_by")},
             "words": _words(job, k, b), "prompts": _prompts(job, k, bid), "video": video,
-            "rungs": [{"id": r, "name": n, "heavy": r in HEAVY} for r, n, _ in RUNGS], "shots": [{"id": i, "name": n} for i, n in SHOTS],
+            "rungs": [{"id": r, "name": n, "heavy": r in HEAVY} for r, n, _ in RUNGS] + ladder_options(job, k, bid, cfg=None),
+            "shots": [{"id": i, "name": n} for i, n in SHOTS],
             "busy": pipeline_busy(studio, jid), "editing": edit.status(job)}
 
 
@@ -227,4 +228,159 @@ def shots(job, bid, cfg, wg, log, payload):
     review.thumbs(job, cfg, log, [nid])
 
 
-ACTIONS = {"photo": photo_rung, "imagegen": imagegen_rung, "wangp": wangp_rung, "shots": shots}
+# ---------------------------------------------------------------- every ladder rung, one beat at a time
+# owner 2026-12-14: "chose render source like stock, atlas /three.js, grok, own source and redo that beat, confirm to splice that
+# in ... the drop down should have all possible rungs that can apply to the beat. you are responsible to trim or fill the beat
+# and sync with narration ... you must not redo full video rendition. just the beat." Each option runs ONE rung of the shared
+# ladder (qc_repair.RUNGS: the same code the pipeline walks) or of the explainer conveyor, for this beat only; the clip becomes
+# a candidate (chosen), and Splice fits it to the beat (edit.start_apply: trimmed / held to the slot, narration untouched).
+LADDER_NAMES = {
+    "blender": "STAGE atlas scene (three.js, drawn on this PC)", "threejs": "three.js 3D scene (drawn on this PC)",
+    "grok": "Grok clip or still (web)", "ai_image": "AI image services (Cloudflare, Bing ...)", "chatgpt_chain": "ChatGPT picture (web)",
+    "meta_chain": "Meta picture / clip (web)", "cloud": "Cloud still (Cloudflare FLUX)", "stylized": "Stylized picture (woodcut / court sketch / editorial)",
+    "unreal": "Unreal Engine scene (this PC)", "studio3d": "Studio3D model render (this PC)", "physics_react": "Physics scene (Rapier)",
+    "physics": "Physics simulation", "marble": "Marble 3D world", "video": "A moment from the source video",
+    "local_i2v_own_frame": "Animate a frame of the video (this PC)", "wangp_ladder": "WanGP clip (this PC, GPU)",
+    "static_image": "Still of the video (no AI)", "motion": "Drawn motion graphic", "hyperframes": "HyperFrames animation",
+    "stock_ladder": "Stock footage via the ladder (wide search)",
+    # explainer conveyor only
+    "c_source": "Source clip planned for this line", "c_koda": "Koda's delivered stock clip", "c_flow": "This beat's Flow picture (already made)",
+    "c_gallery": "Scene library (3D template from Flow pictures)", "c_stage": "STAGE atlas scene (conveyor)", "c_makers": "Picture makers (shared walk)",
+}
+LADDER_HEAVY = {"blender", "threejs", "unreal", "studio3d", "physics_react", "physics", "marble", "local_i2v_own_frame", "wangp_ladder",
+                "motion", "hyperframes", "c_gallery", "c_stage"}
+_REG = {"wangp_ladder": "wangp", "stock_ladder": "stock"}
+
+
+def _real_job(ws):
+    ws = Path(ws)
+    return ws.parent if ws.name == "longedit" else ws
+
+
+def ladder_options(job, kind, bid, cfg=None):
+    """The ladder rungs that can apply to this beat -> [{"id": "ladder:<name>", "name", "heavy"}]. Shared rungs always (each
+    says why if it can't make this beat); the conveyor's own rungs only where their material exists (an explainer made by the
+    conveyor: a planned source moment, a Koda delivery, a Flow picture, scene-library pictures)."""
+    from . import config as _config
+    cfg = cfg or _config.load()
+    out = []
+    try:
+        from .rungs import SHARED_RUNG_NAMES
+        names = [n for n in SHARED_RUNG_NAMES if n not in ("card",)]
+    except Exception:
+        names = []
+    for n in names:
+        rid = {"wangp": "wangp_ladder", "stock": "stock_ladder"}.get(n, n)
+        if n == "grok" and not cfg.get("grok_rung_on", True): continue
+        if n == "threejs" and not cfg.get("threejs_on", True): continue
+        if n == "stylized" and not cfg.get("stylized_on", True): continue
+        out.append(rid)
+    job = Path(job)
+    if kind != "short" and (job / "build" / "conveyor").is_dir():
+        try:
+            from . import edit
+            lb = next(x for x in edit.long_layout(job) if x["id"] == bid); v = lb.get("visual") or {}; vid = v.get("id") or bid
+            if v.get("source_visual") and (v.get("director") or {}).get("source_allowed"): out.append("c_source")
+            try:
+                from . import stock_exchange
+                if stock_exchange.ready(cfg, job, "long", vid, lambda *a: None): out.append("c_koda")
+            except Exception: pass
+            fl = job / "build" / "conveyor_flow"
+            if (fl / f"{vid}.jpg").is_file(): out.append("c_flow")
+            if any(fl.glob(f"{vid}__g*.jpg")): out.append("c_gallery")
+            out += ["c_stage", "c_makers"]
+        except Exception:
+            pass
+    seen, res = set(), []
+    for r in out:
+        if r in seen: continue
+        seen.add(r); res.append({"id": "ladder:" + r, "name": LADDER_NAMES.get(r, r.replace("_", " ")), "heavy": r in LADDER_HEAVY})
+    return res
+
+
+def ladder_rung(ws, bid, cfg, wg, log, payload):
+    """Run ONE ladder rung for this beat -> a new (chosen) candidate. Nothing else in the video is touched."""
+    from . import review, edit, rung_guard
+    rid = str(payload.get("rung") or "")
+    if not rid: raise ValueError("no rung chosen")
+    job = _real_job(ws); k = edit.kind(job); vert = k == "short"
+    sd, rd = review._p(ws)
+    with review._lock(ws):
+        rv = review.load(ws); secs = float(rv["beats"][bid].get("secs") or 6)
+    W, H = review._fsize(sd)
+    if k == "short":
+        _, sec = review._section(ws, bid); vo = sec.get("vo") or ""
+        shot = sec.get("template_prompt") or sec.get("still_prompt") or vo
+        v, a = sec, 0.0; vid = bid
+    else:
+        lb = next(x for x in edit.long_layout(job) if x["id"] == bid); vo = lb.get("vo") or ""
+        v = dict(lb.get("visual") or {}); vid = v.get("id") or bid; a = float(lb.get("start") or 0)
+        pool = {}
+        try: pool = (json.loads((job / "build" / "conveyor" / "pool.json").read_text(encoding="utf-8")) or {}).get(vid) or {}
+        except Exception: pass
+        shot = pool.get("shot") or v.get("prompt") or v.get("template_prompt") or vo
+    name = LADDER_NAMES.get(rid, rid)
+    review._busy(ws, bid, f"Rendering this beat with: {name}...")
+    tag = f"ed_{bid}_{rid}_{int(time.time()) % 100000}"
+    work = rd / "ladder" / tag; work.mkdir(parents=True, exist_ok=True)
+    cap = float(cfg.get("editor_rung_secs", 900))
+    clip = img = None; why = ""; ai = False; credit = None
+    if rid.startswith("c_"):
+        from . import conveyor
+        if vert: raise ValueError("the conveyor rungs make 16:9 explainer beats")
+        c = {"cfg": cfg, "job": job, "v": v, "s": {}, "bid": vid, "vo": vo, "shot": shot, "secs": secs, "pool": pool, "idx": 0,
+             "prev_move": None, "prev_tpl": None, "log": log, "tmp": work, "deadline": time.time() + cap, "out": work / "out.mp4",
+             "meta": {}, "named": False}
+        fn = conveyor.RUNGS[rid[2:]]
+        res, err = rung_guard.timed(lambda: fn(c), cap, rid, log, "  beat editor ")
+        res, why = res if res else (None, err or "")
+        if res == "source":
+            it = c.get("source_item") or {}
+            clip = it.get("path") if it.get("type") == "video" else None; img = it.get("path") if it.get("type") == "image" else None
+            credit = it.get("credit")
+        else:
+            clip = res
+        ai, credit = bool(c.get("ai")), credit or c.get("credit")
+    else:
+        from . import qc_repair
+        reg = _REG.get(rid, rid)
+        fn = dict(qc_repair.RUNGS).get(reg)
+        if not fn: raise ValueError(f"unknown rung {rid}")
+        if reg == "blender": cfg = dict(cfg, blender_on=False)   # the owner picked STAGE (three.js): no detour through the Blender route
+        out_mp4 = job / "output"
+        st = {}
+        try:
+            from .pipeline import Job
+            st = Job(job).state
+        except Exception: pass
+        src_mp4 = st.get("short_output") if k == "short" else st.get("output")
+        ctx = {"cfg": cfg, "log": log, "mp4": Path(src_mp4) if src_mp4 else work / "none.mp4", "job": job, "vert": vert, "W": W, "H": H,
+               "a": a, "b": a + secs, "need": secs, "key": tag, "work": work, "images": [], "vo": shot}
+        res, err = rung_guard.timed(lambda: fn(ctx), cap, reg, log, "  beat editor ")
+        if res: clip, img, why = res
+        else: why = err or ""
+        ai = reg not in ("stock", "video", "static_image")
+    if not clip and img and Path(img).is_file():   # a still -> camera shots across the whole beat (rigid moves)
+        clip = _render_still_shots(str(img), secs, "auto", work / "shots.mp4", (W, H)); why = f"{why} (still, camera shots)"
+    with review._lock(ws):
+        rv = review.load(ws); b = rv["beats"][bid]
+        if clip and Path(clip).is_file() and media.ok(Path(clip), 0.3):
+            dst = rd / "ladder" / f"{tag}.mp4"
+            if Path(clip).resolve() != dst.resolve(): shutil.copy2(clip, dst)
+            it = {"type": "video", "src": review._rel(dst, sd), "secs": round(media.dur(dst), 2), "rate": 1.0,
+                  "tag": "GENERATED" if ai else ""}
+            if credit: it["credit"] = credit
+            nid = review._add(rv, bid, it, rid, True, f"{name}: {str(why)[:160]}")
+            b["decision"], b["chosen"] = "chosen", [nid]
+            b["msg"] = f"{name}: ready ({str(why)[:120]}). Preview it, then Splice (only this beat is re-cut) or Discard."
+            new = [nid]
+        else:
+            b["msg"] = f"{name} made nothing for this beat: {str(why)[:200] or 'no reason given'}"
+            new = []
+        b["busy"] = ""
+        review.save(ws, rv)
+    log(f"Beat editor {bid}: {rid}: {'made a candidate' if new else 'nothing'} ({str(why)[:160]})")
+    if new: review.thumbs(ws, cfg, log, new)
+
+
+ACTIONS = {"photo": photo_rung, "imagegen": imagegen_rung, "wangp": wangp_rung, "shots": shots, "ladder": ladder_rung}
