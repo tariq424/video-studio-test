@@ -44,13 +44,29 @@ def made(job):
 def prompt_for(shot, vertical, people=(), seeded=False):
     """The text sent to ImageBot."""
     shape = "9:16 vertical (portrait)" if vertical else "16:9 widescreen (landscape)"
-    p = f"Make one image, {shape}, cinematic and photorealistic: {' '.join(str(shot).split())[:900]}"
+    # the description goes in as written (line breaks, quotes and dashes kept); only the ends are trimmed
+    p = f"Make one image, {shape}, cinematic and photorealistic: {str(shot).strip()[:900]}"
     if seeded:
         p += " Keep the subject, place and look of the attached reference picture; a new angle of the same scene."
     if people:
         p += (" It is about a real, named person: show the place, the objects or the event, never a face standing in"
               " for that person.")
     return p + " No text, no captions, no logos, no watermark."
+
+
+# 2026-12-15: ImageBot got "...cinematic and photorealistic: a beat." - a placeholder, not a shot - and refused. A rung
+# with nothing real to draw climbs instead of asking.
+PLACEHOLDER = re.compile(r"^\W*(a |the |this |one )?(beat|scene|shot|slot|span|section|picture|image|visual|placeholder|test|x)\W*$", re.I)
+MIN_WORDS = 4
+
+
+def usable(shot):
+    """-> why the description can't be sent, or "" when it is a real shot."""
+    t = str(shot or "").strip()
+    if not t: return "the beat has no visual description"
+    if PLACEHOLDER.match(t): return f'the description is a placeholder ("{t[:40]}")'
+    if len(re.findall(r"[A-Za-z]{2,}", t)) < MIN_WORDS: return f'the description is too short to draw ("{t[:60]}")'
+    return ""
 
 
 def _named_people(cfg, sec, shot):
@@ -65,6 +81,10 @@ def _named_people(cfg, sec, shot):
 
 def request(cfg, prompt, work, log, seed=None):
     """Send one prompt through the CLI. -> (path or None, why). Never raises."""
+    import os
+    if os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_allow_in_tests"):
+        # 2026-12-15: ladder tests walked into the real CLI and sent "a beat" to ImageBot. Tests never reach Grok Bot.
+        return None, "ImageBot is never called from tests"
     bridge = Path(cfg.get("imagebot_bridge") or BRIDGE)
     cli, node = bridge / "imagebot_request.mjs", str(cfg.get("imagebot_node") or NODE)
     if not cli.is_file():
@@ -125,6 +145,10 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
     cap = int(cfg.get("imagebot_max", 12))
     if made(job) >= cap:
         return None, f"{cap} ImageBot pictures already in this video (imagebot_max)"
+    bad = usable(shot)
+    if bad:
+        log(f"  {bid}: imagebot: skipped ({bad}); next rung")
+        return None, bad
     seed = Path(seed) if seed and Path(seed).is_file() else None
     from . import people
     text = people.policy_safe(prompt_for(shot, H > W, _named_people(cfg, sec, shot), seeded=bool(seed)))
@@ -132,6 +156,7 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
         from .made_with import note as _made; _made("imagebot" + (" + seed picture" if seed else ""), text)
     except Exception:
         pass
+    log(f"  {bid}: imagebot prompt: {text!r}" + (f" + seed {seed.name}" if seed else ""))   # the exact text sent
     raw, why = request(cfg, text, work, log, seed=seed)
     if not raw:
         log(f"  {bid}: imagebot: {why}; next rung")

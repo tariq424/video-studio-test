@@ -28,7 +28,8 @@ class ImageBotRung(unittest.TestCase):
         self.out = d / "ImageBot"; self.out.mkdir()
         self.job = d / "job"; (self.job / "build").mkdir(parents=True)
         self.cfg = {"imagebot_bridge": str(self.bridge), "imagebot_node": str(self.node), "imagebot_dir": str(self.out),
-                    "imagebot_timeout": 180}
+                    "imagebot_timeout": 180,
+                    "imagebot_allow_in_tests": True}   # subprocess is mocked in these tests
         self.logs = []
 
     def tearDown(self):
@@ -94,12 +95,12 @@ class ImageBotRung(unittest.TestCase):
         work = self.job / "build" / "b1" / "imagebot"
         with patch.object(imagebot_rung.subprocess, "run", side_effect=run), \
                 patch("studio.grok_rung._finish", side_effect=finish) as fin:
-            still, why = imagebot_rung.make(self.cfg, self.job, "b1", "a mug on a desk", work, self.logs.append, 1080, 1920)
+            still, why = imagebot_rung.make(self.cfg, self.job, "b1", "a white ceramic mug on an oak desk", work, self.logs.append, 1080, 1920)
         self.assertEqual(still, work / imagebot_rung.FIT)
         self.assertEqual(fin.call_args[0][5:7], (1080, 1920))
         self.assertEqual(imagebot_rung.made(self.job), 1)
         with patch.object(imagebot_rung.subprocess, "run") as run:
-            got, why = imagebot_rung.make(dict(self.cfg, imagebot_max=1), self.job, "b2", "x", self.job / "build" / "b2",
+            got, why = imagebot_rung.make(dict(self.cfg, imagebot_max=1), self.job, "b2", "a red truck on a dusty road", self.job / "build" / "b2",
                                           self.logs.append)
         run.assert_not_called(); self.assertIsNone(got); self.assertIn("imagebot_max", why)
 
@@ -113,6 +114,56 @@ class ImageBotRung(unittest.TestCase):
         self.assertIn("9:16", p); self.assertIn("attached reference picture", p); self.assertIn("never a face", p)
         self.assertIn("16:9", imagebot_rung.prompt_for("a mug", vertical=False))
         self.assertTrue(imagebot_rung._named_people({}, {}, "Jensen Huang walks in"))
+
+
+class PromptArrivesWhole(unittest.TestCase):
+    """2026-12-15: ImageBot got "...photorealistic: a beat." Placeholders never go out, tests never reach Grok Bot,
+    and a real description reaches the CLI byte for byte."""
+
+    TRICKY = 'A 1970s-era "Moon-shot" rocket\'s nose cone - lit at dusk & seen from below <low angle> | wide\nThe crew\'s gantry rises to the left.'
+
+    def test_placeholders_and_empty_descriptions_climb(self):
+        for shot in ("a beat", "beat", "", "  ", "The scene.", "x", "two words"):
+            with patch.object(imagebot_rung.subprocess, "run") as run:
+                got, why = imagebot_rung.make({"imagebot_allow_in_tests": True}, Path(tempfile.gettempdir()), "b", shot,
+                                              Path(tempfile.mkdtemp()), lambda m: None)
+            run.assert_not_called(); self.assertIsNone(got, shot); self.assertTrue(why)
+
+    def test_tests_never_reach_the_real_cli(self):
+        with patch.object(imagebot_rung.subprocess, "run") as run:
+            got, why = imagebot_rung.request({}, "a red truck on a dusty road", Path(tempfile.mkdtemp()), print)
+        run.assert_not_called(); self.assertIsNone(got); self.assertIn("tests", why)
+
+    def test_hyphens_quotes_apostrophes_and_newlines_reach_the_cli_unchanged(self):
+        node = Path(r"C:\Program Files\nodejs\node.exe")
+        if not node.is_file(): self.skipTest("Node not installed")
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); bridge = d / "bridge"; bridge.mkdir(); out = d / "ImageBot"; out.mkdir()
+            # a stand-in CLI: reads --prompt-file exactly as the real one does, writes it back, "makes" a picture
+            (bridge / "imagebot_request.mjs").write_text(r"""
+import fs from 'node:fs';
+const a = n => process.argv[process.argv.indexOf(n) + 1];
+const text = fs.readFileSync(a('--prompt-file'), 'utf8');
+fs.writeFileSync(process.env.ECHO_TO, text, 'utf8');
+const pic = process.env.PIC; fs.writeFileSync(pic, Buffer.alloc(4000, 1));
+process.stdout.write(JSON.stringify({ ok: true, path: pic, reply: pic }) + '\n');
+""", encoding="utf-8")
+            echo, pic = d / "echo.txt", out / "p.jpg"
+            cfg = {"imagebot_bridge": str(bridge), "imagebot_node": str(node), "imagebot_dir": str(out),
+                   "imagebot_allow_in_tests": True}
+            sent = imagebot_rung.prompt_for(self.TRICKY, vertical=False)
+            with patch.dict(os.environ, {"ECHO_TO": str(echo), "PIC": str(pic)}):
+                got, why = imagebot_rung.request(cfg, sent, d / "work", print)
+            self.assertEqual(got, pic, why)
+            self.assertEqual(echo.read_text(encoding="utf-8"), sent)
+            self.assertIn(self.TRICKY, echo.read_text(encoding="utf-8"))
+
+    def test_the_exact_prompt_is_logged(self):
+        logs = []
+        with patch.object(imagebot_rung, "request", return_value=(None, "no answer within 180 s")):
+            imagebot_rung.make({}, Path(tempfile.mkdtemp()), "b9", self.TRICKY, Path(tempfile.mkdtemp()), logs.append)
+        line = next(l for l in logs if "imagebot prompt:" in l)
+        self.assertIn(repr(imagebot_rung.prompt_for(self.TRICKY, False))[1:40], line)
 
 
 if __name__ == "__main__":
