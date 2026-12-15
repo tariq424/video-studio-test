@@ -236,7 +236,7 @@ def shots(job, bid, cfg, wg, log, payload):
 # a candidate (chosen), and Splice fits it to the beat (edit.start_apply: trimmed / held to the slot, narration untouched).
 LADDER_NAMES = {
     "blender": "STAGE atlas scene (three.js, drawn on this PC)", "threejs": "three.js 3D scene (drawn on this PC)",
-    "grok": "Grok clip or still (web)", "ai_image": "AI image services (Cloudflare, Bing ...)", "chatgpt_chain": "ChatGPT picture (web)",
+    "grok": "Grok clip or still (web)", "imagebot": "ImageBot picture (Grok Bot app)", "ai_image": "AI image services (Cloudflare, Bing ...)", "chatgpt_chain": "ChatGPT picture (web)",
     "meta_chain": "Meta picture / clip (web)", "cloud": "Cloud still (Cloudflare FLUX)", "stylized": "Stylized picture (woodcut / court sketch / editorial)",
     "unreal": "Unreal Engine scene (this PC)", "studio3d": "Studio3D model render (this PC)", "physics_react": "Physics scene (Rapier)",
     "physics": "Physics simulation", "marble": "Marble 3D world", "video": "A moment from the source video",
@@ -272,6 +272,7 @@ def ladder_options(job, kind, bid, cfg=None):
     for n in names:
         rid = {"wangp": "wangp_ladder", "stock": "stock_ladder"}.get(n, n)
         if n == "grok" and not cfg.get("grok_rung_on", True): continue
+        if n == "imagebot" and not cfg.get("imagebot_enabled", True): continue
         if n == "threejs" and not cfg.get("threejs_on", True): continue
         if n == "stylized" and not cfg.get("stylized_on", True): continue
         out.append(rid)

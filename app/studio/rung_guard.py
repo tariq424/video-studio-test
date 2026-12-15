@@ -37,7 +37,7 @@ FIXABLE = re.compile(r"(moov atom not found|invalid data found|error while decod
 NEVER_OFF = {"stock", "source", "illustration", "card"}
 # seconds one attempt of a rung may take before it is a runaway (a normal attempt takes well under half of this)
 BUDGET = {"source": 600, "stock": 900, "card": 0, "flow_batch": 300, "unreal": 480, "blender": 360, "motion": 300,
-          "hyperframes": 300, "threejs": 300, "physics": 300, "physics_react": 330, "studio3d": 420, "illustration": 240, "stylized": 300, "static_image": 180,
+          "hyperframes": 300, "threejs": 300, "physics": 300, "physics_react": 330, "studio3d": 420, "illustration": 240, "stylized": 300, "static_image": 180, "imagebot": 300,
           "ai_image": 420, "chatgpt_chain": 420, "meta_chain": 420, "cloud": 420, "video": 330, "asset_bible": 330, "wangp": 600,
           "local_i2v_own_frame": 480, "marble": 600}
 DEFAULT_BUDGET = 480

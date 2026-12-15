@@ -26,7 +26,7 @@ ANIMATE_WORDS = re.compile(
     r"route|map(s|ped)?|timeline|diagram|chart(s|ed)?|graph(s|ed)?|curve|axis|mechanism|how (it|they|this) works|"
     r"orbit(s|ing)?|gravity|momentum|velocity|acceleration|shock ?wave|chain reaction|cascade|domino|"
     r"molecule(s)?|atom(s)?|cell(s)?|germ(s)?|pathogen(s)?|epidemic|pandemic|contagio\w*|transmission)\b", re.I)
-AI_RUNGS = ("asset_bible", "flow_batch", "ai_image", "grok", "meta_chain", "chatgpt_chain", "static_image", "video", "cloud",
+AI_RUNGS = ("asset_bible", "flow_batch", "ai_image", "grok", "imagebot", "meta_chain", "chatgpt_chain", "static_image", "video", "cloud",
             "marble", "local_i2v_own_frame", "wangp")
 ANIM_RUNGS = ("physics_react", "blender", "threejs", "motion", "hyperframes", "studio3d", "physics", "unreal")
 

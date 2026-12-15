@@ -57,7 +57,10 @@ DEFAULTS = {
     "grok_video_max_per_video": 4,    # Grok video clips per output
     "video_seed_required": True,      # owner 2026-12-01: the video rung animates a seed picture (the beat's Flow picture), never text
     "grok_rung_on": True,             # 2026-12-06 owner: Grok clip (else still) right after the Flow batch, before stock (grok_rung.py)
-    "grok_clips_max": 12,             # Grok clips per explainer; Grok stills after that
+    "grok_clips_max": 12,
+    "imagebot_enabled": True,         # owner 2026-12-15: Grok Bot's ImageBot still right after the grok rung (imagebot_rung.py)
+    "imagebot_max": 12,               # ImageBot pictures per video (like grok_clips_max)
+    "imagebot_timeout": 180,          # hard limit per picture; a beat never waits longer (an "Allow once" click may be pending)             # Grok clips per explainer; Grok stills after that
     "voicestudio_num_step": 10,   # owner 2026-12-12 chose 10: same paragraph 84 s at 16 steps (4.3x real time) -> 43 s (2.3x)
     "grok_clip_timeout": 180,   # owner 2026-12-12: every clip that came back took <= 139 s (12-10..12-12); 300 s waits were dead time
     "grok_prebake_max_min": 10,   # owner 2026-12-12: was 40 (two prebakes cost 80 min of job 20261211_211751); Flow + stock + Cloudflare first

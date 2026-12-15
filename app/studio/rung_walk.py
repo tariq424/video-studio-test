@@ -477,7 +477,7 @@ def picture_attempt(ctx, img, label, name="flow_batch"):
     return _fire_picture(ctx, name, clip, img2 or img, why)
 
 
-TAGS = {"grok": "GENERATED · GROK"}   # the on-screen tag (and the altered-content disclosure) a rung's picture carries
+TAGS = {"grok": "GENERATED · GROK", "imagebot": "GENERATED · GROK"}   # the on-screen tag (and the altered-content disclosure) a rung's picture carries
 
 
 def _fire_picture(ctx, name, clip, img, why):
@@ -521,6 +521,7 @@ def _switched_off(name, cfg):
         "threejs": ("threejs_on", True, "threejs is off"),
         "physics_react": ("physics_react_on", True, "physics_react is off"),
         "grok": ("grok_rung_on", True, "the Grok rung is off"),
+        "imagebot": ("imagebot_enabled", True, "the ImageBot rung is off"),
     }
     if name == "video" and not cfg.get("meta_video_on", True) and not cfg.get("flow_on", False):
         return "skipped", "no video provider is on"
