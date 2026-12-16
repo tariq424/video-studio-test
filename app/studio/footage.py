@@ -137,7 +137,7 @@ def _people_from_prose(text):
     """Names written into a query or a narration line: "Prime Minister Hale", "Donald Trump". Places stay places."""
     names = [m.group(0) for m in _TITLE_NAME.finditer(text or "")]
     # 2026-12-16: "Paolo Di Lazzaro" came out as "Paolo Di" - a particle (Di, De, Van, von ...) keeps the next word
-    for m in re.finditer(r"\b([A-Z][a-z]+)\s+((?:(?:[Dd]i|[Dd]e|[Dd]a|[Dd]el|[Dd]ella|[Dd]os|[Vv]an|[Vv]on|[Dd]er|[Dd]en|[Ll]e|[Ll]a|[Dd]u|[Bb]in|[Ii]bn|[Aa]l|[Ee]l|[Tt]er|Mac)\s+){0,2}[A-Z][a-z]+)\b",
+    for m in re.finditer(r"\b([A-Z][a-z]+(?:-[A-Z][a-z]+)?)\s+((?:(?:[Dd]i|[Dd]e|[Dd]a|[Dd]el|[Dd]ella|[Dd]os|[Vv]an|[Vv]on|[Dd]er|[Dd]en|[Ll]e|[Ll]a|[Dd]u|[Bb]in|[Ii]bn|[Aa]l|[Ee]l|[Tt]er|Mac)\s+){0,2}[A-Z][a-z]+(?:-[A-Z][a-z]+)?)\b",
                          text or ""):
         phrase = f"{m.group(1)} {m.group(2)}"
         last = m.group(2).split()[-1]

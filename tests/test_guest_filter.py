@@ -63,7 +63,7 @@ def test_namesake_scholar_kept_bare_surname_dropped():
 def test_title_keeps_hyphenated_names(tmp_path):
     job = _job(tmp_path, [], "Big Talk - Jean-Luc Picard | Anna Smith-Jones")
     sp = media_plan.source_speakers(job)
-    assert "Jean-Luc Picard" in sp or not any("Jean" == n for n in sp)
+    assert "Jean-Luc Picard" in sp
     assert not any(n in ("Smith", "Jones", "Luc Picard") for n in sp)
 
 
@@ -72,3 +72,8 @@ def test_cited_keynote_speaker_is_not_a_source_speaker(tmp_path):
                           {"appearance": "Ann Lee", "role": "presenter of this video"}], "Talk")
     sp = media_plan.source_speakers(job)
     assert "Klaus Schwab" not in sp and "Ann Lee" in sp
+
+
+def test_hyphenated_names_in_prose():
+    got = footage._people_from_prose("Jean-Luc Picard met Anna Smith-Jones.")
+    assert "Jean-Luc Picard" in got and "Anna Smith-Jones" in got
