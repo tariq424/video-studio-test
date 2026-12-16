@@ -144,7 +144,7 @@ DEFAULTS = {
     "beat_clips": True,               # owner 2026-12-08: pieces = whole shots (beat clips), kept after the FFmpeg join for repairs
     "seam_variety": True,
     "music_exchange": True,   # owner 2026-12-11: music asked of Koda (Gemini desktop app) in one batch per job, like stock
-    "music_wait_min": 5,      # at mixing time, wait at most this long for Koda's tracks still in flight, then the library
+    "music_wait_min": 0,      # 2026-12-16 Grok: never wait - Koda's track if delivered by mix time, else the library at once
     "stock_exchange": True,   # owner 2026-12-10: beats stock could not fill go to Muse in one batch per job (claude-exchange)
     "claude_exchange_dir": "F:/code/claude-exchange",
     "ai_renditions_of_people": True,   # owner 2026-12-10: AI pictures of real/known people are fine (\"i like this rendition\") within YouTube rules: policy_safe prompt, GENERATED tag, altered-content disclosure; supersedes 12-04/12-07 "never lookalikes"

@@ -197,10 +197,18 @@ def _send_plan_batch(j, cfg, log):
         threading.Thread(target=stock_exchange.send_plan, args=(cfg, j.dir, log), daemon=True).start()
     except Exception as e_:
         log(f"Stock requests not sent ({str(e_)[:100]})")
-    try:   # owner 2026-12-11: the music too - one batch to Koda (Gemini desktop app), planned now, mixed at the end
+    _send_music(j, cfg, log)   # owner 2026-12-11: the music too (already asked at script time; each video is asked once)
+
+
+def _send_music(j, cfg, log, kinds=("long", "short")):
+    """Koda's music asks for these videos, in the background. Grok 12-16: filed as soon as each script is written (not after
+    the plan stage), so her tracks have the whole job to arrive; music_exchange.send asks each video once. Never raises."""
+    try:
         from . import music_exchange
         vids = {}
-        for kind, p in (("long", j.plan()), ("short", j.short_plan())):
+        for kind in kinds:
+            try: p = j.plan() if kind == "long" else j.short_plan()
+            except Exception: p = None
             if p and p.get("sections"):
                 vids[kind] = (p.get("title") or "") + ": " + " ".join(str(x.get("vo") or "") for x in p["sections"])[:3000]
         if cfg.get("music_long", True) is False: vids.pop("long", None)
@@ -1213,6 +1221,7 @@ class Studio:
                 release_gpu()
                 j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); finish_partial(j, cfg, log); return
             d = j.state.get("done", []); d.append(st); j.save(done=d)
+            if st in ("script", "short_script"): _send_music(j, cfg, log, ("long",) if st == "script" else ("short",))
         try:   # owner 2026-12-05: every beat of every finished video scanned for the bugs already fixed once (beat_smoke.CATALOG)
             from . import beat_smoke
             smoke = {}

@@ -27,3 +27,23 @@ def test_nothing_to_make_never_switches_off_a_rung_that_fired():
     g = rung_guard.Guard()
     g.record("motion", True, "", 30.0)
     for _ in range(3): assert g.record("motion", False, "no drawing fits (motion is not a motion-rung template)", 5.0) is None
+
+
+def test_music_never_waits_by_default():
+    from app.studio import config
+    assert config.DEFAULTS["music_wait_min"] == 0
+
+
+def test_music_asked_when_each_script_is_written(monkeypatch):
+    import threading
+    from app.studio import pipeline, music_exchange
+    sent = []
+    monkeypatch.setattr(music_exchange, "send", lambda cfg, job, vids, log: sent.append(sorted(vids)))
+    class J:
+        dir = "x"
+        def plan(self): return {"title": "T", "sections": [{"vo": "a"}]}
+        def short_plan(self): return {"title": "S", "sections": [{"vo": "b"}]}
+    monkeypatch.setattr(threading, "Thread", lambda target, args, daemon: type("T", (), {"start": lambda s: target(*args)})())
+    pipeline._send_music(J(), {}, print, ("long",))
+    pipeline._send_music(J(), {}, print, ("short",))
+    assert sent == [["long"], ["short"]]

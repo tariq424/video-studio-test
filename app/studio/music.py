@@ -198,7 +198,7 @@ def from_koda(cfg, mp4, kind, log):
     from . import music_exchange as mx
     job = mx.job_of(mp4) if kind else None
     if not job or not mx.on(cfg): return None, None, None, None
-    got, wait = {}, float(cfg.get("music_wait_min", 5)) * 60
+    got, wait = {}, float(cfg.get("music_wait_min", 0)) * 60
     for part in ("hook", "bed"):
         t0 = time.time()
         r = mx.ready(cfg, job, f"{kind}_{part}", log, wait=wait)
