@@ -102,3 +102,54 @@ class Folded1216(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
             (Path(d) / "plan.json").write_text(json.dumps({"sections": [{"visuals_folded": {"s0_1": "s0_0", "s0_3": "s0_2"}}]}), encoding="utf-8")
             self.assertEqual(conveyor.children_of(d, "s0_0"), ["s0_1"])
+
+
+class Inventory1216(unittest.TestCase):
+    """Grok spec 12-16 item 1: one inventory per job; nothing judged twice; deliveries in within seconds."""
+
+    def _job(self, d):
+        job = Path(d) / "20261216_000001"; (job / "build" / "conveyor_flow").mkdir(parents=True)
+        (job / "state.json").write_text("{}", encoding="utf-8")
+        return job
+
+    def test_sync_reads_flow_and_koda_files(self):
+        from app.studio import inventory
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            job = self._job(d); (job / "build" / "conveyor_flow" / "s0_2.jpg").write_bytes(b"x")
+            clip = job / "assets" / "long_s0_4_stock.mp4"; clip.parent.mkdir(); clip.write_bytes(b"x")
+            led = {"requests": {"r1": {"beat": "s0_4", "target_path": str(clip), "query": "hummingbird hovering"},
+                                "r2": {"beat": "s0_6", "target_path": str(job / "assets" / "missing.mp4")}}}
+            (job / "build" / "stock_exchange.json").write_text(json.dumps(led), encoding="utf-8")
+            self.assertEqual(inventory.sync(job), 2)
+            self.assertEqual(inventory.sync(job), 0)   # idempotent
+            self.assertEqual([e["kind"] for e in inventory.for_beat(job, "s0_4")], ["koda_clip"])
+            self.assertTrue((job / "build" / inventory.FILE).is_file())
+            inventory.forget(job)
+
+    def test_a_candidate_is_judged_once(self):
+        import time
+        from app.studio import conveyor, inventory
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            job = self._job(d); img = job / "build" / "conveyor_flow" / "s0_2.jpg"; img.write_bytes(b"x")
+            calls = []
+            def fake(cfg, image, prompt, timeout): calls.append(1); return '{"score": 2, "seen": "a hummingbird at a feeder"}'
+            with mock.patch.object(conveyor, "_vision", fake):
+                a = conveyor.check({}, img, "a line", "a shot", time.time() + 60, True, lambda *x: None)
+                m = {}
+                b = conveyor.check({}, img, "a line", "a shot", time.time() + 60, True, lambda *x: None, meta=m)
+                conveyor.check({}, img, "another line", "a shot", time.time() + 60, True, lambda *x: None)
+            self.assertEqual(a, b); self.assertEqual(len(calls), 2); self.assertEqual(m.get("score"), 2)
+            inventory.forget(job)
+
+    def test_watch_ingests_a_delivery_within_seconds(self):
+        import time, threading
+        from app.studio import inventory
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            job = self._job(d); ev = threading.Event()
+            t = inventory.watch(job, ev.is_set, every=0.1)
+            (job / "build" / "conveyor_flow" / "s1_0.jpg").write_bytes(b"x")
+            deadline = time.time() + 3
+            while time.time() < deadline and not inventory.for_beat(job, "s1_0"): time.sleep(0.05)
+            ev.set(); t.join(2)
+            self.assertTrue(inventory.for_beat(job, "s1_0"))
+            inventory.forget(job)
