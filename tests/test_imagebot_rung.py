@@ -27,7 +27,8 @@ class ImageBotRung(unittest.TestCase):
         self.node = d / "node.exe"; self.node.write_bytes(b"x")
         self.out = d / "ImageBot"; self.out.mkdir()
         self.job = d / "job"; (self.job / "build").mkdir(parents=True)
-        self.cfg = {"imagebot_bridge": str(self.bridge), "imagebot_node": str(self.node), "imagebot_dir": str(self.out),
+        p = patch.object(imagebot_rung, "CLIENT", self.bridge); p.start(); self.addCleanup(p.stop)
+        self.cfg = {"imagebot_node": str(self.node), "imagebot_dir": str(self.out),
                     "imagebot_timeout": 180,
                     "imagebot_allow_in_tests": True}   # subprocess is mocked in these tests
         self.logs = []
@@ -149,10 +150,10 @@ const pic = process.env.PIC; fs.writeFileSync(pic, Buffer.alloc(4000, 1));
 process.stdout.write(JSON.stringify({ ok: true, path: pic, reply: pic }) + '\n');
 """, encoding="utf-8")
             echo, pic = d / "echo.txt", out / "p.jpg"
-            cfg = {"imagebot_bridge": str(bridge), "imagebot_node": str(node), "imagebot_dir": str(out),
-                   "imagebot_allow_in_tests": True}
+            cfg = {"imagebot_node": str(node), "imagebot_dir": str(out), "imagebot_allow_in_tests": True}
             sent = imagebot_rung.prompt_for(self.TRICKY, vertical=False)
-            with patch.dict(os.environ, {"ECHO_TO": str(echo), "PIC": str(pic)}):
+            with patch.dict(os.environ, {"ECHO_TO": str(echo), "PIC": str(pic)}), \
+                    patch.object(imagebot_rung, "CLIENT", bridge):
                 got, why = imagebot_rung.request(cfg, sent, d / "work", print)
             self.assertEqual(got, pic, why)
             # bytes, not text mode: text mode would hide a "\n" -> "\r\n" change made on the way
@@ -166,6 +167,76 @@ process.stdout.write(JSON.stringify({ ok: true, path: pic, reply: pic }) + '\n')
             imagebot_rung.make({}, Path(tempfile.mkdtemp()), "b9", self.TRICKY, Path(tempfile.mkdtemp()), logs.append)
         line = next(l for l in logs if "imagebot prompt:" in l)
         self.assertIn(repr(imagebot_rung.prompt_for(self.TRICKY, False))[1:40], line)
+
+
+NODE = Path(imagebot_rung.NODE)
+
+
+class OwnClient(unittest.TestCase):
+    """Owner 2026-12-15: Video Studio has its OWN ImageBot client in this repo, nothing shared with the grok-bridge."""
+
+    def test_the_client_lives_in_this_repo(self):
+        repo = Path(__file__).resolve().parents[1]
+        self.assertEqual(imagebot_rung.CLIENT, repo / "app" / "studio" / "imagebot_js")
+        for f in ("imagebot_request.mjs", "grok_cdp.mjs"):
+            text = (imagebot_rung.CLIENT / f).read_text(encoding="utf-8")
+            self.assertNotIn("grok-bridge\\", text.replace("/", "\\").split("Taken from")[0])   # no path into the bridge
+        req = (imagebot_rung.CLIENT / "imagebot_request.mjs").read_text(encoding="utf-8")
+        self.assertIn("'grok_cdp.mjs'", req)
+
+    def test_the_driver_never_starts_or_kills_grok_bot(self):
+        drv = (imagebot_rung.CLIENT / "grok_cdp.mjs").read_text(encoding="utf-8")
+        for bad in ("taskkill", "spawn(", "child_process", "winctl"):
+            self.assertNotIn(bad, drv)
+
+    @unittest.skipUnless(NODE.is_file(), "node not installed")
+    def test_run_with_a_mocked_page(self):
+        """run() with a stand-in driver: the picture is saved under studio, the attach line is added, the lock is freed."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            script = d / "t.mjs"
+            script.write_text(r"""
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [cli, out, lock] = process.argv.slice(2);
+const m = await import(pathToFileURL(cli).href);
+let sent = null;
+const grok = {
+  exclusive: fn => fn(),
+  sendMessage: async (text, o) => { sent = { text, bot: o.bot }; return { afterIndex: 0 }; },
+  replyImages: async () => [{ src: 'x' }],
+  saveImages: async dir => { fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, 'image-1-1.jpg');
+                             fs.writeFileSync(f, Buffer.alloc(3000, 1)); return [{ file: f }]; },
+  waitForReply: async () => ({ messages: [{ kind: 'bot', text: 'Here it is.' }] }),
+  fullStatus: async () => ({}),
+};
+const r = await m.run({ prompt: 'A red "mug" - on a desk\nat dawn', grok, portCheck: async () => true, lock,
+                        outDir: path.join(out, 'studio', 'run1') });
+process.stdout.write(JSON.stringify({ r, sent, lockLeft: fs.existsSync(lock), root: m.ROOT }) + '\n');
+""", encoding="utf-8")
+            res = subprocess.run([str(NODE), str(script), str(imagebot_rung.CLIENT / "imagebot_request.mjs"),
+                                  str(d / "ImageBot"), str(d / "ImageBot" / ".imagebot.lock")],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=60)
+            out = json.loads(res.stdout.strip().splitlines()[-1])
+            self.assertTrue(out["r"]["ok"], out)
+            self.assertTrue(Path(out["r"]["path"]).is_file())
+            self.assertEqual(out["sent"]["bot"], "ImageBot")
+            self.assertTrue(out["sent"]["text"].startswith('A red "mug" - on a desk\nat dawn'))
+            self.assertIn("Attach the image to your reply.", out["sent"]["text"])
+            self.assertFalse(out["lockLeft"])
+            self.assertTrue(out["root"].lower().endswith("imagebot\\studio"), out["root"])
+
+    @unittest.skipUnless(NODE.is_file(), "node not installed")
+    def test_no_debug_port_means_no_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            pf = Path(d) / "p.txt"; pf.write_text("a red mug on a desk at dawn", encoding="utf-8")
+            res = subprocess.run([str(NODE), str(imagebot_rung.CLIENT / "imagebot_request.mjs"), "--prompt-file", str(pf),
+                                  "--wait", "20"], capture_output=True, text=True, encoding="utf-8", timeout=60,
+                                 env=dict(os.environ, GROK_CDP_PORT="1", IMAGEBOT_BASE=d))
+            out = json.loads(res.stdout.strip().splitlines()[-1])
+            self.assertFalse(out["ok"]); self.assertIn("not restarting", out["reason"])
+            self.assertFalse((Path(d) / ".imagebot.lock").exists())
 
 
 if __name__ == "__main__":

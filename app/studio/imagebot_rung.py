@@ -1,26 +1,27 @@
 """ImageBot rung (owner 2026-12-15): a still from the "ImageBot" bot in the Grok Bot desktop app, right after the grok rung.
 
-ImageBot makes a picture with Grok Imagine and attaches it to its reply; the bridge saves it and the CLI returns its path.
-Video Studio reaches it through the local grok-bridge with a small Node CLI that sits beside the bridge:
+ImageBot makes a picture with Grok Imagine and attaches it to its reply; Video Studio's own Node client saves it and
+returns its path. The client lives in THIS repo (app/studio/imagebot_js; owner 2026-12-15: each codebase has its own
+ImageBot, nothing shared with the grok-bridge or Video Factory):
 
-    node <imagebot_bridge>\\imagebot_request.mjs --prompt-file <txt> --wait <s> [--file <seed picture>]
+    node app/studio/imagebot_js/imagebot_request.mjs --prompt-file <txt> --wait <s> [--file <seed picture>]
       -> one JSON line {ok, path, reply, reason?, seconds}
 
 The CLI never restarts Grok Bot (it answers "not reachable" when the debug port 9333 is closed) and takes a lock file, so
 Video Studio and Video Factory never drive the one app window at the same time; here a process lock serializes our calls too.
 
 Beats never wait: a hard timeout (imagebot_timeout, 180 s). A timeout, no path, a missing/old file or a failed fit returns
-nothing and the ladder climbs, logged like any other rung. Since 2026-12-15 the shared bridge CLI (Video Factory's session
-wrote it) pulls the picture out of the chat into F:\\ImageBot\\<run-id>\\ (G:\\ImageBot without F:), so no "Allow once" click
-is needed; its JSON "sent" (the exact text ImageBot got) is logged. Tests never run the real CLI (PYTEST_CURRENT_TEST).
+nothing and the ladder climbs, logged like any other rung. The client pulls the picture out of the chat into
+F:\\ImageBot\\studio\\<run-id>\\ (G:\\ImageBot\\studio without F:), so no "Allow once" click is needed; its JSON "sent"
+(the exact text ImageBot got) is logged. Tests never run the real CLI (PYTEST_CURRENT_TEST).
 
 The prompt: the beat's written shot (grok_rung.shot), the video's shape (16:9 / 9:16), and the beat's Asset Bible picture
 attached as the look to keep (the grok rung's seed; never a character seed). A beat about a named real person asks for the
 setting and objects, never a face standing in for them. Fit like the grok rung: Real-ESRGAN, else Lanczos, over a blurred
 fill, never stretched (grok_rung._finish).
 
-Settings: imagebot_enabled (true), imagebot_max (12 pictures per video), imagebot_timeout (180), imagebot_bridge,
-imagebot_node, imagebot_dir (F:\\ImageBot).
+Settings: imagebot_enabled (true), imagebot_max (12 pictures per video), imagebot_timeout (180), imagebot_node,
+imagebot_dir (F:\\ImageBot).
 """
 import json
 import re
@@ -30,10 +31,10 @@ import threading
 import time
 from pathlib import Path
 
-BRIDGE = r"G:\C_offload\Users\Tarri\mcp\grok-bridge"
+CLIENT = Path(__file__).resolve().parent / "imagebot_js"   # Video Studio's own ImageBot client
 NODE = r"C:\Program Files\nodejs\node.exe"
 OUT_DIR = r"F:\ImageBot"
-FALLBACK_DIR = r"G:\ImageBot"   # the bridge CLI's folder when F: is missing
+FALLBACK_DIR = r"G:\ImageBot"   # the client's folder when F: is missing
 _LOCK = threading.Lock()   # one request at a time: the bridge drives a single app window (never waited on)
 FIT = "imagebot_fit.jpg"
 
@@ -87,8 +88,7 @@ def request(cfg, prompt, work, log, seed=None):
     if os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_allow_in_tests"):
         # 2026-12-15: ladder tests walked into the real CLI and sent "a beat" to ImageBot. Tests never reach Grok Bot.
         return None, "ImageBot is never called from tests"
-    bridge = Path(cfg.get("imagebot_bridge") or BRIDGE)
-    cli, node = bridge / "imagebot_request.mjs", str(cfg.get("imagebot_node") or NODE)
+    cli, node = CLIENT / "imagebot_request.mjs", str(cfg.get("imagebot_node") or NODE)
     if not cli.is_file():
         return None, f"ImageBot CLI not found ({cli})"
     if not Path(node).is_file():
@@ -106,7 +106,7 @@ def request(cfg, prompt, work, log, seed=None):
     if not _LOCK.acquire(blocking=False):
         return None, "ImageBot is busy with another beat"
     try:
-        r = subprocess.run(cmd, cwd=str(bridge), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        r = subprocess.run(cmd, cwd=str(CLIENT), capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=limit + 15, env=_env(), creationflags=flags)
     except subprocess.TimeoutExpired:
         return None, f"no answer within {limit} s"
@@ -124,7 +124,7 @@ def request(cfg, prompt, work, log, seed=None):
     if res.get("sent") and res["sent"] != prompt:
         log(f"    imagebot: ImageBot was sent: {res['sent']!r}")   # the CLI adds its own attach-the-image line
     p = Path(str(res.get("path") or ""))
-    # F:\ImageBot\<run-id>\image-<row>-<n>.<ext>, or G:\ImageBot when F: is missing (the shared bridge CLI, 2026-12-15)
+    # F:\ImageBot\studio\<run-id>\image-<row>-<n>.<ext>, or G:\ImageBot\studio when F: is missing
     roots = [str(cfg.get("imagebot_dir") or OUT_DIR), *([] if cfg.get("imagebot_dir") else [FALLBACK_DIR])]
     if not any(re.match(re.escape(r.rstrip("\\/").lower()) + r"[\\/]", str(p).lower()) for r in roots):
         return None, f"the reply names a file outside {' / '.join(roots)}: {p}"
