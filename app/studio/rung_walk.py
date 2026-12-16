@@ -389,10 +389,10 @@ def _qa_image(ctx, img):
         # (~28 min a video). The local Ollama vision model that vets stock clips checks it instead.
         cfg = dict(cfg, qa_provider="local", image_qa=True)
     if not img or not qa_available(cfg):
-        return False, "picture was not checked against the subject"
+        return False, "picture was not checked against the subject" + ("" if img else " (no picture)")
     good, issue = qa.check(cfg, img, ctx.get("prompt") or "")
-    if str(issue or "").startswith("qa-"):
-        return False, "picture was not checked against the subject"
+    if str(issue or "").startswith("qa-"):   # 12-16: say WHY the check failed (job 141425 b1 lost 1 min with no reason)
+        return False, f"picture was not checked against the subject ({str(issue)[:100]})"
     if not good:
         return False, issue or "picture does not match the subject"
     return True, ""

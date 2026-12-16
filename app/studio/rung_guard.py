@@ -71,6 +71,9 @@ def norm(why):
     return re.sub(r"\s+", " ", s).strip()[:90]
 
 
+# a rung that has nothing to work with on this kind of beat (not a breakdown): 2 identical ones switch it off
+NOFIT = re.compile(r"^no (?:physical motion|drawing fits|3d model|model) |\bto model\b|not a motion-rung template", re.I)
+
 class Guard:
     def __init__(self):
         self.lock = threading.Lock()
@@ -121,6 +124,10 @@ class Guard:
                 reason = f"{n} runaways (each stopped at its time budget)"
             elif SYSTEMIC.search(str(why or "")) and n >= 2:
                 reason = f"{n} identical setup failures: {str(why)[:100]}"
+            elif NOFIT.search(str(why or "")) and n >= 2 and not self.fired[name]:
+                # Grok 12-16 (job 141425: physics "no physical motion to model" 4 times before it switched off): the SAME
+                # "nothing here for this rung" reason twice, and the rung never fired this job
+                reason = f"{n} identical 'nothing to make' failures and no success this job: {str(why)[:100]}"
             elif n >= 4 and not self.fired[name]:
                 reason = f"{n} identical failures and no success this job: {str(why)[:100]}"
             elif self.fail_secs[name] >= SPIN_SECS and not self.fired[name]:
