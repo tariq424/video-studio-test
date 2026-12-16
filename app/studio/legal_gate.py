@@ -111,10 +111,21 @@ def _atlas(cfg, pub, log):
     return go
 
 
+def _on_screen(data):
+    """Every picture the timeline already shows (a beat's own shots and earlier fills). A fill must not bring one back."""
+    out = set()
+    for b in data.get("beats") or []:
+        for bg in b.get("bgs") or []:
+            for x in (bg.get("src"), bg.get("still")):
+                if x: out.add(str(x))
+    return out
+
+
 def _fill(b, a, n, pool, used, pub, probe, atlas=None):
     """A picture from the pool for [a, a+n) of beat b, else (only with nothing at all to show) a headline card.
-    Order: this beat's own unused picture (its Flow picture first) -> an unused picture matching what is said -> a matching
-    one again -> any unused picture -> any picture. A card is the absolute last resort (owner 2026-12-07)."""
+    Order: this beat's own unused picture (its Flow picture first) -> an unused picture matching what is said -> any unused
+    picture -> this beat's own picture again. Never a picture another beat already shows (2026-12-16). A card is the absolute
+    last resort (owner 2026-12-07)."""
     from . import short_variety as sv
     said = {sv._stem(w) for w in sv._words([w[0] for w in _said(b, a, a + n)])}
     fresh = lambda it: sv._dest(it, pub) not in used
@@ -122,7 +133,10 @@ def _fill(b, a, n, pool, used, pub, probe, atlas=None):
     fits = [it for it in pool if it["words"] & said]
     mine = [it for it in pool if it.get("beat") is not None and it.get("beat") == b.get("id")]
     best = None
-    for group in ([it for it in mine if fresh(it)], [it for it in fits if fresh(it)], fits, [it for it in pool if fresh(it)], mine, pool):
+    # 2026-12-16 (job 20261215_232549, smoke "same-picture" on Short b2-b5): another beat's picture is used only while it is
+    # fresh. A picture already on screen elsewhere is never pulled in again - this beat's own picture repeats (it gets a new
+    # move), else a STAGE pattern / headline. Old order also tried `fits` and `pool` again with no freshness check.
+    for group in ([it for it in mine if fresh(it)], [it for it in fits if fresh(it)], [it for it in pool if fresh(it)], mine):
         if group:
             best = max(group, key=score); break
     if best is None:
@@ -276,7 +290,7 @@ def refill_cards(data, pub, job, log=print, done=None, probe=None, pool=None, at
         try: pool += _extra_pool(data, job, pub)
         except Exception as x: log(f"  legal gate: own pictures not pooled ({str(x)[:100]})")
     if not pool and not atlas: return 0
-    used = {bg.get("src") for b in data.get("beats") or [] for bg in b.get("bgs") or [] if bg.get("legal_fill") and bg.get("src")}
+    used = _on_screen(data)
     n, beats = 0, []
     for b, i in cards:
         bgs = b["bgs"]; a = float(bgs[i].get("from") or 0)
@@ -317,7 +331,7 @@ def enforce(data, pub, job, cfg, log=print, done=None, probe=None):
     cap = float(cfg.get("legal_clip_max") or 4.0)
     runtime = sum(float(b.get("dur") or 0) for b in data.get("beats") or [])
     budget = float(cfg.get("legal_third_party_share") or 0.15) * runtime
-    pool, cut, used = None, 0.0, {bg.get("src") for b in data.get("beats") or [] for bg in b.get("bgs") or [] if bg.get("legal_fill")}
+    pool, cut, used = None, 0.0, _on_screen(data)
     for b in data.get("beats") or []:
         bgs = b.get("bgs") or []
         blinks = _drop_blinks(bgs, b)
