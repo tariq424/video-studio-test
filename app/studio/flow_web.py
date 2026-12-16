@@ -311,14 +311,16 @@ WALKTHROUGH = "#home-walkthrough-step-text"
 
 
 def dismiss_walkthrough(page):
-    """Flow's home walkthrough overlay, if shown: Escape, then a Skip / Close / Got it button inside the overlay. -> bool."""
+    """Flow's home walkthrough overlay, if shown: Escape, then a Skip / Close / Got it button inside the walkthrough's OWN
+    overlay pane (Grok 12-16: Flow's menus and dialogs share .cdk-overlay-container; never press their buttons). -> bool."""
     if not _seen(page, WALKTHROUGH, 600): return False
     try: page.keyboard.press("Escape"); page.wait_for_timeout(800)
     except Exception: pass
     if not _seen(page, WALKTHROUGH, 400): return True
-    for name in ("skip", "close", "got it", "done", "dismiss"):
+    pane = page.locator(WALKTHROUGH).first.locator("xpath=ancestor::*[contains(@class,'cdk-overlay-pane')][1]")
+    for name in ("skip", "close", "got it", "dismiss"):
         try:
-            b = page.locator(".cdk-overlay-container").get_by_role("button", name=re.compile(name, re.I)).first
+            b = pane.get_by_role("button", name=re.compile(rf"^\W*{name}\b", re.I)).first
             if b.count() and b.is_visible(timeout=400):
                 b.click(timeout=3000); page.wait_for_timeout(800)
                 if not _seen(page, WALKTHROUGH, 400): return True

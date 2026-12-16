@@ -146,7 +146,7 @@ def repair(job, cfg, log=print, stop=lambda: False):
                     log(f"  smoke repair {bid} ({eid}): {Path(item['src']).name} ({item['kind']}) with a camera move")
                 if len(batch) > had: done.append(bid)
             if batch:
-                wait = float(cfg.get("smoke_repair_gpu_wait_s", 1800))   # Grok 12-16: never wait on the GPU for ever
+                wait = float(cfg.get("smoke_repair_gpu_wait_s", 300))   # Grok 12-16: on the job's critical path - a short wait only
                 with gpu_lock.holder(desc=f"smoke-repair:{job.name}:{len(batch)} beat(s)", timeout=wait):
                     edit.apply_batch(job, batch, cfg, log)
                 left = beat_smoke.scan(mp4, json.loads(tj.read_text(encoding="utf-8")), log, only=set(done))

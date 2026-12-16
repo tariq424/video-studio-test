@@ -69,3 +69,21 @@ def test_press_without_walkthrough_still_clicks():
         def click(self, timeout=0): self.clicked = True
     loc = Loc()
     assert fw.press(Page("https://labs.google/fx/tools/flow"), loc) == "click" and loc.clicked
+
+
+def test_walkthrough_escape_first_never_touches_other_buttons():
+    pressed = []
+    class Loc:
+        def __init__(self, page): self.page = page
+        @property
+        def first(self): return self
+        def is_visible(self, timeout=0): return self.page.shown
+        def locator(self, *_a): raise AssertionError("no button search when Escape worked")
+    class Kb:
+        def __init__(self, page): self.page = page
+        def press(self, key): pressed.append(key); self.page.shown = False
+    class P(Page):
+        shown = True
+        def __init__(self): super().__init__("https://labs.google/fx/tools/flow"); self.keyboard = Kb(self)
+        def locator(self, *_a, **_k): return Loc(self)
+    assert fw.dismiss_walkthrough(P()) is True and pressed == ["Escape"]
