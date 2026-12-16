@@ -195,3 +195,19 @@ def test_credit_rule_never_invents_an_episode():
     from studio import writer
     assert "never mention an episode" in writer.credit_rule({"title": "Fascinating Hummingbirds"})
     assert "credit C" in writer.credit_rule({"title": "T", "channel": "C", "webpage_url": "https://youtu.be/1"})
+
+
+def test_rebuild_descriptions_for_an_own_source_job(tmp_path):
+    from studio import source_visuals as sv
+    j = tmp_path / "j"; (j / "src").mkdir(parents=True); (j / "output").mkdir()
+    (j / "src" / "meta.json").write_text(json.dumps({"title": "Fascinating Hummingbirds", "channel": "", "webpage_url": ""}), encoding="utf-8")
+    para = ("Hummingbirds are extreme flyers. In this condensed explainer based on the episode 'Fascinating Hummingbirds' by the "
+            "host, we cover wings and torpor.")
+    (j / "output" / "youtube_description.txt").write_text(f"{para}\n\n0:00 A\n\nSource: \"Fascinating Hummingbirds\" \u2014 \n\n\nPexels\n", encoding="utf-8")
+    (j / "output" / "youtube_short_description.txt").write_text("T\n\nShort text.\n\nSummarized from: Fascinating Hummingbirds\n\n#Shorts", encoding="utf-8")
+    done = sv.rebuild_descriptions({}, j, log=lambda *a: None, llm=lambda ln, rule: "Hummingbirds are extreme flyers; we cover wings and torpor.")
+    long = (j / "output" / "youtube_description.txt").read_text(encoding="utf-8")
+    short = (j / "output" / "youtube_short_description.txt").read_text(encoding="utf-8")
+    assert "Source:" not in long and "episode" not in long and "0:00 A" in long and "Pexels" in long
+    assert "Summarized from" not in short and "#Shorts" in short
+    assert set(done) == {"youtube_description.txt", "youtube_short_description.txt"}

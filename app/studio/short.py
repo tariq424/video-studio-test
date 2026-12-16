@@ -104,7 +104,7 @@ For each beat also give:
 COVERAGE: if the notes run out of substantive points before {words} words, stop there and set "covered": true (a shorter Short
 beats padding); otherwise write the full length and set "covered": false.
 Also give "title" (max 60 chars, YouTube title), "tag" (max 28 chars, small label shown at the top, e.g. "MOONSHOTS #293 · CONDENSED"),
-"description" (2-3 sentences for YouTube that credit {channel} and the original), and "source_spoken": how a narrator would
+"description" (2-3 sentences for YouTube: {credit_rule}), and "source_spoken": how a narrator would
 name the source in a sentence, e.g. "the Moonshots podcast, episode two ninety-three" or "a briefing on battery recycling". Never name a tool that made the source (NotebookLM, an AI voice): it is the owner's own work.
 
 Reply with ONLY JSON:
@@ -309,7 +309,8 @@ def write_short(cfg, meta, transcript, secs, mode, long_title, log, stop, srcdir
                                                  "it has run away; tell the story once, completely, without repeating it")
             # over the guide is accepted (owner, 2026-11-07: complete beats over a 3:00 squeeze; past 3:00 YouTube lists a normal video)
             # shorter than the target, or a little over it: accepted as written (no padding, no trimming)
-        prompt = SHORT.format(secs=int(secs), words=words, wmax=wmax if not smoke else int(words * hi), title=title, channel=channel, notes=notes[:24000], nb=nb, audience=audience_line(cfg),
+        from .writer import credit_rule
+        prompt = SHORT.format(credit_rule=credit_rule(meta).replace("the original episode", "the original"), secs=int(secs), words=words, wmax=wmax if not smoke else int(words * hi), title=title, channel=channel, notes=notes[:24000], nb=nb, audience=audience_line(cfg),
                               people=(meta.get("description") or "")[:1200] or "(see notes)",
                               cta_rule=("\nNever mention, promise or point to a longer / full video, a full breakdown, a link below or "
                                         "'part two': the video never promises a link (the publisher adds the real one when it exists)."))
@@ -1959,7 +1960,9 @@ def do_render(job, plan, cfg, meta, log, stop):
     src = meta.get("webpage_url") or ""
     desc = [plan["title"], "", plan.get("description", ""), ""]
     if plan.get("mode") == "both": desc += ["Full breakdown: <PASTE LONG VIDEO LINK HERE>", ""]
-    desc += ["Summarized from: " + meta.get("title", "") + (f" - {meta.get('channel')}" if meta.get("channel") else "") + (f"\n{src}" if src else ""), ""]
+    from .source_visuals import external_source
+    if external_source(meta):   # Grok 12-16: an own_source text job has nothing to be "summarized from"
+        desc += ["Summarized from: " + meta.get("title", "") + (f" - {meta.get('channel')}" if meta.get("channel") else "") + (f"\n{src}" if src else ""), ""]
     if "NASA" in srcs: desc += ["Space footage courtesy of NASA.", ""]
     if "Internet Archive" in srcs: desc += ["Archival footage: Internet Archive (public domain).", ""]
     fbf = job / "short" / "fallback.json"

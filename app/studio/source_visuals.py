@@ -892,3 +892,45 @@ def make_many(cfg, job, sd, beat, log, count=3, used_starts=None):
             if it: out.append(it); used.append(float(it.get("timestamp") or st))
         except Exception as e: log(f"  own_footage extra slot at {st:.1f}s skipped: {str(e)[:80]}")
     return out
+
+
+_SOURCE_TALK = re.compile(r"\b(episode|by the host|by this channel|original video|summari[sz]ed from|based on the)\b", re.I)
+
+
+def rebuild_descriptions(cfg, job, log=print, llm=None):
+    """Grok 12-16 (job 20261216_141425, an own_source text job whose drop the publisher refused): rebuild a finished job's
+    description files with the credit rule - no Source / "Summarized from" block and no "episode by the host" wording
+    without a real external source. The next drop retry picks the new files up. -> list of files rewritten."""
+    job = Path(job); o = job / "output"
+    try: meta = json.loads((job / "src" / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError): meta = {}
+    if external_source(meta): return []
+    from .writer import credit_rule
+    done = []
+    for name, drop_from in (("youtube_description.txt", "Source: "), ("youtube_short_description.txt", "Summarized from: ")):
+        f = o / name
+        if not f.is_file(): continue
+        lines = f.read_text(encoding="utf-8").splitlines()
+        out, skip = [], False
+        for ln in lines:
+            if ln.startswith(drop_from): skip = True; continue
+            if skip and (ln.startswith("http") or not ln.strip()): skip = bool(ln.strip()); continue
+            skip = False; out.append(ln)
+        for i, ln in enumerate(out):   # the AI-written paragraph that calls the owner's own text an episode
+            if len(ln) > 80 and _SOURCE_TALK.search(ln):
+                if llm is None:
+                    from .llm import LLM
+                    with LLM(cfg, log) as m:
+                        new = m.chat("You edit YouTube descriptions. Reply with the rewritten paragraph only.",
+                                     f"Rewrite this YouTube description paragraph as {credit_rule(meta)}. Keep its facts and "
+                                     f"length; plain sentences.\n\n{ln}", max_tokens=400)
+                else:
+                    new = llm(ln, credit_rule(meta))
+                new = " ".join(str(new or "").split())
+                if new and not _SOURCE_TALK.search(new): out[i] = new
+        text = "\n".join(out).rstrip() + "\n"
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        if text != f.read_text(encoding="utf-8"):
+            f.write_text(text, encoding="utf-8"); done.append(name)
+            log(f"  rebuilt {name}: no source credit (own text), wording checked")
+    return done
