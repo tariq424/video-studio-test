@@ -572,6 +572,24 @@ def side_credit(job):
     return f"Clip: {name[:48]}" + (f" · {site}" if site else "")
 
 
+def based_on(job):
+    """Grok 12-16 (Tariq's review of job 20261215_232549): a long video built from someone's video credits it ON SCREEN - a
+    lower-third on the title card and a line on the end card (the description keeps its credit too). The owner's own footage
+    and own_source jobs carry none. -> "Based on: <title>, <channel>, YouTube" or ""."""
+    if own(job): return ""
+    try: st = json.loads((Path(job) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError): st = {}
+    if st.get("own_source"): return ""
+    try: meta = json.loads((Path(job) / "src" / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError): meta = {}
+    title = " ".join(str(meta.get("title") or "").split())[:70]
+    name = str(meta.get("channel") or meta.get("uploader") or "").strip()[:48]
+    if not (title or name): return ""
+    url = str(meta.get("webpage_url") or meta.get("url") or "")
+    site = "YouTube" if re.search(r"youtu\.?be", url, re.I) else str(meta.get("extractor_key") or "").strip()
+    return "Based on: " + ", ".join(x for x in (f"\u201c{title}\u201d" if title else "", name, site) if x)
+
+
 def clip_secs(cfg):
     """Seconds of real source footage per clip (settings source_clip_secs; 2-20). The owner's own footage: own_clip_secs (30),
     so a beat can play his shot for its whole length (owner, 2026-11-20: "use my full video footage")."""

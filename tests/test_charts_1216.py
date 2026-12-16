@@ -35,3 +35,31 @@ def test_lit_chart_keeps_a_safe_area(tmp_path):
     im = Image.open(out).convert("L"); W, H = im.size
     edge = im.crop((0, 0, int(W * 0.07), H))
     assert edge.getextrema()[1] - edge.getextrema()[0] < 60   # no chart text in the outer 7 %
+
+
+def _job(tmp_path, meta, state=None):
+    import json
+    (tmp_path / "src").mkdir(parents=True); (tmp_path / "src" / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    (tmp_path / "state.json").write_text(json.dumps(state or {}), encoding="utf-8")
+    return tmp_path
+
+
+def test_based_on_credit_for_someone_elses_video(tmp_path):
+    from app.studio import source_visuals as sv
+    job = _job(tmp_path, {"title": "How Hummingbirds Hover", "channel": "Bird Lab", "webpage_url": "https://youtu.be/x"})
+    assert sv.based_on(job) == "Based on: \u201cHow Hummingbirds Hover\u201d, Bird Lab, YouTube"
+
+
+def test_no_credit_for_own_source_or_own_footage(tmp_path):
+    from app.studio import source_visuals as sv
+    assert sv.based_on(_job(tmp_path / "a", {"title": "t", "channel": "c"}, {"own_source": True})) == ""
+    assert sv.based_on(_job(tmp_path / "b", {"title": "t", "channel": "c", "own_footage": True})) == ""
+
+
+def test_cards_draw_the_credit_in_the_lower_third(tmp_path):
+    from PIL import Image
+    from app.studio import cards
+    b = cards.title_card("Hummingbirds", None, tmp_path / "b.jpg", credit="Based on: \u201cX\u201d, Bird Lab, YouTube")
+    ib = Image.open(b).convert("L"); W, H = ib.size
+    assert ib.getpixel((int(W * 0.08) - 10, int(H * 0.80) + 10)) < 30   # the credit's dark band, inside the safe area
+    cards.end_card("Hummingbirds", None, tmp_path / "c.jpg", credit="Based on: X")

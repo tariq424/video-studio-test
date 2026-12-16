@@ -105,10 +105,23 @@ def _abstract(W, H, seed=None):
     return Image.blend(im, glow, 0.35)
 
 
-def title_card(title, still, out, subtitle="", size=None):
+def _lower_third(d, W, H, text, y=None):
+    """A small credit line in the lower third, inside the 8% safe area, on a dark band so it reads over any picture."""
+    if not text: return
+    f = _font(30 if W > H else 34)
+    lines = _wrap(d, text, f, int(W * 0.84))[:2]
+    x = int(W * 0.08); y = y if y is not None else int(H * 0.80)
+    w = max(d.textlength(ln, font=f) for ln in lines)
+    d.rounded_rectangle([x - 20, y - 12, x + w + 20, y + 44 * len(lines) + 4], radius=12, fill=(10, 14, 22))
+    for ln in lines:
+        d.text((x, y), ln, font=f, fill=(230, 224, 214)); y += 44
+
+
+def title_card(title, still, out, subtitle="", size=None, credit=""):
     W, H = size or (globals()["W"], globals()["H"])
     im = _bg(still, (W, H))
     d = ImageDraw.Draw(im)
+    _lower_third(d, W, H, credit)
     f = _font(96); fs = _font(44)
     lines = _wrap(d, title, f, W - (360 if W > H else 160))[:3 if W > H else 6]
     sub = _wrap(d, subtitle, fs, W - 500)[:2] if subtitle else []
@@ -126,9 +139,10 @@ def title_card(title, still, out, subtitle="", size=None):
     return Path(out)
 
 
-def end_card(title, still, out):
+def end_card(title, still, out, credit=""):
     im = _bg(still)
     d = ImageDraw.Draw(im)
+    _lower_third(d, W, H, credit)
     x = 140
     f1, f3 = _font(64), _font(52)
     y = 300

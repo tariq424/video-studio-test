@@ -249,13 +249,17 @@ def _cards(job, plan, log):
     first = next((m for m in (slot_media(job, v) for v in vis[:4]) if m), None)
     last = next((m for m in (slot_media(job, v) for v in reversed(vis[-4:])) if m), None)
     out = []
+    from . import source_visuals
+    try: credit = source_visuals.based_on(job)   # Grok 12-16: on-screen credit of the original (not own_source)
+    except Exception: credit = ""
     try:
-        cards.title_card(plan.get("title") or "", cards.frame_of(first), job / "charts" / "_title_card.jpg", plan.get("subtitle") or "")
+        cards.title_card(plan.get("title") or "", cards.frame_of(first), job / "charts" / "_title_card.jpg", plan.get("subtitle") or "",
+                         credit=credit)
         out.append("charts/_title_card.jpg")
     except Exception as e:
         log(f"  title card over the first picture failed ({str(e)[:80]}); the plain title is used"); out.append("")
     try:
-        cards.end_card(plan.get("title") or "", cards.frame_of(last, 2.0), job / "charts" / "_end_card.jpg")
+        cards.end_card(plan.get("title") or "", cards.frame_of(last, 2.0), job / "charts" / "_end_card.jpg", credit=credit)
         out.append("charts/_end_card.jpg")
     except Exception as e:
         log(f"  end card failed ({str(e)[:80]}); the plain end card is used"); out.append("")
