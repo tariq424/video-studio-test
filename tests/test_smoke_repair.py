@@ -104,3 +104,41 @@ def test_pick_prefers_what_is_said(tmp_path, monkeypatch):
     monkeypatch.setattr(sv, "_pool", lambda j, p: [])
     monkeypatch.setattr(legal_gate, "_extra_pool", lambda d, j, p: pool)
     assert sr.pick(data, tmp_path, pub, "b1", {"media/a.jpg"})["src"] == "media/b.jpg"
+
+
+def test_reflagged_beat_is_undone_and_clean_ones_reapplied(tmp_path, monkeypatch):
+    from studio import edit, review, gpu_lock, beat_smoke, legal_gate, pipeline, short_variety as sv
+    import contextlib
+    pub, data = _pub(tmp_path)
+    for n in ("d.jpg", "e.jpg"): (pub / "media" / n).write_bytes(b"x" * 20)
+    (tmp_path / "output").mkdir(); (tmp_path / "output" / "short_final.mp4").write_bytes(b"v")
+    _Job.store = {"smoke_open": {"short_final.mp4": {"b1": [("same-picture", "x")], "b2": [("flash", "shot 0: y")]}}}
+    monkeypatch.setattr(pipeline, "Job", _Job)
+    monkeypatch.setattr(beat_smoke, "scan", lambda mp4, d, log=print, only=None, report=True: {"b2": [("held-frame", "z")]})
+    pool = [{"src": f"media/{n}", "root": pub, "type": "image", "tag": "G", "kind": "own", "beat": None, "words": set()}
+            for n in ("d.jpg", "e.jpg")]
+    monkeypatch.setattr(sv, "_pool", lambda j, p: [])
+    monkeypatch.setattr(legal_gate, "_extra_pool", lambda d, j, p: pool)
+    monkeypatch.setattr(legal_gate, "_framed", lambda cfg, p, log: (lambda cb, b, n, moves: cb))
+    monkeypatch.setattr(edit, "kind", lambda j: "short")
+    monkeypatch.setattr(edit, "workspace", lambda j, k=None: Path(j))
+    monkeypatch.setattr(edit, "open_beat", lambda j, b, c, l: {"beats": {b: {"secs": 4.0}}})
+    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l: f"c_{b}")
+    calls = []
+    monkeypatch.setattr(edit, "apply_batch", lambda j, batch, c, l: calls.append(("apply", [x[0] for x in batch])))
+    monkeypatch.setattr(edit, "undo", lambda j, l: calls.append(("undo",)))
+    monkeypatch.setattr(gpu_lock, "holder", lambda desc="": contextlib.nullcontext())
+    left = sr.repair(tmp_path, {}, log=lambda *a: None)
+    assert calls == [("apply", ["b1", "b2"]), ("undo",), ("apply", ["b1"])]
+    assert left == {"short_final.mp4": ["b2"]}
+
+
+def test_short_clip_is_not_picked_for_a_longer_slot(tmp_path, monkeypatch):
+    from studio import legal_gate, short_variety as sv, beat_smoke
+    pub, data = _pub(tmp_path)
+    pool = [{"src": "media/c.jpg", "root": pub, "type": "video", "tag": "G", "kind": "own", "beat": None, "words": set()}]
+    monkeypatch.setattr(sv, "_pool", lambda j, p: [])
+    monkeypatch.setattr(legal_gate, "_extra_pool", lambda d, j, p: pool)
+    monkeypatch.setattr(beat_smoke, "_probe", lambda p: (1920, 1080, 3.0))
+    assert sr.pick(data, tmp_path, pub, "b1", set(), secs=4.0) is None
+    assert sr.pick(data, tmp_path, pub, "b1", set(), secs=2.5)["src"] == "media/c.jpg"
