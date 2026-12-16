@@ -888,7 +888,7 @@ def _r_stock(c):
     if cands is None:   # not searched in the pool (a source beat, or the pool was late): the APIs answer in seconds
         cands = wide_search(queries_of(c["pool"], c["shot"]), c["vo"], c["log"])
     out, why = _stock_try(c, cands, True, "stock") if cands else (None, "no stock candidates")
-    if out: _STOCK_MISSES[k] = -10 ** 6   # one hit: the source works, the breaker never trips this job
+    if out: _STOCK_MISSES[k] = 0   # a hit resets the count: a source that dies later in the job still trips it (Grok 12-16)
     else:
         _STOCK_MISSES[k] = _STOCK_MISSES.get(k, 0) + 1
         if n and _STOCK_MISSES[k] == n:   # Grok 12-16: loudly, so a broken stock source shows instead of hiding
