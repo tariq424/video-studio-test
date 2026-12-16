@@ -1,5 +1,6 @@
 """Grok 12-16 from Tariq's review of job 20261215_232549: charts and cards never move, charts sit in a safe area, a chart goes
 on the beat that speaks its numbers."""
+import os, unittest
 from pathlib import Path
 
 from app.studio import legal_gate, render
@@ -133,3 +134,43 @@ def test_framing_lead_strips_close_detail_and_macro():
     from app.studio import media_plan as mp
     assert mp.LEAD.sub("", "close detail of a hummingbird tongue", count=1) == "a hummingbird tongue"
     assert mp.LEAD.sub("", "extreme macro photograph of a nest", count=1) == "a nest"
+
+
+class FlowReadyFirst1216(unittest.TestCase):
+    """Grok 12-16: a Flow picture already on disk walks before the makers; without one the chain is untouched."""
+
+    def test_moves_flow_before_makers_when_on_disk(self):
+        import tempfile
+        from app.studio import conveyor
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            job = Path(d); (job / "build" / "conveyor_flow").mkdir(parents=True)
+            ch = ["source", "stock", "gallery", "makers", "stage", "flow", "stylized"]
+            self.assertEqual(conveyor.flow_ready_first(ch, job, "s0_6"), ch)
+            (job / "build" / "conveyor_flow" / "s0_6.jpg").write_bytes(b"x")
+            self.assertEqual(conveyor.flow_ready_first(ch, job, "s0_6"),
+                             ["source", "stock", "gallery", "flow", "makers", "stage", "stylized"])
+            self.assertEqual(conveyor.flow_ready_first(ch, job, "s0_6", {"flow_ready_first": False}), ch)
+            already = ["source", "flow", "makers"]
+            self.assertEqual(conveyor.flow_ready_first(already, job, "s0_6"), already)
+
+
+class MakersSceneCap1216(unittest.TestCase):
+    """The makers' Three.js scene gets a 30 s cap; a timeout falls back to the rigid camera move and is counted."""
+
+    def test_cap_passed_and_fallback_counted(self):
+        import tempfile, time
+        from unittest import mock
+        from app.studio import conveyor, scene_lib
+        seen = {}
+        def fake_render(t, pics, secs, w, h, out, log, seed=0, timeout=0, cfg=None):
+            seen["timeout"] = timeout; return None, "timed out (render passed the 30 s cap)"
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            logs = []
+            c = {"cfg": {"conveyor_seed_scene_share": 1.0}, "deadline": time.time() + 500, "secs": 6, "out": Path(d) / "o.mp4",
+                 "log": logs.append, "idx": 1, "job": Path(d), "scene_cap": 30.0, "vo": "a bird"}
+            with mock.patch.object(scene_lib, "render", fake_render), mock.patch.object(scene_lib, "pick", lambda *a, **k: "seed_fill"), \
+                 mock.patch.object(conveyor, "render_still", lambda *a, **k: "push_in"):
+                out, how = conveyor.move_picture(c, Path(d) / "p.jpg", "imagebot")
+        self.assertEqual(seen["timeout"], 30)
+        self.assertIn("camera move", how)
+        self.assertTrue(any("over its 30 s cap" in str(x) for x in logs), logs)

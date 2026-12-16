@@ -533,6 +533,20 @@ def render_still(still, secs, out, idx, prev=None):
     return move
 
 
+def flow_ready_first(ch, job, bid, cfg=None):
+    """Grok 12-16 (job 141425: Flow had 28 of 32 pictures on disk, yet made beats spent ~140 s each in the makers): a Flow
+    picture ALREADY on disk costs no wait, so the flow rung moves to just before the makers. It still has to pass the
+    beat's picture check; a miss goes on to the makers. Beats Flow did not cover keep the owner's order. -> chain."""
+    if not (cfg or {}).get("flow_ready_first", True) or "flow" not in ch or "makers" not in ch: return list(ch)
+    if ch.index("flow") < ch.index("makers"): return list(ch)
+    if not (Path(job) / "build" / "conveyor_flow" / f"{bid}.jpg").is_file(): return list(ch)
+    out = [x for x in ch if x != "flow"]; out.insert(out.index("makers"), "flow")
+    return out
+
+
+_SCENE_CAPPED = {}   # job -> times a makers scene move hit its cap and fell back to the camera move
+
+
 def move_picture(c, pic, label):
     """A checked still -> the beat's clip. owner 2026-12-13: ".js renditions because they are quicker ... Flow could just make seed
     images and used for other renditions" - two beats in three become a Three.js scene-library move (seed_fill / seed_float),
@@ -542,12 +556,17 @@ def move_picture(c, pic, label):
         try:
             from . import scene_lib
             t = scene_lib.pick(c["vo"], 1, c["idx"], c.get("prev_tpl"))
+            cap = float(c.get("scene_cap") or 120)   # makers: 30 s (Grok 12-16: a 75 s scene render per beat was the sink)
             out, why = scene_lib.render(t, [pic], c["secs"], W, H, c["out"], c["log"], seed=c["idx"],
-                                        timeout=max(20, min(120, c["deadline"] - time.time())), cfg=c["cfg"])
+                                        timeout=max(20, min(cap, c["deadline"] - time.time())), cfg=c["cfg"])
             if out:
                 c["tpl"] = t
                 return out, f"{label}, Three.js {why}"
-            c["log"](f"    seed scene failed ({why}); camera move instead")
+            if c.get("scene_cap") and "time" in str(why).lower():
+                k = str(c.get("job")); _SCENE_CAPPED[k] = _SCENE_CAPPED.get(k, 0) + 1
+                c["log"](f"    seed scene over its {cap:.0f} s cap; camera move instead ({_SCENE_CAPPED[k]} this job)")
+            else:
+                c["log"](f"    seed scene failed ({why}); camera move instead")
         except Exception as e:
             c["log"](f"    seed scene failed ({str(e)[:80]}); camera move instead")
     move = render_still(pic, c["secs"], c["out"], c["idx"], c.get("prev_move"))
@@ -899,7 +918,8 @@ def _r_makers(c):
     still = info.get("still")
     if still and Path(still).is_file() and c["cfg"].get("makers_scene_move", True):
         # owner 2026-12-16: every still from the makers gets a Three.js scene move (camera move if the scene can't render)
-        return move_picture(dict(c, cfg=dict(c["cfg"], conveyor_seed_scene_share=1.0)), Path(still), name)
+        return move_picture(dict(c, cfg=dict(c["cfg"], conveyor_seed_scene_share=1.0),
+                                 scene_cap=float(c["cfg"].get("makers_scene_cap_s", 30))), Path(still), name)
     _, how = adapt_clip(clip, c["secs"], c["out"], c["log"])
     return c["out"], f"{name}: {how}"
 
@@ -1075,7 +1095,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     tmp = _dir(job, "work", bid)
     cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
     tries = []; snippet = None; rest = float(secs)
-    for rung in chain(cfg, pool_row):
+    for rung in flow_ready_first(chain(cfg, pool_row), job, bid, cfg):
         if stop(): raise RuntimeError("cancelled")
         t0 = time.time()
         if rung == "source" and legal is not None:
