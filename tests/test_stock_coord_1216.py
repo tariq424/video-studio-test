@@ -63,3 +63,42 @@ class ShortAnimateOrder1216(unittest.TestCase):
             self.assertEqual(director.short_flow_order(names, "j", "b3", {"b1", "b2"}, {}), names)   # no Flow picture
             self.assertEqual(media_plan.planned_use("j", "short", "b1"), "animate")
             self.assertIsNone(media_plan.planned_use("j", "short", "b9"))
+
+
+class Folded1216(unittest.TestCase):
+    """Grok spec 12-16: Koda is asked only for picture beats; a folded beat's delivery goes to its parent."""
+
+    def _plan(self):
+        vo = " ".join(["word"] * 260)   # ~100 s of narration -> about 4-5 pictures kept of 10
+        return {"sections": [{"id": "s0", "vo": vo, "visuals": [{"id": f"s0_{i}", "type": "motion", "prompt": "x"} for i in range(10)]}]}
+
+    def test_folded_map_matches_thin(self):
+        import copy
+        from app.studio import conveyor
+        plan = self._plan(); fold = conveyor.folded({}, plan)
+        self.assertFalse(plan["sections"][0].get("thinned"))   # the job's plan is untouched
+        p2 = copy.deepcopy(plan); conveyor.thin({}, p2, lambda m: None)
+        kept = {v["id"] for v in p2["sections"][0]["visuals"]}
+        self.assertTrue(fold); self.assertTrue(set(fold.values()) <= kept); self.assertFalse(set(fold) & kept)
+
+    def test_plan_requests_skip_folded_beats(self):
+        from app.studio import stock_exchange as sx, media_plan
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            job = Path(d); plan = self._plan(); (job / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            beats = [{"id": v["id"], "kind": "long", "vo": "v", "shot": "s", "queries": [], "source": False} for v in plan["sections"][0]["visuals"]]
+            logs = []
+            with mock.patch.object(media_plan, "beats_of", lambda job: beats), \
+                 mock.patch.object(sx, "_filled_in_plan", lambda job: set()), \
+                 mock.patch.object(sx, "_entry", lambda job, kind, bid, *a, **k: {"beat": bid}), \
+                 mock.patch.object(sx, "_gen_entry", lambda *a, **k: None):
+                reqs = sx.plan_requests(job, {}, logs.append)
+            from app.studio import conveyor
+            fold = conveyor.folded({}, plan)
+            self.assertEqual({r["beat"] for r in reqs} & set(fold), set())
+            self.assertTrue(any("folded into" in x for x in logs))
+
+    def test_children_of(self):
+        from app.studio import conveyor
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            (Path(d) / "plan.json").write_text(json.dumps({"sections": [{"visuals_folded": {"s0_1": "s0_0", "s0_3": "s0_2"}}]}), encoding="utf-8")
+            self.assertEqual(conveyor.children_of(d, "s0_0"), ["s0_1"])

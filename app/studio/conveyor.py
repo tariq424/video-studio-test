@@ -120,10 +120,30 @@ def thin(cfg, plan, log=print):
         if len(pics) <= want: continue
         keep = {pics[int((k + 0.5) * len(pics) / want)] for k in range(want)}
         s["visuals_thinned"] = [vis[i]["id"] for i in pics if i not in keep]
+        # Grok spec 12-16: a folded beat's parent (the nearest kept picture) - its Koda delivery is offered there
+        s["visuals_folded"] = {vis[i]["id"]: vis[min(keep, key=lambda k: (abs(k - i), k))]["id"] for i in pics if i not in keep}
         s["visuals"] = [v for i, v in enumerate(vis) if i not in pics or i in keep]
         dropped += len(s["visuals_thinned"])
     if dropped: log(f"  conveyor: {dropped} picture beat(s) merged into their neighbours (about one picture per {per:.0f} s of narration)")
     return dropped
+
+
+def folded(cfg, plan):
+    """-> {folded beat id: parent picture beat id} - the beats thin() merges (already thinned sections keep theirs; others are
+    thinned on a copy, the same deterministic way the belt will). Grok spec 12-16: Koda is asked only for picture beats."""
+    import copy as _c
+    p = _c.deepcopy(plan or {})
+    thin(cfg or {}, p, lambda m: None)
+    out = {}
+    for s in p.get("sections", []): out.update(s.get("visuals_folded") or {})
+    return out
+
+
+def children_of(job, bid):
+    """The beats thin() folded into this picture beat (their Koda deliveries are offered to it)."""
+    try: plan = json.loads((Path(job) / "plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError): return []
+    return [k for s in plan.get("sections", []) for k, v in (s.get("visuals_folded") or {}).items() if v == bid]
 
 
 def beats(plan):
@@ -713,6 +733,9 @@ def _r_koda(c):
     from . import stock_exchange
     c["koda_tried"] = True
     got = stock_exchange.ready(c["cfg"], c["job"], "long", c["bid"], c["log"])
+    for child in ([] if got else children_of(c["job"], c["bid"])):   # Grok spec 12-16: a folded beat's clip is already paid for
+        got = stock_exchange.ready(c["cfg"], c["job"], "long", child, c["log"])
+        if got: c["log"](f"    Koda clip of folded beat {child} offered to {c['bid']}"); break
     if not got: return None, "no Koda clip delivered for this beat (yet)"
     src, res = got
     ok, why = check(c["cfg"], _mid_frame(src, c["tmp"] / "koda.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],

@@ -97,7 +97,7 @@ def test_plan_writes_once_and_muse_gets_every_picture_beat_stock_first(tmp_path,
     assert out["long"]["s2"]["use"] == "animate" and mp.use(job, "short", "b10")["query"] == "harbor cranes"
     monkeypatch.setattr(mp, "judge", lambda *a: pytest.fail("judged twice"))
     mp.plan({}, job, lambda m: None)                                       # a resume keeps the plan
-    allr = sx.plan_requests(job)
+    allr = sx.plan_requests(job, {"conveyor_beat_secs": 0})   # predates folding (Grok spec 12-16)
     # owner 2026-12-16: a beat judged AI also gets a Koda generation ask (<beat>_gen); stock asks are checked below
     assert {r["request_id"] for r in allr if r.get("generate")} == {f"{job.name}_short_b8_gen"}
     ids = {r["request_id"]: r for r in allr if not r.get("generate")}

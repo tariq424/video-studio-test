@@ -184,7 +184,7 @@ def gen_priority(e):
     return len(_HARD.findall(str(e.get("shot") or "")))
 
 
-def plan_requests(job):
+def plan_requests(job, cfg=None, log=print):
     """owner 2026-12-10 ("don't blindly ask for stock ... physics, a germ spread, charts, graphics which can be animated don't
     go to koda"): the beats the media plan judged STOCK, with its search term. No media plan: every picture beat except source
     moments and figures (the older rule). -> [request]"""
@@ -192,8 +192,16 @@ def plan_requests(job):
     job = Path(job); out = []
     planned = (job / "build" / media_plan.FILE).is_file()
     filled = _filled_in_plan(job)
+    try:
+        from . import conveyor
+        fold = conveyor.folded(cfg or {}, json.loads((job / "plan.json").read_text(encoding="utf-8")))
+    except Exception:
+        fold = {}
+    skipped = []
     for b in media_plan.beats_of(job):
         if b["source"] or (b["kind"], b["id"]) in filled: continue
+        if b["kind"] == "long" and b["id"] in fold:   # job 141425: ~20 clips came for beats the belt never walks
+            skipped.append(f"{b['id']} (folded into {fold[b['id']]})"); continue
         e = media_plan.use(job, b["kind"], b["id"]) if planned else None
         # owner 2026-12-10 ("turn the stock search back on ... send requests to the exchange so Koda can download the videos;
         # if Koda delivers a clip, use it"): every picture beat is asked of Koda, not only the ones the plan judged stock -
@@ -207,6 +215,7 @@ def plan_requests(job):
         if not b["source"] and (not planned or (e or {}).get("use") not in ("stock", "animate")):   # a MADE beat: Koda may draw it
             g = _gen_entry(job, b["kind"], b["id"], b["shot"], b["vo"])
             if g: out.append(g)
+    if skipped: log(f"Stock requests: {len(skipped)} beat(s) not asked - folded into a neighbour's picture: {', '.join(skipped[:20])}")
     return out
 
 
@@ -216,7 +225,7 @@ def send_plan(cfg, job, log=print, flow_ids=()):
     the beats Flow does NOT cover first (Grok 12-16). Never raises."""
     try:
         if not on(cfg): return None
-        reqs = plan_requests(job)
+        reqs = plan_requests(job, cfg, log)
         with _lock:
             led = _read(job)
             if led.get("sent"): return None
@@ -370,8 +379,12 @@ def send(cfg, job, log=print):
             fl = set(led.get("flow_ids") or [])   # beats Flow covers go last; then figures / action first (Grok 12-16)
             gen.sort(key=lambda e: (not (e.get("kind") != "short" and e.get("beat") in fl), gen_priority(e)), reverse=True)
             asked += gen[:gcap]; left += gen[gcap:]
-            for e in left: e["closed"] = {"status": "not_asked", "why": "over the per-job cap; its beat goes down the rungs",
-                                          "at": time.time()}
+            for e in left:
+                why = "duplicate search term" if not e.get("generate") else "over Koda's image-generation cap"
+                e["closed"] = {"status": "not_asked", "why": why + "; its beat goes down the rungs", "at": time.time()}
+            if left:   # Grok spec 12-16: every skipped ask is logged with its reason
+                log(f"Stock requests: {len(left)} not asked - " + ", ".join(f"{e.get('beat')}: {e['closed']['why'].split(';')[0]}"
+                                                                         for e in left[:24]))
             if not asked: _write(job, led); return None
             size = max(1, int(cfg.get("koda_batch_size", 6)))
             stamp = time.strftime('%H%M%S'); _git(rp, "pull", "--rebase", "--autostash")

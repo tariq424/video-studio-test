@@ -24,7 +24,8 @@ def exch(tmp_path):
     (rp / "stock_requests").mkdir(); (rp / "stock_results").mkdir()
     (rp / "README.md").write_text("portal", encoding="utf-8")
     _git("add", "-A", cwd=rp); _git("commit", "-m", "seed", cwd=rp); _git("push", "-u", "origin", "main", cwd=rp)
-    return {"stock_exchange": True, "claude_exchange_dir": str(rp)}, rp, bare
+    # conveyor_beat_secs 0: these plans predate folding (Grok spec 12-16 asks Koda only for picture beats - tested apart)
+    return {"stock_exchange": True, "claude_exchange_dir": str(rp), "conveyor_beat_secs": 0}, rp, bare
 
 
 def _job(tmp_path, name="20261210_120000"):
