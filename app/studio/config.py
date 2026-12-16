@@ -294,7 +294,7 @@ DEFAULTS = {
     "motion_rung": True, "motion_look": "paper",   # owner, 2026-11-12: drawn animation = last resort before the card; paper | whiteboard
     "graphics_claude": True,          # v2: when no template fits, Claude writes a Remotion composition for the beat
     "graphics_claude_model": "",      # "" = script_model with the Anthropic key; falls back to the script provider without one
-    "graphics_claude_max_per_video": 3,   # cost cap: Claude-written compositions per video (one write + one repair each)
+    "graphics_claude_max_per_video": None,   # 2026-12-16 Tariq: no cap (counted + logged per video); a number caps again
     "graphics_timeout": 300,          # seconds per GRAPHICS render before it counts as a hard failure
     "physics_auto": True,             # v2: physics modules join the ladder (only when the beat's subject matches a module)
     "capcut_fallback": False,         # rung 7: CapCut assembles the failed beats (needs VectCutAPI + computer use); separate switch

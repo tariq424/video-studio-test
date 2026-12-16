@@ -9,7 +9,7 @@ A beat that stock, real photos, the cloud and WanGP didn't cover gets a code-gen
      from the narration and fills its data, or answers "none".
   2. Claude-generated (fallback, "graphics_claude"): when no template fits, Claude writes a Remotion component for that one beat
      (remotion/src/gen/, deleted after the render). Static checks first (imports limited to react / remotion / ../theme; no network,
-     files, eval, external URLs); one repair round with the render error. Cost cap: "graphics_claude_max_per_video" (default 3)
+     files, eval, external URLs); one repair round with the render error. Calls are counted per video (graphics_claude_max_per_video None = no cap; 12-16)
      compositions per video, counted in <workspace>/graphics/state.json.
 Both paths give the same thing: an MP4 of "graphics_secs" (6-10 s) at the workspace's frame size, colour range normalised to
 limited (tv) like every other clip. make() -> {"ok", "path", "how": "template:<t>" | "claude", "why", "hard"}.
@@ -230,9 +230,13 @@ def _render_gen(cfg, sd, code, secs, out, log, tag=None):
 
 def claude_generate(cfg, sd, sec, secs, out, log, tag=None, ctx=""):
     """Claude writes a composition for this beat (one write + one repair). -> {"ok", "path", "why", "hard"}.
-    Counts against graphics_claude_max_per_video; over the cap -> not attempted (not a hard failure)."""
-    f, st = _state(sd); used = int(st.get("claude_used", 0)); cap = int(cfg.get("graphics_claude_max_per_video", 3))
-    if used >= cap: return {"ok": False, "path": None, "why": f"Claude-generated cap reached ({cap} per video)", "hard": False}
+    Tariq 2026-12-16 (via Grok): no cap - graphics_claude_max_per_video None (a number still caps); every call is counted
+    (claude_used in the graphics state) and logged, so the job report shows the paid calls."""
+    from . import limits
+    f, st = _state(sd); used = int(st.get("claude_used", 0)); cap = limits.cap(cfg, "graphics_claude_max_per_video")
+    if cap is not None and used >= cap:
+        return {"ok": False, "path": None, "why": f"Claude-generated cap reached ({cap} per video)", "hard": False}
+    log(f"  graphics: Claude composition call #{used + 1} for this video")
     sp = _ws_space(sd); tall = sp["h"] > sp["w"]
     zones = ("Keep the top 380 px (title tag, progress bar) and the bottom 520 px (captions) free of text." if tall
              else "Keep the bottom 160 px (captions) free of text.")

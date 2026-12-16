@@ -55,7 +55,8 @@ def test_ai_clip_rejects_named_people_real_clip_allows_them():
     ai = vq.request("r", "c.mp4", "p", people=["Jane Doe"], real=False)["ask"]
     real = vq.request("r", "c.mp4", "p", people=["Jane Doe"], real=True)["ask"]
     assert "AI-made" in ai and "Jane Doe included" in ai
-    assert "other than Jane Doe" in real
+    assert "famous person in it is fine" in real and "different person shown is a wrong person" in real
+    assert "PROMPT CORRECTNESS" in ai and "near enough is a PASS" in ai
 
 
 def test_shadow_run_logs_and_changes_nothing(tmp_path):

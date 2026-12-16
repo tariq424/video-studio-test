@@ -148,7 +148,7 @@ def test_stock_rung_does_not_ask_koda_twice(tmp_path, monkeypatch):
 
 def test_flow_cap_is_off():
     assert config.DEFAULTS["flow_max_per_video"] is None
-    assert config.DEFAULTS["graphics_claude_max_per_video"] == 3   # paid API: kept until the owner answers
+    assert config.DEFAULTS["graphics_claude_max_per_video"] is None   # Tariq 12-16: no cap, counted + logged
 
 
 def test_run_tree_own_process_group_on_windows(monkeypatch):

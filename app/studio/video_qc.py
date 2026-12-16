@@ -64,24 +64,31 @@ def verdict_of(res):
     if v not in ("PASS", "REJECT"):
         m = VERDICT.search(str(res.get("notes") or "").upper())
         v = m.group(1) if m else ""
-    why = str(res.get("reason") or res.get("notes") or "")[:2000]
+    why = str(res.get("reason") or res.get("notes") or "")[:2000]   # #42: reason is Koda's; notes hold ChatGPT's raw
     return (v or None), (why if v else f"no verdict in the answer ({why[:120]})")
 
 
 def request(rid, clip, prompt, narration="", avoid="", people=(), real=False):
-    """The request entry for one clip (no I/O). An AI-made clip may show no recognisable real person at all."""
+    """The request entry for one clip (no I/O). Same wording as the Factory's #42 (Tariq's ruling 2026-12-16, relayed by
+    Grok): the criterion is PROMPT CORRECTNESS - near enough is a PASS; only a wrong subject or a wrong person REJECTs.
+    Licensed real footage of a famous person is fine; an AI-made clip of ANY recognisable real person is a REJECT.
+    Koda is the final judge; ChatGPT's verdict is advice and goes in notes."""
     who = ", ".join(str(x) for x in people if str(x).strip())
     if real:
-        rule = "(4) a real, known person is recognisably shown" + (f" other than {who} (named in the beat)" if who else "")
+        rule = ("This is licensed real footage: a known or famous person in it is fine (GREEN) - never reject for "
+                "recognisability alone" + (f"; if the beat names {who}, a different person shown is a wrong person" if who else ""))
     else:
-        rule = ("(4) this clip is AI-made, so ANY recognisable real, known person is a REJECT"
+        rule = ("This clip is AI-made: ANY recognisable real, known person is a REJECT"
                 + (f", {who} included (an AI likeness of a named person is not allowed)" if who else "")
-                + " - a described, unnamed look-alike type is fine")
-    ask = ("VIDEO CHECK. Open the clip at clip_path, show it to ChatGPT with the beat prompt below, and ask it to judge "
-           "the clip against the prompt. Answer PASS or REJECT with a one-line reason. REJECT when: (1) the prompt's "
-           "main subject is not visible; (2) anything on the avoid list is visible; (3) the clip contradicts the prompt; "
-           + rule + ". A clip that is related but not exact is a PASS. Write the stock-result/1 JSON with status "
-           "'delivered', 'verdict': 'PASS' or 'REJECT', and 'reason'. Do not edit, move or delete the clip.")
+                + "; a described, unnamed person type is fine")
+    ask = ("VIDEO CHECK. Open the clip at clip_path, show it to ChatGPT with the beat prompt below, and judge PROMPT "
+           "CORRECTNESS: does the clip fit the prompt? Not strictly - near enough is a PASS. REJECT only for a wrong "
+           "subject (the prompt's main subject is missing or something else is shown), a wrong person (e.g. a different "
+           "man in the same suit), or an avoid-list item that is clearly the focus. " + rule + ". You (Koda) are the final "
+           "judge: ChatGPT's verdict is advice; if the clip is good enough, give PASS. Write the stock-result/1 JSON with "
+           "status 'delivered', 'verdict' (your final PASS or REJECT), 'reason' (2-3 sentences: what the clip shows, what "
+           "the prompt asked for, the deciding point) and ChatGPT's own verdict and reason in 'notes'. Do not edit, move "
+           "or delete the clip.")
     return {"request_id": rid, "kind": QC_KIND, "ask": ask, "clip_path": str(clip), "clip_kind": "real" if real else "ai",
             "prompt": " ".join(str(prompt or "").split())[:900], "narration": " ".join(str(narration or "").split())[:600],
             "avoid": " ".join(str(avoid or "").split())[:300], "people_named": who[:200],
