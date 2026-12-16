@@ -99,6 +99,20 @@ class ChartPictures(unittest.TestCase):
         self.assertEqual(frame, self.job / v["chart_bg"]); self.assertIn("own picture", how)
 
 
+class ChartGpuBusy(unittest.TestCase):
+    def test_busy_gpu_skips_stage_and_goes_to_the_makers(self):
+        job = Path(tempfile.mkdtemp()); plan = plan_with_chart(); state = {}; ran = []
+        def mk(c):
+            ran.append("makers"); return None, "nothing"
+        with patch.object(conveyor, "_gpu_taken", return_value=True), \
+                patch.dict(conveyor.RUNGS, {"stage": lambda c: (_ for _ in ()).throw(AssertionError("no STAGE")), "makers": mk}), \
+                patch.object(conveyor, "vo_of", return_value="x"):
+            conveyor.chart_pictures({}, job, plan, state, print)
+        tries = state["s0_1#chart_bg"]["tries"]
+        self.assertEqual([(t["rung"], t.get("skipped", False)) for t in tries], [("stage", True), ("makers", False)])
+        self.assertEqual(ran, ["makers"])
+
+
 class MakerTrail(unittest.TestCase):
     def test_picture_walk_records_every_maker(self):
         handlers = {"grok": lambda ctx: (None, None, "grok down"), "imagebot": lambda ctx: ("clip.mp4", None, "ImageBot picture")}

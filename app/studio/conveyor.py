@@ -1169,6 +1169,14 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
     return state
 
 
+def _gpu_taken():
+    try:
+        from . import gpu_lock
+        return bool(gpu_lock.busy_elsewhere())
+    except Exception:
+        return False
+
+
 def chart_beats(plan):
     return [(s, v) for s in plan.get("sections", []) if not s.get("cta") for v in s.get("visuals", [])
             if v.get("type") == "chart" and v.get("chart")]
@@ -1207,6 +1215,9 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
         for rung in ("stage", "makers"):
             cap = end - time.time()
             if cap < 10: break
+            if rung == "stage" and _gpu_taken():   # never wait for the GPU for a backdrop: the web makers need none
+                tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": "GPU held by another job; skipped", "skipped": True})
+                log(f"  {bid} (chart picture): stage: skipped (the GPU is busy elsewhere)"); continue
             c["out"] = tmp / f"{rung}.mp4"; c["meta"] = {}; c["deadline"] = end; t0 = time.time()
             res, why = _timed(RUNGS[rung], c, cap, rung)
             tries.append({"rung": rung, "ok": bool(res), "secs": round(time.time() - t0, 1), "why": str(why)[:200],
