@@ -1114,6 +1114,10 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200],
                       **({"sub": c["meta"]["sub"]} if c.get("meta", {}).get("sub") else {})})
         log(f"  {bid}: {rung}: {'fired' if res else 'failed'} ({dt:.0f}s): {why}")
+        if res and res != "source" and rung != "source" and cfg.get("frame_check_on", True):
+            bad = frame_problem(res, rung, tmp)
+            if bad:
+                tries[-1].update(ok=False, why=f"{bad} - next rung"); log(f"  {bid}: {rung}: {bad}; next rung"); res = None
         if res and snippet and res != "source":
             try:
                 res = join(snippet["path"], res, tmp / f"{rung}_joined.mp4"); c["snippet"] = snippet
@@ -1267,6 +1271,46 @@ def near_black(img, mean=28, p99=60):
         return float(a.mean()) < mean or float(np.percentile(a, 99)) < p99
     except Exception:
         return False
+
+
+TEXT_RUNGS = ("gallery", "stylized")   # rungs that draw words into the picture
+
+
+def text_at_edge(img, border=0.025):
+    """Words cut off by the frame edge: a row of 3+ letter/word-sized, high-contrast blobs (similar height, on one line) of which
+    one touches the outer `border` of the frame. A heuristic for drawn pictures only (gallery, stylized). Never raises."""
+    try:
+        import cv2
+        import numpy as np
+        g = cv2.imread(str(img), cv2.IMREAD_GRAYSCALE)
+        if g is None: return False
+        H, W = g.shape
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, W // 160), max(3, H // 90)))
+        m = cv2.max(cv2.morphologyEx(g, cv2.MORPH_TOPHAT, k), cv2.morphologyEx(g, cv2.MORPH_BLACKHAT, k))
+        _, m = cv2.threshold(m, 60, 255, cv2.THRESH_BINARY)
+        n, _, st, _ = cv2.connectedComponentsWithStats(m)
+        boxes = [tuple(st[i][:4]) for i in range(1, n)
+                 if 0.015 * H <= st[i][3] <= 0.09 * H and 0.08 <= st[i][2] / max(1, st[i][3]) <= 8 and st[i][4] > 12]
+        bx, by = int(W * border), int(H * border)
+        for x, y, w, h in boxes:
+            if not (x <= bx or y <= by or x + w >= W - bx or y + h >= H - by): continue
+            row = [b for b in boxes if abs((b[1] + b[3] / 2) - (y + h / 2)) < h * 0.5 and 0.6 < b[3] / h < 1.6]
+            if len(row) >= 3: return True
+        return False
+    except Exception:
+        return False
+
+
+def frame_problem(clip, rung, tmp):
+    """Grok 12-16: a rung's result goes back up the ladder when its frame is mostly black, or (drawn rungs) words touch the
+    frame edge. -> why, or "" when the frame is fine. Never raises."""
+    try:
+        f = _mid_frame(clip, Path(tmp) / f"{rung}_qa.jpg")
+    except Exception:
+        return ""
+    if near_black(f): return "mostly black frame"
+    if rung in TEXT_RUNGS and text_at_edge(f): return "words touch the frame edge"
+    return ""
 
 
 def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):

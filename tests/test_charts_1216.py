@@ -1,5 +1,7 @@
 """Grok 12-16 from Tariq's review of job 20261215_232549: charts and cards never move, charts sit in a safe area, a chart goes
 on the beat that speaks its numbers."""
+from pathlib import Path
+
 from app.studio import legal_gate, render
 
 
@@ -63,3 +65,39 @@ def test_cards_draw_the_credit_in_the_lower_third(tmp_path):
     ib = Image.open(b).convert("L"); W, H = ib.size
     assert ib.getpixel((int(W * 0.08) - 10, int(H * 0.80) + 10)) < 30   # the credit's dark band, inside the safe area
     cards.end_card("Hummingbirds", None, tmp_path / "c.jpg", credit="Based on: X")
+
+
+def test_quoted_speaker_lines_are_recognised():
+    from app.studio import director
+    assert director.QUOTE.search("As she puts it, the bird is a jet engine with feathers.")
+    assert director.QUOTE.search("He says the dive hits nine G.")
+    assert director.QUOTE.search("\u201cThat is the fastest,\u201d the researcher notes.")
+    assert not director.QUOTE.search("Hummingbirds hover by tracing a figure eight.")
+    assert director.QUOTE_SECS <= 4.0
+
+
+def _words(tmp_path, name, x):
+    from PIL import Image, ImageDraw, ImageFont
+    im = Image.new("RGB", (1280, 720), (120, 140, 160)); d = ImageDraw.Draw(im)
+    try: f = ImageFont.truetype("arial.ttf", 44)
+    except OSError: f = ImageFont.load_default()
+    d.text((x, 330), "HUMMINGBIRD WINGBEATS PER SECOND", font=f, fill=(250, 250, 250))
+    p = tmp_path / name; im.save(p); return p
+
+
+def test_text_at_edge_found_and_centred_text_passes(tmp_path):
+    from app.studio import conveyor
+    assert conveyor.text_at_edge(_words(tmp_path, "edge.png", 560))       # runs off the right edge
+    assert not conveyor.text_at_edge(_words(tmp_path, "mid.png", 220))    # well inside
+
+
+def test_frame_problem_black_and_text(tmp_path, monkeypatch):
+    from PIL import Image
+    from app.studio import conveyor
+    black = tmp_path / "b.png"; Image.new("RGB", (640, 360), (6, 6, 8)).save(black)
+    edge = _words(tmp_path, "e.png", 560)
+    frames = {"black.mp4": black, "edge.mp4": edge}
+    monkeypatch.setattr(conveyor, "_mid_frame", lambda clip, dest: frames[Path(clip).name])
+    assert conveyor.frame_problem("black.mp4", "makers", tmp_path) == "mostly black frame"
+    assert conveyor.frame_problem("edge.mp4", "stylized", tmp_path) == "words touch the frame edge"
+    assert conveyor.frame_problem("edge.mp4", "stock", tmp_path) == ""   # real footage: words are part of the scene

@@ -11,6 +11,11 @@ from .llm import LLM
 
 VERSION = 2
 ROLES = {"evidence", "reaction", "context", "fact_check", "joke"}
+# Grok 12-16 (Tariq's review of job 20261215_232549): a line that quotes the speaker or says they make the point may show them
+# saying it - a brief source snippet (QUOTE_SECS max, in the portal with its credit chip, inside the same 15% third-party cap)
+QUOTE = re.compile(r"[\"\u201c\u201d]|\b(?:says?|said|argues?|argued|explains?|explained|puts? it|tells?|told|insists?|"
+                   r"warns?|warned|according to|in (?:his|her|their) (?:own )?words|calls? (?:it|this|that))\b", re.I)
+QUOTE_SECS = 4.0
 
 
 _STOCK = {}   # job -> {"secs", "tries", "hits"}: the stock rung's per-job budget (see the stock rung in run())
@@ -315,6 +320,10 @@ def route_plan(job, plan, cfg, log, stop=lambda: False, kind="short", split=Fals
             # A context or fact-check line that clearly talks about a moment of the source (3+ shared content words with its
             # captions there) may show that moment, credited on screen; a weak match stays an illustration.
             request = source_visuals.auto_request(job, {"vo": vo}, min_overlap=3, secs=6.0)
+        if (not request and decision["role"] in ("context", "fact_check", "joke") and QUOTE.search(vo or "")
+                and cfg.get("source_quoted", True) and not source_visuals.own(job)):
+            request = source_visuals.auto_request(job, {"vo": vo}, min_overlap=2, secs=QUOTE_SECS)
+            if request: decision = {**decision, "reason": decision["reason"] + "; the speaker is quoted - a brief snippet of them"}
         if (not request and prev and prev[1] in ("evidence", "reaction") and decision["role"] in ("context", "fact_check", "joke")
                 and cfg.get("source_followon", True) and not source_visuals.own(job)):
             # owner 2026-12-04: "for this timeline you could have used the clip itself with muted voice and your own narration" -
