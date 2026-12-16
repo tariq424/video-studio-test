@@ -65,6 +65,9 @@ DEFAULTS = {
     "imagebot_clip_timeout": 600,     # one clip (Grok said 5-10 min); no resolution is asked for, ours upscales
     "imagebot_clip_budget_min": 30,   # the whole background pass
     "imagebot_timeout": 180,          # hard limit per picture; a beat never waits longer (an "Allow once" click may be pending)             # Grok clips per explainer; Grok stills after that
+    "smoke_repair_on": True,          # 2026-12-16: smoke-flagged picture bugs re-spliced from media on disk (smoke_repair.py)
+    "smoke_repair_max": 6,            # beats per video
+    "smoke_repair_budget_s": 600,     # whole repair pass, all videos
     "voicestudio_num_step": 10,   # owner 2026-12-12 chose 10: same paragraph 84 s at 16 steps (4.3x real time) -> 43 s (2.3x)
     "grok_clip_timeout": 180,   # owner 2026-12-12: every clip that came back took <= 139 s (12-10..12-12); 300 s waits were dead time
     "grok_prebake_max_min": 10,   # owner 2026-12-12: was 40 (two prebakes cost 80 min of job 20261211_211751); Flow + stock + Cloudflare first

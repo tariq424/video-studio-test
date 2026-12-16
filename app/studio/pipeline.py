@@ -1215,6 +1215,12 @@ class Studio:
                 bad = beat_smoke.scan(mp4, json.loads(tj.read_text(encoding="utf-8")), log)
                 if bad: smoke[mp4.name] = sorted(bad)
             j.save(smoke_open=smoke)
+            if smoke and cfg.get("smoke_repair_on", True) and not stop():
+                # 2026-12-16 (job 20261215_232549 shipped with flags on Short b1-b5): picture bugs are re-spliced from media on
+                # disk (smoke_repair), then only those beats are scanned again. What is left stays for the beat editor.
+                from . import smoke_repair
+                log(f"Smoke repair: {sum(len(v) for v in smoke.values())} flagged beat(s)")
+                smoke_repair.repair(j.dir, cfg, log, stop)
         except Exception as e:
             if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
             log(f"Smoke test skipped ({type(e).__name__}: {str(e)[:200]})")
