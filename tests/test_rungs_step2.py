@@ -36,7 +36,7 @@ class ChartPictures(unittest.TestCase):
 
     def test_a_chart_gets_its_own_picture_and_stays_a_chart(self):
         plan = plan_with_chart(); state = {}
-        with patch.dict(conveyor.RUNGS, {"makers": lambda c: self._clip(c), "stage": lambda c: (None, "unused")}), \
+        with patch.dict(conveyor.RUNGS, {"makers": lambda c: self._clip(c), "stage": lambda c: (None, "no STAGE scene")}), \
                 patch.object(conveyor, "_mid_frame", side_effect=self._frame), \
                 patch.object(conveyor, "vo_of", return_value="The maglev ran at 431 km/h"):
             n = conveyor.chart_pictures({}, self.job, plan, state, print)
@@ -47,17 +47,35 @@ class ChartPictures(unittest.TestCase):
         self.assertTrue((self.job / v["chart_bg"]).is_file())
         rec = state["s0_1#chart_bg"]
         self.assertTrue(rec["done"]); self.assertEqual(rec["rung"], "makers")
-        self.assertEqual([t["rung"] for t in rec["tries"]], ["makers"])
+        self.assertEqual([t["rung"] for t in rec["tries"]], ["stage", "makers"])
 
-    def test_makers_fail_then_stage(self):
+    def test_stage_first_and_the_makers_not_needed(self):
         plan = plan_with_chart(); state = {}
-        with patch.dict(conveyor.RUNGS, {"makers": lambda c: (None, "no maker gave a picture"),
+        with patch.dict(conveyor.RUNGS, {"makers": lambda c: (_ for _ in ()).throw(AssertionError("not needed")),
                                          "stage": lambda c: self._clip(c)}), \
                 patch.object(conveyor, "_mid_frame", side_effect=self._frame), \
                 patch.object(conveyor, "vo_of", return_value="x"):
             conveyor.chart_pictures({}, self.job, plan, state, print)
-        self.assertEqual([t["rung"] for t in state["s0_1#chart_bg"]["tries"]], ["makers", "stage"])
+        self.assertEqual([t["rung"] for t in state["s0_1#chart_bg"]["tries"]], ["stage"])
         self.assertEqual(state["s0_1#chart_bg"]["rung"], "stage")
+
+    def test_two_misses_in_a_row_skip_the_rest(self):
+        plan = plan_with_chart(); sec = plan["sections"][0]
+        for k in range(2, 5):
+            sec["visuals"].append({"id": f"s0_{k}", "type": "chart", "chart": {"kind": "stat", "big": str(k), "caption": "x"}})
+        state = {}; calls = []
+        fail = lambda c: (calls.append(c["bid"]), (None, "nothing"))[1]
+        with patch.dict(conveyor.RUNGS, {"makers": fail, "stage": fail}), patch.object(conveyor, "vo_of", return_value="x"):
+            conveyor.chart_pictures({}, self.job, plan, state, print)
+        self.assertEqual(len(calls), 4)   # 2 charts x (stage, makers), then the other two are skipped
+        self.assertIn("in a row", state["s0_3#chart_bg"]["why"])
+
+    def test_per_chart_cap_is_passed_to_the_rung(self):
+        plan = plan_with_chart(); caps = []
+        def timed(fn, c, cap, name="rung"): caps.append(cap); return None, "nothing"
+        with patch.object(conveyor, "_timed", side_effect=timed), patch.object(conveyor, "vo_of", return_value="x"):
+            conveyor.chart_pictures({"chart_picture_secs": 90}, self.job, plan, {}, print)
+        self.assertLessEqual(caps[0], 90.0); self.assertLessEqual(sum(caps[:1]), 90.0)
 
     def test_nothing_fires_means_the_old_backdrop_and_no_rewalk(self):
         plan = plan_with_chart(); state = {}; calls = []
@@ -66,7 +84,7 @@ class ChartPictures(unittest.TestCase):
             conveyor.chart_pictures({}, self.job, plan, state, print)
             conveyor.chart_pictures({}, self.job, plan, state, print)   # a resumed job does not walk it again
         self.assertNotIn("chart_bg", plan["sections"][0]["visuals"][1])
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 2)   # stage + makers once; the second call finds it done
         self.assertEqual(state["s0_1#chart_bg"]["rung"], "none")
 
     def test_switch_off(self):
@@ -106,6 +124,17 @@ class ChainOrder(unittest.TestCase):
     def test_specific_beats_still_try_real_media_first(self):
         ch = conveyor.CHAINS["specific"]
         self.assertLess(ch.index("koda"), ch.index("makers")); self.assertLess(ch.index("stock"), ch.index("stage"))
+
+
+
+class StageSound(unittest.TestCase):
+    """Video Factory's hang (2026-12-15): the score in one 4 MB+ CDP reply never arrived on clips over ~16 s."""
+
+    def test_score_read_in_slices_and_every_send_times_out(self):
+        src = (Path(__file__).resolve().parents[1] / "app" / "studio" / "stage_kit" / "tools" / "render.mjs").read_text(encoding="utf-8")
+        self.assertIn("window.__score.slice(", src)
+        self.assertNotIn("Buffer.from(await evaluate('window.renderAudio(48000)')", src)
+        self.assertIn("CDP_TIMEOUT_MS", src)
 
 
 if __name__ == "__main__":

@@ -1175,17 +1175,26 @@ def chart_beats(plan):
 
 
 def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
-    """Grok Bot review 2026-12-15: a chart beat gets ITS OWN picture from the picture makers (Grok, ImageBot, Bing...), then
-    the STAGE atlas scene; the chart is laid over it at assembly (explainer._lit_chart), never on a bare dark page. The beat
+    """Grok Bot review 2026-12-15: a chart beat gets ITS OWN picture - the STAGE atlas scene, then the picture makers (Grok,
+    ImageBot, Bing...); the chart is laid over it at assembly (explainer._lit_chart), never on a bare dark page. The beat
     stays a chart: the picture goes to v["chart_bg"] (a still in build/conveyor/chart_bg). No picture -> the previous picture
     or a lit gradient, as before. Every try is logged in state["<beat>#chart_bg"]. -> how many beats were walked."""
     if not cfg.get("chart_pictures_on", True): return 0
-    job = Path(job); n = 0
+    # Grok Bot review 2026-12-15: only a blurred backdrop, so a tight walk - STAGE (fast, local) first, then the makers, about
+    # 90 s per chart, 6 min for the whole job, and after 2 charts in a row with nothing the rest go straight to the gradient.
+    per, budget = float(cfg.get("chart_picture_secs", 90)), float(cfg.get("chart_picture_budget_secs", 360))
+    job = Path(job); n = 0; t_all = time.time(); misses = 0
     for s, v in chart_beats(plan):
         bid = v["id"]; key = f"{bid}#chart_bg"
         if v.get("chart_bg") and (job / v["chart_bg"]).is_file(): continue
         if (state.get(key) or {}).get("done"): continue
         if stop(): raise RuntimeError("cancelled")
+        left = budget - (time.time() - t_all)
+        if misses >= 2 or left < 20:
+            why = "2 charts in a row had no picture" if misses >= 2 else "the job's chart-picture time is spent"
+            log(f"  {bid} (chart picture): skipped ({why}); the chart goes over the previous picture or a gradient")
+            state[key] = {"rung": "none", "done": True, "file": None, "secs": 0.0, "tries": [], "why": why}
+            continue
         ch = v["chart"]; vo = vo_of(plan, s, v)
         subject = " ".join(str(x) for x in (ch.get("title"), ch.get("caption"), ch.get("subtitle")) if x)
         shot = (f"{subject}: " if subject else "") + " ".join(vo.split()[:40])
@@ -1194,9 +1203,11 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
              "idx": 0, "prev_move": None, "prev_tpl": None, "log": log, "tmp": tmp, "deadline": time.time() + 300,
              "out": tmp / "pic.mp4", "meta": {}, "named": bool(NAME.search(shot))}
         pic = None
-        for rung in ("makers", "stage"):
-            c["out"] = tmp / f"{rung}.mp4"; c["meta"] = {}; t0 = time.time()
-            cap = float(cfg.get(CAPS[rung], 300)) if rung in CAPS else float(cfg.get("conveyor_rung_secs", RUNG_CAP))
+        end = time.time() + min(per, left)
+        for rung in ("stage", "makers"):
+            cap = end - time.time()
+            if cap < 10: break
+            c["out"] = tmp / f"{rung}.mp4"; c["meta"] = {}; c["deadline"] = end; t0 = time.time()
             res, why = _timed(RUNGS[rung], c, cap, rung)
             tries.append({"rung": rung, "ok": bool(res), "secs": round(time.time() - t0, 1), "why": str(why)[:200],
                           **({"sub": c["meta"]["sub"]} if c["meta"].get("sub") else {})})
@@ -1210,6 +1221,7 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
         if pic:
             v["chart_bg"] = str(pic.relative_to(job)).replace("\\", "/")
             if c.get("named"): v["chart_bg_tag"] = "GENERATED · AI picture"
+        misses = 0 if pic else misses + 1
         state[key] = {"rung": tries[-1]["rung"] if pic else "none", "done": True, "file": v.get("chart_bg"),
                       "secs": round(time.time() - t_b, 1), "tries": tries}
         n += 1

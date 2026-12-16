@@ -58,7 +58,15 @@ ws.onmessage = (m) => {
   else if (msg.method === 'Runtime.consoleAPICalled') log('page:', msg.params.args.map((a) => a.value ?? a.description).join(' '));
   else if (msg.method === 'Runtime.exceptionThrown') log('PAGE ERROR:', msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
 };
-const send = (method, params = {}) => new Promise((ok, bad) => { const id = nextId++; waiting.set(id, { ok, bad }); ws.send(JSON.stringify({ id, method, params })); });
+// 2026-12-15 (Video Factory's hang, reported by Grok Bot): a CDP reply that never comes must not hang the render - every send
+// gives up after CDP_TIMEOUT_MS (120 s); the caller (stage_rung) then retries or climbs.
+const CDP_TIMEOUT_MS = Number(process.env.CDP_TIMEOUT_MS || 120000);
+const send = (method, params = {}) => new Promise((ok, bad) => {
+  const id = nextId++;
+  const t = setTimeout(() => { if (waiting.delete(id)) bad(new Error(`CDP ${method} gave no reply in ${CDP_TIMEOUT_MS / 1000} s`)); }, CDP_TIMEOUT_MS);
+  waiting.set(id, { ok: (v) => { clearTimeout(t); ok(v); }, bad: (e) => { clearTimeout(t); bad(e); } });
+  ws.send(JSON.stringify({ id, method, params }));
+});
 const evaluate = async (expression) => {
   const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
@@ -105,7 +113,13 @@ if (args.video) {
   }
   ff.stdin.end(); await ffDone;
   log('rendering sound');
-  fs.writeFileSync(wavFile, Buffer.from(await evaluate('window.renderAudio(48000)'), 'base64'));
+  // the score comes back in 1 MB slices: one 4 MB+ Runtime.evaluate reply (a clip over ~16 s) never arrived (Factory, 2026-12-15)
+  const total = await evaluate('Promise.resolve(window.renderAudio(48000)).then((b) => { window.__score = String(b || ""); return window.__score.length; })');
+  const SLICE = 1 << 20; let b64 = '';
+  for (let i = 0; i < total; i += SLICE) b64 += await evaluate(`window.__score.slice(${i}, ${i + SLICE})`);
+  await evaluate('delete window.__score, true');
+  if (b64.length !== total) throw new Error(`sound score cut short (${b64.length} of ${total} chars)`);
+  fs.writeFileSync(wavFile, Buffer.from(b64, 'base64'));
   await new Promise((ok, bad) => spawn('ffmpeg', ['-y', '-loglevel', 'error', '-i', silent, '-i', wavFile, '-filter:a', 'loudnorm=I=-15:TP=-1.5:LRA=11,alimiter=limit=0.8:level=false',
     '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-shortest', outFile], { stdio: 'inherit' })
     .on('close', (c) => (c === 0 ? ok() : bad(new Error('mux exit ' + c)))));
