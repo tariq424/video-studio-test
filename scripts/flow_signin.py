@@ -16,7 +16,7 @@ def main():
     lock = fw.Lock(cfg); lock.acquire("Flow sign-in")
     pw = ctx = None
     try:
-        pw, ctx, page = fw.open_browser(cfg, onscreen=True)
+        pw, ctx, page = fw.open_browser(cfg, onscreen=True, signin=True)
         fw.goto(page, fw.FLOW_HOME)
         print(f"Profile: {fw.profile_dir(cfg)}. Sign in to Google Flow in the Chrome window ...", flush=True)
         fw.gate(page, wait_s=900)

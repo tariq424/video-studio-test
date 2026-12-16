@@ -67,7 +67,7 @@ def test_repair_splices_and_rescans_only_fixed_beats(tmp_path, monkeypatch):
     monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l: supplied.append((b, src)) or f"c_{b}")
     monkeypatch.setattr(edit, "apply_batch", lambda j, batch, c, l: applied.append(batch))
     import contextlib
-    monkeypatch.setattr(gpu_lock, "holder", lambda desc="": contextlib.nullcontext())
+    monkeypatch.setattr(gpu_lock, "holder", lambda desc="", **k: contextlib.nullcontext())
     left = sr.repair(tmp_path, {"smoke_repair_on": True}, log=lambda *a: None)
     assert [b for b, _ in supplied] == ["b1"] and supplied[0][1].endswith("framed_c.mp4")
     assert applied == [[("b1", ["c_b1"], "auto")]]
@@ -127,7 +127,7 @@ def test_reflagged_beat_is_undone_and_clean_ones_reapplied(tmp_path, monkeypatch
     calls = []
     monkeypatch.setattr(edit, "apply_batch", lambda j, batch, c, l: calls.append(("apply", [x[0] for x in batch])))
     monkeypatch.setattr(edit, "undo", lambda j, l: calls.append(("undo",)))
-    monkeypatch.setattr(gpu_lock, "holder", lambda desc="": contextlib.nullcontext())
+    monkeypatch.setattr(gpu_lock, "holder", lambda desc="", **k: contextlib.nullcontext())
     left = sr.repair(tmp_path, {}, log=lambda *a: None)
     assert calls == [("apply", ["b1", "b2"]), ("undo",), ("apply", ["b1"])]
     assert left == {"short_final.mp4": ["b2"]}

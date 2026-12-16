@@ -17,6 +17,15 @@ on_out_of_credit = None    # set by the job runner: called once with the message
 class OutOfCredit(RuntimeError):
     """The model provider says the account has no credit: never retried; the job stops."""
 
+def num_ctx(cfg, model=None):
+    """One context size per Ollama model on EVERY call (Grok 12-16): a call with another num_ctx makes Ollama reload the model,
+    and no num_ctx loads it at its 65536-token default (9.3 GB, job 20261215_232549). The vision model (vet_model) uses
+    vet_num_ctx (8192); any other model llm_num_ctx (16384)."""
+    cfg = cfg or {}
+    if model is None or model == cfg.get("vet_model", "qwen2.5vl:7b"): return int(cfg.get("vet_num_ctx", 8192))
+    return int(cfg.get("llm_num_ctx", 16384))
+
+
 class LocalServer:
     """Local model via Ollama (http://127.0.0.1:11434). Unloads the model afterwards to free the GPU for WanGP."""
     def __init__(self, cfg, log):
@@ -34,7 +43,7 @@ class LocalServer:
     def chat(self, system, user, max_tokens):
         msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}]
         r = requests.post(self.url + "/api/chat", timeout=3600, json={"model": self.model, "messages": msgs, "stream": False,
-            "think": False, "keep_alive": "10m", "options": {"num_ctx": 16384, "num_predict": max_tokens, "temperature": 0.6}})
+            "think": False, "keep_alive": "10m", "options": {"num_ctx": num_ctx(self.cfg, self.model), "num_predict": max_tokens, "temperature": 0.6}})
         if r.status_code != 200: raise RuntimeError(f"Ollama error {r.status_code}: {r.text[:300]}")
         t = r.json()["message"]["content"]
         t = re.sub(r"<think>.*?</think>", "", t, flags=re.S).strip()
@@ -223,7 +232,8 @@ def vision(cfg, image_path, text):
     if p == "local":
         r = requests.post(cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/") + "/api/chat", timeout=300, json={
             "model": cfg.get("vet_model", "qwen2.5vl:7b"), "stream": False, "keep_alive": "5m",
-            "messages": [{"role": "user", "content": text, "images": [b64]}], "options": {"temperature": 0.1, "num_predict": 200}})
+            "messages": [{"role": "user", "content": text, "images": [b64]}],
+            "options": {"temperature": 0.1, "num_predict": 200, "num_ctx": num_ctx(cfg)}})
         if r.status_code != 200: raise RuntimeError(f"Ollama vision error {r.status_code}: {r.text[:200]}")
         return r.json()["message"]["content"]
     if p == "zai":

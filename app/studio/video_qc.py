@@ -173,7 +173,8 @@ def targets(job, flagged=()):
 def _real(rec):
     """Licensed real footage (Koda's delivered stock, keyword stock) -> True. Anything generated - Koda's <beat>_gen pictures
     and clips made from them, every maker - is AI and gets the strict people rule (Grok 2026-12-16)."""
-    why = str(rec.get("why") or "").lower()
+    if rec.get("origin") in ("real", "ai"): return rec["origin"] == "real"   # stamped when the beat was locked
+    why = str(rec.get("why") or "").lower()   # beats locked before 2026-12-16
     return rec.get("rung") in REAL_RUNGS and not any(k in why for k in ("generated", "kodagen", "_gen"))
 
 
@@ -181,6 +182,8 @@ def _left(key, log):
     """atexit: clips still queued when the process exits are logged as not checked (shadow gaps make sense)."""
     st = _QUEUE.pop(key, None)
     if not st or not st["left"]: return
+    try: (Path(key) / "build" / "video_qc_queue.json").unlink()
+    except OSError: pass
     recs = st["records"] + [{"job": Path(key).name, "bid": b, "verdict": None, "reason": "not checked - process exited",
                              "mode": "shadow", "secs": 0.0} for b in st["left"]]
     try:
@@ -188,6 +191,38 @@ def _left(key, log):
         log(f"video QC: {len(st['left'])} clip(s) not checked - process exited ({', '.join(st['left'][:12])})")
     except Exception:
         pass
+
+
+def _save_queue(key):
+    """The clips still to check, on disk (build/video_qc_queue.json), so a hard kill leaves a trace for sweep()."""
+    q = Path(key) / "build" / "video_qc_queue.json"
+    try:
+        left = (_QUEUE.get(key) or {}).get("left")
+        if left: q.write_text(json.dumps({"left": left, "pid": os.getpid()}), encoding="utf-8")
+        elif q.exists(): q.unlink()
+    except OSError:
+        pass
+
+
+def sweep(jobs_root, log=print):
+    """A run killed outright (no atexit): its queue file is still there. Its clips are added to video_qc.json as
+    'not checked - process killed' (Grok 12-16) and the queue file is removed. -> how many clips. Never raises."""
+    n = 0
+    for q in Path(jobs_root).glob("*/build/video_qc_queue.json"):
+        job = q.parents[1]
+        if str(job) in _QUEUE: continue   # running here
+        try:
+            left = json.loads(q.read_text(encoding="utf-8")).get("left") or []
+            f = job / "build" / "video_qc.json"
+            recs = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else []
+            done = {r.get("bid") for r in recs}
+            add = [{"job": job.name, "bid": b, "verdict": None, "reason": "not checked - process killed", "mode": "shadow",
+                    "secs": 0.0} for b in left if b not in done]
+            f.write_text(json.dumps(recs + add, indent=1), encoding="utf-8"); q.unlink(); n += len(add)
+            if add: log(f"video QC: {job.name}: {len(add)} clip(s) were not checked - process killed")
+        except (OSError, ValueError):
+            continue
+    return n
 
 
 def summary(records):
@@ -215,7 +250,7 @@ def run(cfg, job, log=print, stop=lambda: False, asker=None, pending=None, sleep
     timeout_s = int(cfg.get("video_qc_timeout_s", 720) if mode == "shadow" else cfg.get("video_qc_enforce_timeout_s", 180))
     fails, off, records = 0, None, []
     key = str(job); _QUEUE[key] = {"left": [x["bid"] for x in items], "records": records}
-    atexit.register(_left, key, log)
+    atexit.register(_left, key, log); _save_queue(key)
     log(f"video QC (shadow): {len(items)} clip(s) to Koda one at a time, in the background - nothing changes")
     for it in items:
         if stop(): break
@@ -242,14 +277,14 @@ def run(cfg, job, log=print, stop=lambda: False, asker=None, pending=None, sleep
             else:
                 fails = 0
         records.append(rec)
-        if it["bid"] in _QUEUE.get(key, {}).get("left", []): _QUEUE[key]["left"].remove(it["bid"])
+        if it["bid"] in _QUEUE.get(key, {}).get("left", []): _QUEUE[key]["left"].remove(it["bid"]); _save_queue(key)
         log(f"  {it['bid']}: video QC (shadow): {rec['verdict'] or 'no verdict'} - {rec['reason'][:140]} ({rec['secs']} s)")
         try: (job / "build" / "video_qc.json").write_text(json.dumps(records, indent=1), encoding="utf-8")
         except OSError: pass
     if stop() and _QUEUE.get(key, {}).get("left"):
         records += [{"job": job.name, "bid": b, "verdict": None, "reason": "not checked - stopped", "mode": "shadow", "secs": 0.0}
                     for b in _QUEUE[key]["left"]]
-    _QUEUE.pop(key, None)
+    _QUEUE.pop(key, None); _save_queue(key)
     log(f"video QC (shadow) done: {summary(records)}")
     try:
         from .pipeline import Job
@@ -262,6 +297,8 @@ def run(cfg, job, log=print, stop=lambda: False, asker=None, pending=None, sleep
 def start(cfg, job, log=print, flagged=()):
     """Run the checks in a background thread (the job never waits). One run per job. -> the thread, or None."""
     if mode_of(cfg) == "off": return None
+    try: sweep(Path(job).parent, log)
+    except Exception: pass
     key = str(Path(job))
     t = _RUNNING.get(key)
     if t and t.is_alive(): return t

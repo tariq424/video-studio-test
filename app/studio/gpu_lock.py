@@ -249,8 +249,9 @@ def force_release(reason="manual force-release"):
 
 
 @contextlib.contextmanager
-def holder(desc="gpu", on_wait=None):
-    if not acquire(desc=desc, on_wait=on_wait):   # only in GPU-light mode can a no-timeout acquire give up
+def holder(desc="gpu", on_wait=None, timeout=None):
+    """with holder(...): the GPU for the block. timeout (s): give up then with GpuBusy instead of waiting forever."""
+    if not acquire(desc=desc, on_wait=on_wait, timeout=timeout):   # GPU-light mode or the timeout ran out
         b = busy_elsewhere() or {}
         raise GpuBusy(f"GPU busy ({b.get('desc', 'another job')}); skipped, beat marked for a revisit")
     try: yield

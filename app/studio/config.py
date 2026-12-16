@@ -118,6 +118,9 @@ DEFAULTS = {
     "jobs_dir": r"F:\videos\video_studio\jobs",   # outputs stay on F:\videos
     "vet_provider": "local",          # stock-clip vetting: local (Ollama vision) | zai | claude | off
     "vet_model": "qwen2.5vl:7b",
+    "flow_late_upgrade": True,        # 2026-12-16: before assembly, a late Flow shot replaces a stylized/card beat
+    "smoke_repair_gpu_wait_s": 1800,  # 2026-12-16: smoke repair gives up on the GPU after this (beats stay for the beat editor)
+    "llm_num_ctx": 16384,             # 2026-12-16: every other local Ollama model, one size on every call (no reloads)
     "vet_num_ctx": 8192,              # 2026-12-16: bounded context (Ollama default 65536 took 9.3 GB and starved the narration voice)
     "camera_moves": "static",  # owner 2026-12-04 eve: stills shown flat and whole, as the video factory does - no depth mesh, no cut-outs ("too much circus"); "atlas" = 3D depth-mesh moves
     "backups_in_tow": True,           # owner 2026-12-05: every beat's backup (a still of the source) made right after the roadmap

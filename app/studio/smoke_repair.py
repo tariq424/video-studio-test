@@ -146,7 +146,8 @@ def repair(job, cfg, log=print, stop=lambda: False):
                     log(f"  smoke repair {bid} ({eid}): {Path(item['src']).name} ({item['kind']}) with a camera move")
                 if len(batch) > had: done.append(bid)
             if batch:
-                with gpu_lock.holder(desc=f"smoke-repair:{job.name}:{len(batch)} beat(s)"):
+                wait = float(cfg.get("smoke_repair_gpu_wait_s", 1800))   # Grok 12-16: never wait on the GPU for ever
+                with gpu_lock.holder(desc=f"smoke-repair:{job.name}:{len(batch)} beat(s)", timeout=wait):
                     edit.apply_batch(job, batch, cfg, log)
                 left = beat_smoke.scan(mp4, json.loads(tj.read_text(encoding="utf-8")), log, only=set(done))
                 if left:
@@ -154,7 +155,7 @@ def repair(job, cfg, log=print, stop=lambda: False):
                     keep = [x for x in batch if owner[x[0]] not in left]
                     log(f"  smoke repair {name}: {', '.join(sorted(left))} still flagged after the splice; undoing the pass"
                         + (f" and re-applying the {len(keep)} clean beat(s)" if keep else ""))
-                    with gpu_lock.holder(desc=f"smoke-repair-undo:{job.name}"):
+                    with gpu_lock.holder(desc=f"smoke-repair-undo:{job.name}", timeout=wait):
                         edit.undo(job, log)
                         if keep: edit.apply_batch(job, keep, cfg, log)
                     done = [d for d in done if d not in left]

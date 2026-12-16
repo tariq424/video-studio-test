@@ -57,6 +57,17 @@ NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene librar
 PROV = {"source": "source", "koda": "stock_exchange", "gallery": "threejs", "flow": "flow_batch", "stock": "stock",
         "cloud": "cloud", "stock_similar": "stock", "card": "card"}
 
+REAL_ORIGIN = {"source", "koda", "stock", "stock_similar"}   # licensed / own real footage
+
+
+def origin_of(rung, why=""):
+    """'real' (filmed: source, Koda's delivered stock, stock) or 'ai' (anything made: makers, Flow, STAGE, gallery, Koda's
+    generated pictures), stamped on each beat when it is locked (Grok 12-16); the video inspector's people rule keys off it."""
+    if rung in (None, "card", "none"): return None
+    w = str(why or "").lower()
+    return "real" if rung in REAL_ORIGIN and not any(k in w for k in ("generated", "kodagen", "_gen")) else "ai"
+
+
 _RUN = {}               # job dir -> pool state
 NAME = re.compile(r"\b(?!The |A |An )[A-Z][a-z]+(?: [A-Z][a-z]+)+\b")   # "Xi Jinping", "Donald Trump" in a prompt
 _LOCK = threading.Lock()
@@ -372,7 +383,9 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
             st["planned"].set()
             try:
                 from . import stock_exchange
-                threading.Thread(target=stock_exchange.send_plan, args=(c, job, log), daemon=True).start()   # Koda: ONE batch
+                from . import flow_batch as _fbm
+                fids = {b["id"] for b in _flow_beats(c, items, pool, src)} if _fbm.enabled(c)[0] else set()
+                threading.Thread(target=stock_exchange.send_plan, args=(c, job, log, fids), daemon=True).start()   # Koda: ONE batch
             except Exception as e: log(f"  conveyor pool: Koda batch not sent ({str(e)[:80]})")
             bible, project, labels = {}, None, {}
             try:   # owner 2026-12-13: one look per video - the recurring people / places / objects first (one Flow message)
@@ -1111,7 +1124,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         if res:
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))
-            rec = {"rung": rung, "file": rel, "why": str(why)[:300], "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
+            rec = {"rung": rung, "file": rel, "why": str(why)[:300], "origin": origin_of(rung, why), "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
                    "look": look_of(pool_row), "fit": c.get("meta", {}).get("score")}
             if c.get("meta", {}).get("unverified"): rec["revisit"] = "check"   # looked at again once the job has the GPU
             return rec
@@ -1352,6 +1365,44 @@ def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
     except Exception: pass
     log(f"Conveyor: revisit done in {(time.time() - t0) / 60:.1f} min - {better} of {len(want)} beat(s) now have a checked picture")
     return len(want)
+
+
+UPGRADE_FROM = ("stylized", "card")   # rungs below Flow in the made chain
+
+
+def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):
+    """Grok 12-16: Flow runs only in the background, so a shot can land after its beat was locked. Just before assembly, a
+    beat that ended BELOW Flow in the chain (stylized, card) and whose Flow picture is now on disk walks the Flow rung alone;
+    when it passes, it replaces the beat, else the beat keeps what it had (plan entry restored). Never waits. -> beats upgraded."""
+    if not cfg.get("flow_late_upgrade", True): return 0
+    job = Path(job); sf = _dir(job) / "state.json"; state = _read(sf, {})
+    fdir = job / "build" / "conveyor_flow"
+    want = [(i, s, v) for i, (s, v) in enumerate(beats(plan))
+            if (state.get(v["id"]) or {}).get("rung") in UPGRADE_FROM and (fdir / f"{v['id']}.jpg").is_file()]
+    if not want: return 0
+    from . import story_facts
+    cfg = story_facts.with_facts(cfg, job, log)
+    pool = _read(_dir(job) / "pool.json", {}); secs_of = slot_secs(cfg, job, plan, log)
+    log(f"Conveyor: {len(want)} late Flow shot(s) arrived for beats that ended on {'/'.join(UPGRADE_FROM)} - trying them")
+    up, prev = 0, {}
+    for idx, s, v in want:
+        if stop(): raise RuntimeError("cancelled")
+        old = state[v["id"]]; keep = json.loads(json.dumps(v))
+        secs = round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2)
+        try:
+            rec = beat(dict(cfg, conveyor_rungs=["flow"]), job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop)
+        except Exception as e:
+            if str(e) == "cancelled": raise
+            rec = {"rung": "error", "why": f"{type(e).__name__}: {str(e)[:120]}"}
+        if rec.get("rung") == "flow":
+            rec.update(upgraded_from=old.get("rung")); rec.pop("revisit", None); state[v["id"]] = rec; up += 1
+            log(f"  {v['id']}: upgraded {old.get('rung')} -> Flow picture")
+        else:
+            v.clear(); v.update(keep)
+            log(f"  {v['id']}: late Flow shot not used ({str(rec.get('why'))[:100]}); keeps its {old.get('rung')}")
+        _write(sf, state)
+    if up and save: save(plan)
+    return up
 
 
 def check_files(job, plan, log=print):

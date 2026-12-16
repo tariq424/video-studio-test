@@ -210,9 +210,10 @@ def plan_requests(job):
     return out
 
 
-def send_plan(cfg, job, log=print):
+def send_plan(cfg, job, log=print, flow_ids=()):
     """At the end of planning, after our own stock search: the job's ONE batch - the stock beats that search left empty - so
-    Muse works while the job renders. Never raises."""
+    Muse works while the job renders. flow_ids: the long video's beats in its Flow batch - Koda's generated pictures go to
+    the beats Flow does NOT cover first (Grok 12-16). Never raises."""
     try:
         if not on(cfg): return None
         reqs = plan_requests(job)
@@ -220,7 +221,9 @@ def send_plan(cfg, job, log=print):
             led = _read(job)
             if led.get("sent"): return None
             for e in reqs: led["requests"].setdefault(e["request_id"], e)
-            led["planned"] = True; _write(job, led)
+            led["planned"] = True
+            if flow_ids: led["flow_ids"] = sorted(set(flow_ids))
+            _write(job, led)
         if not reqs: log("Stock requests: no beat to ask Muse for"); return None
         return send(cfg, job, log)
     except Exception as e:
@@ -364,7 +367,8 @@ def send(cfg, job, log=print):
             cap = limits.cap(cfg, "koda_stock_max")
             asked, left = _pick(open_, len(open_) if cap is None else max(0, cap - already))
             gcap = max(0, int(cfg.get("koda_max_per_job", 12)) - gen_done) if cfg.get("koda_generate_on", True) else 0
-            gen.sort(key=gen_priority, reverse=True)   # figures / action first (Grok review 12-16)
+            fl = set(led.get("flow_ids") or [])   # beats Flow covers go last; then figures / action first (Grok 12-16)
+            gen.sort(key=lambda e: (not (e.get("kind") != "short" and e.get("beat") in fl), gen_priority(e)), reverse=True)
             asked += gen[:gcap]; left += gen[gcap:]
             for e in left: e["closed"] = {"status": "not_asked", "why": "over the per-job cap; its beat goes down the rungs",
                                           "at": time.time()}

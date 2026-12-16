@@ -423,7 +423,8 @@ def _vision(cfg, image, prompt):
 def vet_ctx(cfg):
     """2026-12-16 job 232549: with no num_ctx, Ollama loaded qwen2.5vl at its 65536-token default - 9.3 GB of the 16 GB card -
     and the narration voice beside it slowed from ~1 to 5-8 min per clip. One picture + a short prompt fits in 8192 (~6 GB)."""
-    return int(cfg.get("vet_num_ctx", 8192))
+    from .llm import num_ctx
+    return num_ctx(cfg)
 
 def ensure_vet_model(cfg, log):
     if cfg.get("vet_provider", "local") != "local": return

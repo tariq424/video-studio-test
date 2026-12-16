@@ -47,6 +47,11 @@ class Blocker(Exception):
     """A step cannot run now, with the reason (signed out, busy, the page changed)."""
 
 
+class SignedOut(Blocker):
+    """Google showed a sign-in page. Stop at once and touch nothing more until the owner signs in again (12-16: a 4th probe
+    in a row got the profile signed out and an audio CAPTCHA)."""
+
+
 class Flagged(Blocker):
     """Google flagged the browser session (unusual activity, rate limit): not a prompt refusal. Stop, never retry."""
 
@@ -61,6 +66,37 @@ def profile_dir(cfg):
     if (cfg or {}).get("flow_profile_dir"): return Path(cfg["flow_profile_dir"])
     from . import mediaroutes
     return mediaroutes.data_dir(cfg or {}) / "profiles" / "flow"
+
+
+_STATE = {"cfg": None, "signin": False}
+COOLDOWN_S = 90   # flow_web_cooldown_s: least time between two opens of the Flow browser (Grok 12-16)
+
+
+def _state_file(cfg):
+    return profile_dir(cfg).with_name("flow_web_state.json")
+
+
+def _read_state(cfg):
+    try: return json.loads(_state_file(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError): return {}
+
+
+def _write_state(cfg, **kw):
+    st = dict(_read_state(cfg), **kw)
+    try:
+        f = _state_file(cfg); f.parent.mkdir(parents=True, exist_ok=True); f.write_text(json.dumps(st), encoding="utf-8")
+    except OSError:
+        pass
+    return st
+
+
+def stop_on_signin(page):
+    """Any accounts.google.com page outside the owner's sign-in run: mark the profile signed out and stop (SignedOut).
+    Later runs refuse to open Flow until scripts/flow_signin.py succeeds."""
+    url = str(getattr(page, "url", "") or "").lower()
+    if _STATE["signin"] or not ("accounts.google.com" in url or any(h in url for h in SIGNIN_HOSTS)): return
+    if _STATE["cfg"] is not None: _write_state(_STATE["cfg"], signed_out_at=time.time(), signed_out_url=url[:120])
+    raise SignedOut("Google showed a sign-in page - stopped; run scripts/flow_signin.py once and sign in")
 
 
 def cdp_port(cfg):
@@ -132,8 +168,18 @@ def _clean_exit(profile):
         pass
 
 
-def open_browser(cfg, onscreen=False):
-    """-> (pw, ctx, page) on Video Studio's own Chrome profile. Raises Blocker."""
+def open_browser(cfg, onscreen=False, signin=False, sleep=time.sleep):
+    """-> (pw, ctx, page) on Video Studio's own Chrome profile. Raises Blocker. Refuses while the profile is marked signed
+    out (signin=True is the owner's sign-in run); waits out the cool-down since the last open (bounded, never hangs)."""
+    _STATE.update(cfg=cfg, signin=bool(signin))
+    st = _read_state(cfg)
+    if not signin and st.get("signed_out_at"):
+        raise SignedOut("Video Studio's Flow profile is marked signed out "
+                        f"({time.strftime('%Y-%m-%d %H:%M', time.localtime(st['signed_out_at']))}) - run scripts/flow_signin.py")
+    gap = float((cfg or {}).get("flow_web_cooldown_s", COOLDOWN_S)) - (time.time() - float(st.get("last_open") or 0))
+    if not signin and gap > 0:
+        log(f"Flow cool-down: {gap:.0f} s since the last open"); sleep(gap)
+    _write_state(cfg, last_open=time.time())
     from playwright.sync_api import sync_playwright
     port, prof = cdp_port(cfg), profile_dir(cfg)
     if not _cdp_up(port):
@@ -170,9 +216,11 @@ def close_browser(pw, ctx):
 def goto(page, url):
     for i in range(2):
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=30000); return
+            page.goto(url, wait_until="domcontentloaded", timeout=30000)
         except Exception as e:
             if i: raise Blocker(f"{url} did not load ({str(e).splitlines()[0][:100]})")
+            continue
+        stop_on_signin(page); return
 
 
 def _seen(page, sel, ms=1200):
@@ -196,7 +244,10 @@ def gate(page, wait_s=0):
     t0 = time.time()
     while True:
         ok, why = signed_in(page)
-        if ok: return
+        if ok:
+            if _STATE["signin"] and _STATE["cfg"] is not None: _write_state(_STATE["cfg"], signed_out_at=None)
+            return
+        if not wait_s: stop_on_signin(page)
         if ok is False and not wait_s:
             raise Blocker("Video Studio's Flow profile is signed out - run scripts/flow_signin.py once and sign in")
         if time.time() - t0 >= wait_s:
@@ -242,15 +293,38 @@ def _new_project_button(page):
 def press(page, loc):
     """Click a control even under Flow's home walkthrough. Live check 2026-12-16: the walkthrough overlay
     (#home-walkthrough-step-text in .cdk-overlay-container) intercepts pointer events, so a plain click times out; focusing
-    the control and pressing Enter works, a synthetic click is the last try. -> how it was pressed."""
+    the control and pressing Enter works, a synthetic click is the last try. Grok 12-16: dismiss the walkthrough first (Escape, then its
+    Skip/Close/Got it button). -> how it was pressed."""
+    dismiss_walkthrough(page)
     try:
-        loc.click(timeout=6000); return "click"
+        loc.click(timeout=6000); how = "click"
     except Exception:
-        pass
-    try:
-        loc.focus(timeout=3000); page.keyboard.press("Enter"); page.wait_for_timeout(1200); return "enter"
-    except Exception:
-        loc.dispatch_event("click"); return "dispatch"
+        try:
+            loc.focus(timeout=3000); page.keyboard.press("Enter"); page.wait_for_timeout(1200); how = "enter"
+        except Exception:
+            loc.dispatch_event("click"); how = "dispatch"
+    stop_on_signin(page)
+    return how
+
+
+WALKTHROUGH = "#home-walkthrough-step-text"
+
+
+def dismiss_walkthrough(page):
+    """Flow's home walkthrough overlay, if shown: Escape, then a Skip / Close / Got it button inside the overlay. -> bool."""
+    if not _seen(page, WALKTHROUGH, 600): return False
+    try: page.keyboard.press("Escape"); page.wait_for_timeout(800)
+    except Exception: pass
+    if not _seen(page, WALKTHROUGH, 400): return True
+    for name in ("skip", "close", "got it", "done", "dismiss"):
+        try:
+            b = page.locator(".cdk-overlay-container").get_by_role("button", name=re.compile(name, re.I)).first
+            if b.count() and b.is_visible(timeout=400):
+                b.click(timeout=3000); page.wait_for_timeout(800)
+                if not _seen(page, WALKTHROUGH, 400): return True
+        except Exception:
+            continue
+    return False
 
 
 def new_project(page):

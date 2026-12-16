@@ -149,3 +149,74 @@ def test_stock_rung_does_not_ask_koda_twice(tmp_path, monkeypatch):
 def test_flow_cap_is_off():
     assert config.DEFAULTS["flow_max_per_video"] is None
     assert config.DEFAULTS["graphics_claude_max_per_video"] == 3   # paid API: kept until the owner answers
+
+
+def test_run_tree_own_process_group_on_windows(monkeypatch):
+    import os, subprocess
+    from app.studio import procs
+    seen = {}
+    class P:
+        pid, returncode = 1, 0
+        def __init__(self, cmd, **kw): seen.update(kw)
+        def communicate(self, timeout=None): return "", ""
+    monkeypatch.setattr(procs.subprocess, "Popen", P)
+    procs.run_tree(["x"], 5, creationflags=8)
+    if os.name == "nt":
+        assert seen["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP and seen["creationflags"] & 8
+
+
+def test_one_num_ctx_per_ollama_model():
+    from app.studio import llm, footage
+    cfg = {"vet_model": "qwen2.5vl:7b", "vet_num_ctx": 8192, "llm_num_ctx": 16384}
+    assert llm.num_ctx(cfg) == footage.vet_ctx(cfg) == llm.num_ctx(cfg, "qwen2.5vl:7b") == 8192
+    assert llm.num_ctx(cfg, "qwen3:14b") == 16384
+
+
+def test_gpu_holder_timeout_gives_up(monkeypatch, tmp_path):
+    import threading
+    monkeypatch.setenv("GPU_LOCK_FILE", str(tmp_path / "gpu.lock"))   # never the real lock the Factory shares
+    from app.studio import gpu_lock
+    held, done = threading.Event(), threading.Event()
+    def other():
+        with gpu_lock.holder(desc="test-other"):
+            held.set(); done.wait(10)
+    t = threading.Thread(target=other); t.start(); held.wait(5)
+    try:
+        import pytest
+        with pytest.raises(gpu_lock.GpuBusy):
+            with gpu_lock.holder(desc="test-me", timeout=0.3): pass
+    finally:
+        done.set(); t.join(5)
+
+
+def _upgrade_job(tmp_path):
+    import json
+    job = tmp_path / "j"; (job / "build" / "conveyor").mkdir(parents=True); (job / "build" / "conveyor_flow").mkdir(parents=True)
+    for b in ("b1", "b2", "b3"): (job / "build" / "conveyor_flow" / f"{b}.jpg").write_bytes(b"x")
+    state = {"b1": {"rung": "stylized"}, "b2": {"rung": "makers"}, "b3": {"rung": "card"}, "b4": {"rung": "card"}}
+    (job / "build" / "conveyor" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    plan = {"sections": [{"vo": "x", "visuals": [{"id": b, "prompt": "p", "stock": f"old_{b}"} for b in ("b1", "b2", "b3", "b4")]}]}
+    return job, plan
+
+
+def test_late_flow_upgrade_only_below_flow(monkeypatch, tmp_path):
+    import json
+    from app.studio import conveyor
+    job, plan = _upgrade_job(tmp_path)
+    monkeypatch.setattr(conveyor, "beats", lambda p: [(p["sections"][0], v) for v in p["sections"][0]["visuals"]])
+    monkeypatch.setattr(conveyor, "slot_secs", lambda *a, **k: {})
+    from app.studio import story_facts
+    monkeypatch.setattr(story_facts, "with_facts", lambda cfg, job, log: cfg)
+    walked = []
+    def fake_beat(cfg, job, plan, s, v, *a, **k):
+        walked.append((v["id"], tuple(cfg["conveyor_rungs"])))
+        if v["id"] == "b1": v["stock"] = "flow_b1"; return {"rung": "flow", "file": "x"}
+        v.pop("stock", None); return {"rung": "card", "why": "Flow picture failed its check"}
+    monkeypatch.setattr(conveyor, "beat", fake_beat)
+    assert conveyor.flow_upgrade({}, job, plan, log=lambda *_: None) == 1
+    assert walked == [("b1", ("flow",)), ("b3", ("flow",))]          # makers (above Flow) and b4 (no Flow shot) untouched
+    vis = {v["id"]: v for v in plan["sections"][0]["visuals"]}
+    assert vis["b1"]["stock"] == "flow_b1" and vis["b3"]["stock"] == "old_b3"   # failed try restores the plan entry
+    st = json.loads((job / "build" / "conveyor" / "state.json").read_text(encoding="utf-8"))
+    assert st["b1"]["upgraded_from"] == "stylized" and st["b3"]["rung"] == "card"
+    assert conveyor.flow_upgrade({"flow_late_upgrade": False}, job, plan) == 0

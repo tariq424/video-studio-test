@@ -943,6 +943,14 @@ class Studio:
 
             dbg.manual(st)
             j.save(prog={"out": output_of(st), "stage": st, "n": 0, "of": 0})
+            if st == "assemble" and mode != "short" and "conveyor" in j.state.get("done", []):
+                try:   # Grok 12-16: a Flow shot that landed after its beat fell to stylized/card replaces it now (no wait)
+                    from . import conveyor as _conv
+                    _p = j.plan()
+                    if _conv.flow_upgrade(cfg, j.dir, _p, log, stop, save=j.save_plan): j.save_plan(_p)
+                except Exception as e_:
+                    if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
+                    log(f"Late Flow upgrade skipped ({type(e_).__name__}: {str(e_)[:200]})")
             if st == "assemble":   # every picture is in: say where the rung time went and which rungs were switched off
                 from . import rung_guard as _rg
                 _g = _rg.for_job(j.dir); _sum = _g.summary()

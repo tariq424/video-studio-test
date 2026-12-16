@@ -124,3 +124,28 @@ def test_process_exit_logs_unchecked(tmp_path):
     recs = json.loads((job / "build" / "video_qc.json").read_text(encoding="utf-8"))
     assert recs[-1]["reason"] == "not checked - process exited" and "b2" in lines[0]
     assert str(job) not in vq._QUEUE
+
+
+def test_origin_stamp_wins_and_conveyor_stamps_it():
+    from app.studio import conveyor
+    assert conveyor.origin_of("stock", "Koda clip (pexels, CC0)") == "real"
+    assert conveyor.origin_of("koda", "Koda's generated picture") == "ai"
+    assert conveyor.origin_of("makers", "cloud") == "ai" and conveyor.origin_of("card") is None
+    assert not vq._real({"rung": "stock", "origin": "ai"}) and vq._real({"rung": "makers", "origin": "real"})
+
+
+def test_killed_run_is_swept_next_time(tmp_path):
+    job = _job(tmp_path, {"b1": "cloud", "b2": "cloud"})
+    (job / "build" / "video_qc.json").write_text(json.dumps([{"bid": "b1", "verdict": "PASS"}]), encoding="utf-8")
+    (job / "build" / "video_qc_queue.json").write_text(json.dumps({"left": ["b1", "b2"]}), encoding="utf-8")
+    assert vq.sweep(tmp_path, log=lambda *_: None) == 1
+    recs = json.loads((job / "build" / "video_qc.json").read_text(encoding="utf-8"))
+    assert recs[-1] == {"job": job.name, "bid": "b2", "verdict": None, "reason": "not checked - process killed",
+                        "mode": "shadow", "secs": 0.0}
+    assert not (job / "build" / "video_qc_queue.json").exists()
+
+
+def test_finished_run_leaves_no_queue_file(tmp_path):
+    job = _job(tmp_path, {"b1": "cloud"})
+    vq.run({}, job, log=lambda *_: None, asker=lambda *a: ("PASS", "ok fine", 1.0), pending=lambda: [])
+    assert not (job / "build" / "video_qc_queue.json").exists()

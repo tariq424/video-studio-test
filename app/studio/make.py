@@ -89,6 +89,11 @@ def _rules(text):
     notes = [msg for rx, msg in UNSUPPORTED if re.search(rx, low)]
     return out, notes
 
+def _num_ctx(cfg, model):
+    from .llm import num_ctx
+    return num_ctx(cfg, model)
+
+
 def _ollama(cfg): return cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
 
 _pull = {"state": "", "model": ""}
@@ -119,7 +124,7 @@ def _llm(cfg, text):
         return None, why + ("; downloading it now (about 2.5 GB), rules used meanwhile" if _pull["state"] == "pulling" else "")
     try:
         r = requests.post(_ollama(cfg) + "/api/chat", timeout=180, json={"model": model, "stream": False, "format": "json", "keep_alive": 0,
-                          "options": {"temperature": 0}, "messages": [{"role": "user", "content": PROMPT.replace("{text}", text[:4000])}]})
+                          "options": {"temperature": 0, "num_ctx": _num_ctx(cfg, model)}, "messages": [{"role": "user", "content": PROMPT.replace("{text}", text[:4000])}]})
         if r.status_code != 200: return None, f"{model} error {r.status_code}"
         return json.loads(r.json()["message"]["content"]), model
     except Exception as e: return None, f"{model} failed ({str(e)[:80]})"
