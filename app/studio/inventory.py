@@ -109,7 +109,7 @@ def sync(job, log=None):
     return len(load(job)["assets"]) - n0
 
 
-def watch(job, stop, every=15, log=None):
+def watch(job, stop, every=5, log=None):
     """Background ingest while the job runs: a Koda delivery or Flow picture is in the inventory within seconds of landing."""
     def run():
         while not stop():

@@ -153,3 +153,24 @@ class Inventory1216(unittest.TestCase):
             ev.set(); t.join(2)
             self.assertTrue(inventory.for_beat(job, "s1_0"))
             inventory.forget(job)
+
+
+class WatcherStops1216(unittest.TestCase):
+    def test_watcher_stops_when_the_walk_raises(self):
+        from app.studio import conveyor, inventory
+        seen = {}
+        def fake_watch(job, stop, every=5, log=None): seen["stop"] = stop; seen["every"] = every
+        def boom(*a, **k):
+            inv_done = a[6]
+            inventory.watch("j", lambda: inv_done.is_set(), every=5)
+            raise RuntimeError("walk crashed")
+        with mock.patch.object(inventory, "watch", fake_watch), mock.patch.object(conveyor, "_run", boom):
+            with self.assertRaises(RuntimeError): conveyor.run({}, "j", {}, lambda *a: None)
+        self.assertTrue(seen["stop"]())
+
+    def test_judge_version_changes_with_the_prompt(self):
+        from app.studio import conveyor
+        a = conveyor.judge_version({})
+        with mock.patch.object(conveyor, "CHECK", conveyor.CHECK + " "):
+            self.assertNotEqual(conveyor.judge_version({}), a)
+        self.assertNotEqual(conveyor.judge_version({"vet_model": "other"}), a)

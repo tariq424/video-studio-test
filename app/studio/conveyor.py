@@ -500,10 +500,17 @@ This beat needs one specific subject: "{subject}". Add "subject_shown": true onl
 place, that kind of object or vehicle, that person) - not something merely similar, nearby or in the same setting."""
 
 
+def judge_version(cfg):
+    """Grok 12-16: a changed judge (prompt or model) never reuses old verdicts."""
+    import hashlib
+    raw = "|".join((CHECK, SUBJECT, BLIND, REJUDGE, str(cfg.get("vet_model", "qwen2.5vl:7b"))))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+
+
 def check(cfg, image, vo, shot, deadline, strict=True, log=print, subject="", need=None, meta=None, avoid=""):
     """The vision check, cached in the job's inventory (Grok spec 12-16: one judge call per candidate, no second opinions)."""
     from . import inventory
-    key = inventory.judge_key(image, f"{vo}|{avoid}", shot, need, subject, strict)
+    key = inventory.judge_key(image, f"{vo}|{avoid}|{judge_version(cfg)}", shot, need, subject, strict)
     hit = None if cfg.get("judge_cache_off") else inventory.cached(image, key)
     if hit is not None:
         if meta is not None and hit.get("score") is not None: meta.update(score=hit["score"], seen=hit.get("seen") or "")
@@ -1265,14 +1272,23 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
 
 
 def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
+    """The belt (see _run). Grok 12-16: the inventory watcher stops when the walk ends OR raises - a crashed job never leaves a
+    scanner touching its folder."""
+    inv_done = threading.Event()
+    try:
+        return _run(cfg, job, plan, log, stop, save, inv_done)
+    finally:
+        inv_done.set()
+
+
+def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None):
     """The conveyor stage: every picture beat leaves as a locked, finished .mp4 (or the card). Resumable beat by beat."""
     job = Path(job); t_all = time.time()
     from . import director, story_facts, footage
     cfg = story_facts.with_facts(cfg, job, log)
     if thin(cfg, plan, log) and save: save(plan)
     from . import inventory   # Grok spec 12-16: one inventory per job; deliveries land in it within seconds
-    inv_done = threading.Event()
-    try: n_inv = inventory.sync(job); inventory.watch(job, lambda: inv_done.is_set() or stop())
+    try: n_inv = inventory.sync(job); inventory.watch(job, lambda: inv_done.is_set() or stop(), every=float(cfg.get("inventory_scan_secs", 5)))
     except Exception as e: n_inv = 0; log(f"  inventory not started ({str(e)[:80]})")
     if n_inv: log(f"  inventory: {n_inv} ready asset(s) on disk at the start of the walk")
     st = start(cfg, job, plan, log, stop)   # no-op while the pool already runs (it starts with the narration)
@@ -1365,7 +1381,6 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
     tally = {}
     for _, v in todo:
         r = (state.get(v["id"]) or {}).get("rung") or "?"; tally[r] = tally.get(r, 0) + 1
-    inv_done.set()
     log(f"Conveyor: done in {(time.time() - t_all) / 60:.1f} min, {n_new} beat(s) walked: "
         + ", ".join(f"{NAMES.get(k, k)} {n}" for k, n in sorted(tally.items(), key=lambda x: -x[1])))
     report(job, plan)
