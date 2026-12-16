@@ -30,6 +30,10 @@ class ImageBotClips(unittest.TestCase):
         self.out = d / "ImageBot"; self.out.mkdir()
         self.job = d / "job"; (self.job / "build").mkdir(parents=True)
         p = patch.object(imagebot_rung, "CLIENT", self.bridge); p.start(); self.addCleanup(p.stop)
+        self.real_stoppable = imagebot_rung._run_stoppable   # the stop test uses the real one with a mocked Popen
+        q = patch.object(imagebot_rung, "_run_stoppable",
+                         side_effect=lambda cmd, limit, stop, flags: imagebot_rung.subprocess.run(cmd, timeout=limit))
+        q.start(); self.addCleanup(q.stop)
         self.cfg = {"imagebot_node": str(self.node), "imagebot_dir": str(self.out), "imagebot_allow_in_tests": True,
                     "imagebot_video_on": True, "imagebot_clips_max": 2}
         self.logs = []
@@ -90,6 +94,27 @@ class ImageBotClips(unittest.TestCase):
             self.assertEqual(got, {}); self.assertEqual(run.call_count, 1)
         self.assertTrue(any("no more clips" in l for l in self.logs))
 
+    def test_one_content_refusal_skips_the_beat_a_second_ends_the_pass(self):
+        no = subprocess.CompletedProcess([], 0, json.dumps({"ok": False, "reason": "I can't make that video, it is against policy"}) + "\n", "")
+        items = [{"id": k, "shot": SHOT} for k in "abcd"]
+        with patch.object(imagebot_rung.subprocess, "run", side_effect=[no, no, no]) as run:
+            got = imagebot_rung.clip_pass(self.cfg, self.job, items, self.logs.append)
+        self.assertEqual(got, {}); self.assertEqual(run.call_count, 2)
+
+    def test_stop_ends_our_own_cli_and_frees_imagebot(self):
+        class P:
+            returncode = None; killed = False
+            def communicate(self, timeout=None):
+                if self.killed: return "", ""
+                raise subprocess.TimeoutExpired("node", timeout)
+            def kill(self): self.killed = True
+        proc = P(); flag = []
+        with patch.object(imagebot_rung.subprocess, "Popen", return_value=proc), \
+                patch.object(imagebot_rung, "_run_stoppable", self.real_stoppable):
+            got, why = imagebot_rung.request(self.cfg, "x", self.job / "w", print, video=True,
+                                             stop=lambda: flag.append(1) or len(flag) > 1)
+        self.assertIsNone(got); self.assertTrue(proc.killed); self.assertIn("stopped", why)
+
     def test_busy_imagebot_is_waited_out_in_the_background_not_counted_as_a_failure(self):
         calls = []
         def make(*a, **k):
@@ -132,6 +157,12 @@ const webm = Buffer.concat([Buffer.from([0x1a,0x45,0xdf,0xa3]), Buffer.alloc(32)
 console.log([videoExt(mp4), videoExt(webm), videoExt(Buffer.from('<html>nope</html>'))].join(','));""")
         self.assertEqual(out.split(",")[:2], ["mp4", "webm"])
         self.assertFalse(out.split(",")[2])
+
+    def test_a_dead_holders_lock_is_stale(self):
+        out = self._node("""
+import { alive } from './imagebot_request.mjs';
+console.log([alive(String(process.pid)), alive('999999'), alive('')].join(','));""")
+        self.assertEqual(out.splitlines()[-1], "true,false,true")
 
     def test_attach_line_asks_for_the_mp4_and_no_resolution(self):
         out = self._node("""

@@ -1124,7 +1124,10 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
         flow = (st or {}).get("flow_ids") or set()
         cands = [{"id": v["id"], "shot": (pool.get(v["id"]) or {}).get("shot") or shot_of(v, vo_of(plan, s, v)),
                   "people": ["named person"] if NAME.search(str((pool.get(v["id"]) or {}).get("shot") or "")) else []}
-                 for s, v in todo if not locked(job, v, state) and look_of(pool.get(v["id"])) == "made" and v["id"] not in flow]
+                 for s, v in todo if not locked(job, v, state) and look_of(pool.get(v["id"])) == "made" and v["id"] not in flow
+                 # Grok review 12-15: clips drift more than stills - no clip for a beat about a named real person at all
+                 and not any(n.lower() in vo_of(plan, s, v).lower() for n in named)]
+        cands = [c for c in cands if not c["people"]]
         imagebot_rung.start_clips(cfg, job, cands, log, stop)
     except Exception as e: log(f"  conveyor: ImageBot clips not started ({str(e)[:100]})")
     # specific beats first (real media, no Flow needed), then the made ones - by then the Flow batch has had its time

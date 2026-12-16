@@ -82,7 +82,7 @@ def _named_people(cfg, sec, shot):
         return list((sec or {}).get("people") or [])
 
 
-def request(cfg, prompt, work, log, seed=None, video=False, limit=None):
+def request(cfg, prompt, work, log, seed=None, video=False, limit=None, stop=None):
     """Send one prompt through the CLI. -> (path or None, why). Never raises. video: ask for a clip (--video)."""
     import os
     if os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_allow_in_tests"):
@@ -107,8 +107,12 @@ def request(cfg, prompt, work, log, seed=None, video=False, limit=None):
     if not _LOCK.acquire(blocking=False):
         return None, "ImageBot is busy with another beat"
     try:
-        r = subprocess.run(cmd, cwd=str(CLIENT), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=limit + 15, env=_env(), creationflags=flags)
+        if stop is None:
+            r = subprocess.run(cmd, cwd=str(CLIENT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=limit + 15, env=_env(), creationflags=flags)
+        else:   # the background clip pass: the job may end first - drop the clip and free ImageBot (our own node process)
+            r = _run_stoppable(cmd, limit + 15, stop, flags)
+            if r is None: return None, "stopped: the job moved on"
     except subprocess.TimeoutExpired:
         return None, f"no answer within {limit} s"
     except Exception as e:
@@ -136,6 +140,22 @@ def request(cfg, prompt, work, log, seed=None, video=False, limit=None):
     if video and p.suffix.lower() not in (".mp4", ".mov", ".webm"):
         return None, f"the reply is not a clip: {p.name}"
     return p, f"ImageBot {'clip' if video else 'picture'} in {time.time() - t0:.0f}s"
+
+
+def _run_stoppable(cmd, limit, stop, flags, poll=2.0):
+    """subprocess.run that ends our own CLI process when stop() turns true. -> CompletedProcess, or None when stopped."""
+    p = subprocess.Popen(cmd, cwd=str(CLIENT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                         errors="replace", env=_env(), creationflags=flags)
+    t0 = time.time()
+    while True:
+        try:
+            out, err = p.communicate(timeout=poll)
+            return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            if stop() or time.time() - t0 > limit:
+                p.kill(); p.communicate()   # the CLI's own lock goes with it (dead holder = stale)
+                if time.time() - t0 > limit: raise subprocess.TimeoutExpired(cmd, limit)
+                return None
 
 
 def _env():
@@ -191,6 +211,8 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
 # Settings: imagebot_video_on (false until the real test), imagebot_clips_max (3 per video), imagebot_clip_timeout (600 s),
 # imagebot_clip_budget_min (30: the whole pass).
 CLIP_DIR = ("build", "conveyor", "imagebot_clips")
+LIMITED = re.compile(r"limit|quota|too many|rate|slow down|try again later|upgrade|premium|subscri|timed? ?out|no answer within|stopped", re.I)
+REFUSED = re.compile(r"refus|can.?t (make|create|help)|cannot (make|create)|not able to|unable to (make|create)|policy|not allowed|declin", re.I)
 
 
 def clip_prompt(shot, vertical, people=()):
@@ -217,7 +239,7 @@ def clips_made(job):
     return len([p for p in d.glob("*.mp4") if p.stat().st_size > 10000]) if d.is_dir() else 0
 
 
-def make_clip(cfg, job, bid, shot, log, W=1920, H=1080, seed=None, people=()):
+def make_clip(cfg, job, bid, shot, log, W=1920, H=1080, seed=None, people=(), stop=None):
     """-> (clip on the W x H frame, why) or (None, why). Blocks for minutes: only from the background pass."""
     bad = usable(shot)
     if bad: return None, bad
@@ -228,7 +250,7 @@ def make_clip(cfg, job, bid, shot, log, W=1920, H=1080, seed=None, people=()):
         from . import people as _p; text = _p.policy_safe(text)
     except Exception: pass
     log(f"  {bid}: imagebot clip prompt: {text!r}" + (f" + first frame {seed.name}" if seed else ""))
-    raw, why = request(cfg, text, work, log, seed=seed, video=True, limit=int(cfg.get("imagebot_clip_timeout", 600)))
+    raw, why = request(cfg, text, work, log, seed=seed, video=True, limit=int(cfg.get("imagebot_clip_timeout", 600)), stop=stop)
     if not raw: return None, why
     local = work / ("clip_raw" + raw.suffix.lower())
     try: local.write_bytes(raw.read_bytes())
@@ -247,12 +269,13 @@ def clip_pass(cfg, job, items, log, stop=lambda: False, sleep=time.sleep):
     """items [{"id", "shot", "seed"?, "people"?}] in order. Makes up to imagebot_clips_max clips; ends at the first refusal,
     limit or timeout (Grok can throttle at any time), at the time budget, or on stop(). -> {bid: path}."""
     cap = int(cfg.get("imagebot_clips_max", 3)); budget = float(cfg.get("imagebot_clip_budget_min", 30)) * 60
-    t0, out = time.time(), {}
+    t0, out, refused = time.time(), {}, 0
     for it in items:
         if stop() or clips_made(job) >= cap or time.time() - t0 > budget: break
         if ready_clip(job, it["id"]): continue
         for _ in range(20):   # a beat is using ImageBot for a still: wait for it (the pass is in the background)
-            clip, why = make_clip(cfg, job, it["id"], it["shot"], log, seed=it.get("seed"), people=it.get("people") or ())
+            clip, why = make_clip(cfg, job, it["id"], it["shot"], log, seed=it.get("seed"), people=it.get("people") or (),
+                                  stop=lambda: stop() or time.time() - t0 > budget)
             if clip or "busy" not in str(why) or stop(): break
             sleep(15)
         if clip:
@@ -260,6 +283,9 @@ def clip_pass(cfg, job, items, log, stop=lambda: False, sleep=time.sleep):
             continue
         log(f"  {it['id']}: imagebot clip: {why}")
         if usable(it["shot"]): continue   # this beat had nothing to draw; the next one may
+        if REFUSED.search(str(why)) and not LIMITED.search(str(why)):
+            refused += 1   # Grok review 12-15: a content refusal is about that prompt - skip the beat; a second one ends the pass
+            if refused < 2: continue
         log(f"ImageBot clips: stopped after '{str(why)[:120]}' (Grok may be limiting); no more clips this video")
         break
     log(f"ImageBot clips: {len(out)} made in {(time.time() - t0) / 60:.1f} min")

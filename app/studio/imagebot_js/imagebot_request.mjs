@@ -47,6 +47,17 @@ export function runId(now = new Date()) {
     `${z(now.getSeconds())}_${process.pid}`;
 }
 
+export function alive(pidText) {
+  const pid = parseInt(String(pidText || '').trim(), 10);
+  if (!pid) return true;   // unreadable: let the age rule decide
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+/** Keep our own lock fresh while a long request (a clip) is waited on, so the 10-min stale rule only frees dead holders. */
+function touchOwnLock(lock) {
+  try { if (fs.readFileSync(lock, 'utf8').trim() === String(process.pid)) { const t = new Date(); fs.utimesSync(lock, t, t); } } catch {}
+}
+
 async function takeLock(lock, deadline) {
   for (;;) {
     try {
@@ -54,7 +65,8 @@ async function takeLock(lock, deadline) {
       const fd = fs.openSync(lock, 'wx'); fs.writeSync(fd, String(process.pid)); fs.closeSync(fd);
       return true;
     } catch {
-      try { if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) { fs.rmSync(lock, { force: true }); continue; } } catch {}
+      // stale: untouched for 10 min (a live holder touches it every poll), or its holder process is gone
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS || !alive(fs.readFileSync(lock, 'utf8'))) { fs.rmSync(lock, { force: true }); continue; } } catch {}
       if (Date.now() >= deadline) return false;
       await sleep(500);
     }
@@ -96,6 +108,7 @@ export async function run({ prompt, wait = 170, seedFile = null, outDir = null, 
         }
       }
       if (Date.now() >= deadline) break;
+      touchOwnLock(lock);
       await sleep(pollMs);
       reply = text(await grok.waitForReply(r.afterIndex, 1500).catch(() => null)) || reply;
       let st = {};
