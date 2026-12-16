@@ -161,6 +161,9 @@ DEFAULTS = {
     "conveyor_pool_wait_secs": 300,
     "scene_lib_max_secs": 24,
     "koda_max_per_job": 12,   # 2026-12-16: Koda image GENERATION per job (her only limit)
+    "video_qc_mode": "shadow",   # 2026-12-16: Koda checks our final clips via ChatGPT (off / shadow / enforce); shadow logs only
+    "video_qc_timeout_s": 720,   # shadow: same as the Factory (Koda's first live check ~9.5 min)
+    "video_qc_enforce_timeout_s": 180,
     "koda_stock_max": None,   # 2026-12-16: Koda stock asks - no cap (owner: only image generation is limited)
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures

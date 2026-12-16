@@ -1224,6 +1224,12 @@ class Studio:
         except Exception as e:
             if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
             log(f"Smoke test skipped ({type(e).__name__}: {str(e)[:200]})")
+        try:   # owner 2026-12-16 ("yes go"): Koda checks our final clips with ChatGPT - shadow first, in the background, never waited for
+            from . import video_qc
+            if video_qc.mode_of(cfg) != "off" and not stop():
+                video_qc.start(cfg, j.dir, log, flagged=[b for v in (j.state.get("smoke_open") or {}).values() for b in v])
+        except Exception as e:
+            log(f"Video QC not started ({type(e).__name__}: {str(e)[:120]})")
         if cfg.get("gemini_judge_on", True) and not stop():
             # owner 2026-12-05: "once the video is done ... Gemini ... ask about issues like narration mismatch, judder and other
             # bugs we have found". Gemini watches each finished video; its findings, mapped to beats, are kept as judge_open for
