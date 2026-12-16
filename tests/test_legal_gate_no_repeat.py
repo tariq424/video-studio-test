@@ -46,8 +46,10 @@ def test_a_fresh_picture_is_still_used_and_then_counts_as_used(tmp_path):
     used = lg._on_screen(data)
     first = lg._fill(data["beats"][1], 4.0, 4.0, pool, used, pub, None)
     assert first["src"] == "media/fb/unused_scroll.mp4"
-    second = lg._fill(data["beats"][1], 8.0, 4.0, pool, used, pub, None)
-    assert second.get("src") != "media/fb/unused_scroll.mp4" and second.get("src") != "media/fb/director_b0.mp4"
+    second = lg._fill(data["beats"][1], 8.0, 4.0, pool, used, pub, None)   # same beat: its pieces may go on (one camera path)
+    assert second.get("src") == "media/fb/unused_scroll.mp4"
+    other = lg._fill(_beat("b3", []), 0.0, 4.0, pool, used, pub, None)       # another beat: never
+    assert other.get("src") not in ("media/fb/unused_scroll.mp4", "media/fb/director_b0.mp4")
 
 
 def test_the_beats_own_picture_may_repeat(tmp_path):

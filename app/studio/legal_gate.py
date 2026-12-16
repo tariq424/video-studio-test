@@ -136,13 +136,16 @@ def _fill(b, a, n, pool, used, pub, probe, atlas=None):
     # 2026-12-16 (job 20261215_232549, smoke "same-picture" on Short b2-b5): another beat's picture is used only while it is
     # fresh. A picture already on screen elsewhere is never pulled in again - this beat's own picture repeats (it gets a new
     # move), else a STAGE pattern / headline. Old order also tried `fits` and `pool` again with no freshness check.
-    for group in ([it for it in mine if fresh(it)], [it for it in fits if fresh(it)], [it for it in pool if fresh(it)], mine):
+    # a picture already placed on THIS beat may go on (an 18 s empty beat cut into 4 pieces of one picture: the pieces fold
+    # into one camera path); `used` holds (beat id, src) pairs for that next to the plain srcs
+    here = [it for it in pool if (b.get("id"), sv._dest(it, pub)) in used]
+    for group in ([it for it in mine if fresh(it)], [it for it in fits if fresh(it)], [it for it in pool if fresh(it)], here, mine):
         if group:
             best = max(group, key=score); break
     if best is None:
         cb = _headline(b, a, a + n)
     else:
-        src = sv._place(best, pub); used.add(src)
+        src = sv._place(best, pub); used.add(src); used.add((b.get("id"), src))
         cb = {"type": best["type"], "src": src, "tag": best["tag"], "cut": True}
         if best["type"] == "video":
             cb["rate"] = 1.0
