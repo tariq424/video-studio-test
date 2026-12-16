@@ -285,6 +285,14 @@ def real_people(cfg, job, ents, log=print):
         ai = (job / e["file"]) if e.get("file") else None
         photo = None
         try:
+            from . import media_plan
+            if media_plan.is_source_speaker(e["name"], media_plan.source_speakers(job)):
+                # 2026-12-16: 18 photos of the source's own guest were vetted for 25 min beside the narration
+                log(f"Asset Bible: {e['name']}: the source video's own speaker - their real footage is the source; no photo search")
+                continue
+        except Exception:
+            pass
+        try:
             from . import photos
             got = photos.find(cfg, {"name": e["name"], "kind": "person"}, job / "build" / "bible_photos", log, want=1)
             photo = got[0] if got else None

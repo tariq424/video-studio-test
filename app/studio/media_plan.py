@@ -282,6 +282,39 @@ speaking at a keynote", "Donald Trump at a White House press event"). Reply with
 {"beats": [{"id": "...", "person": "" , "query": ""}]}"""
 
 
+SPEAKER_ROLE = re.compile(r"\b(host|guest|interviewee|speaker|presenter|narrator)\b", re.I)
+
+
+def source_speakers(job):
+    """2026-12-16 (job 20261215_232549 asked Koda for, and vetted 18 photos of, the source's own guest): the people the
+    SOURCE video shows - the fact sheet's host / guest, and the names in the source title ("... | Dr Jeremiah Johnston").
+    Their real footage is the source itself; never search, request or draw them. -> set of names (titles stripped)."""
+    job = Path(job); out = set()
+    try:
+        facts = json.loads((job / "story_facts.json").read_text(encoding="utf-8"))
+        for c in facts.get("cast") or []:
+            if not SPEAKER_ROLE.search(str(c.get("role") or "")): continue
+            a = strip_title(str(c.get("appearance") or "").split(":", 1)[0])
+            m = re.match(r"((?:[A-Z][a-z]+\s+){1,3}[A-Z][a-z]+)", a)
+            if m: out.add(m.group(1))
+    except (OSError, ValueError):
+        pass
+    try:
+        title = str(json.loads((job / "state.json").read_text(encoding="utf-8")).get("title") or "")
+        for part in re.split(r"[|\-–—:]| with | ft\.? | feat\.? ", title):
+            n = strip_title(part.strip())
+            if real_name(n): out.add(n)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def is_source_speaker(name, speakers):
+    """Same person: the surname matches one of the source's speakers (titles and first-name spellings vary)."""
+    w = strip_title(name or "").split()
+    return bool(w) and any(w[-1].lower() == s.split()[-1].lower() for s in speakers if s.split())
+
+
 def cast_names(job, beats):
     """The known people of the story: the fact sheet's named cast, plus full names the lines use (checked as names)."""
     names = []
@@ -297,7 +330,8 @@ def cast_names(job, beats):
     # the source's own speaker ("Host Cyrus Janssen", "on his show"): the source video IS their real footage
     allvo = " ".join(b["vo"] for b in beats).lower()
     hosts = {n for n in names if re.search(rf"\bhost\s+{re.escape(n.lower())}|{re.escape(n.split()[-1].lower())}'s (?:show|channel|video)", allvo)}
-    return [n for n in dict.fromkeys(strip_title(x) for x in names) if real_name(n) and n not in hosts]
+    hosts |= source_speakers(job)
+    return [n for n in dict.fromkeys(strip_title(x) for x in names) if real_name(n) and not is_source_speaker(n, hosts)]
 
 
 def people_pass(cfg, job, beats, j, log=print):

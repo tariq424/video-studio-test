@@ -136,10 +136,13 @@ def _named_person(subject):
 def _people_from_prose(text):
     """Names written into a query or a narration line: "Prime Minister Hale", "Donald Trump". Places stay places."""
     names = [m.group(0) for m in _TITLE_NAME.finditer(text or "")]
-    for m in re.finditer(r"\b([A-Z][a-z]+)\s+([A-Z][a-z]+)\b", text or ""):
+    # 2026-12-16: "Paolo Di Lazzaro" came out as "Paolo Di" - a particle (Di, De, Van, von ...) keeps the next word
+    for m in re.finditer(r"\b([A-Z][a-z]+)\s+((?:(?:Di|De|Da|Del|Della|Dos|Van|Von|Der|Den|Le|La|Du|Bin|Ibn|Al|El|Ter|Mac)\s+)?[A-Z][a-z]+)\b",
+                         text or ""):
         phrase = f"{m.group(1)} {m.group(2)}"
-        if phrase.lower() in _PLACE_BIGRAM or _role_word(m.group(1)) and _role_word(m.group(2)): continue
-        if _role_word(m.group(2)): continue
+        last = m.group(2).split()[-1]
+        if phrase.lower() in _PLACE_BIGRAM or _role_word(m.group(1)) and _role_word(last): continue
+        if _role_word(last): continue
         names.append(phrase)
     return names
 
