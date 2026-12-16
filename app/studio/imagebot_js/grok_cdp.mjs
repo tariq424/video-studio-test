@@ -29,11 +29,31 @@ export async function ensureApp() {
 let ws = null, nextId = 0;
 const pending = new Map();
 
+// Grok Bot's review 2026-12-15: the app can show TWO renderer/index.html pages on the debug port; the first is not always
+// the chat. Use the one that has the bot list and the prompt box; fall back to the first renderer page, then any page.
+const HAS_CHAT = `!!document.querySelector('.sand-agent-item') && !!document.querySelector('.sand-prompt-field')`;
+
+async function probe(p, ms = 2500) {
+  return new Promise(res => {
+    let s; const done = v => { try { s.close(); } catch {} res(v); };
+    const t = setTimeout(() => done(false), ms);
+    try { s = new WebSocket(p.webSocketDebuggerUrl); } catch { clearTimeout(t); return res(false); }
+    s.onerror = () => { clearTimeout(t); done(false); };
+    s.onopen = () => s.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: HAS_CHAT, returnByValue: true } }));
+    s.onmessage = m => { const d = JSON.parse(m.data); if (d.id === 1) { clearTimeout(t); done(!!d.result?.result?.value); } };
+  });
+}
+
+export async function pickPage(list, check = probe) {
+  const renderers = list.filter(p => p.type === 'page' && p.url.includes('/renderer/index.html'));
+  if (renderers.length > 1) for (const p of renderers) if (await check(p)) return p;
+  return renderers[0] || list.find(p => p.type === 'page') || null;
+}
+
 async function connect() {
   if (ws && ws.readyState === WebSocket.OPEN) return;
   const list = await (await fetch(`${CDP}/json/list`)).json();
-  const page = list.find(p => p.type === 'page' && p.url.includes('/renderer/index.html')) ||
-               list.find(p => p.type === 'page');
+  const page = await pickPage(list);
   if (!page) throw new Error('Grok Bot window not found.');
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('CDP connect failed')); });

@@ -228,6 +228,24 @@ process.stdout.write(JSON.stringify({ r, sent, lockLeft: fs.existsSync(lock), ro
             self.assertTrue(out["root"].lower().endswith("imagebot\\studio"), out["root"])
 
     @unittest.skipUnless(NODE.is_file(), "node not installed")
+    def test_the_chat_window_is_chosen_not_the_first(self):
+        """Grok Bot review 2026-12-15: two renderer pages on port 9333; use the one with the bot list."""
+        js = r"""
+const m = await import(process.argv[1]);
+const pages = [{ id: 'a', type: 'page', url: 'x/renderer/index.html' }, { id: 'b', type: 'page', url: 'x/renderer/index.html' },
+               { id: 'c', type: 'page', url: 'x/overlay.html' }];
+const chat = await m.pickPage(pages, async p => p.id === 'b');
+const none = await m.pickPage(pages, async () => false);
+const one = await m.pickPage([pages[2], pages[0]], async () => { throw new Error('not probed'); });
+process.stdout.write(JSON.stringify([chat.id, none.id, one.id]) + '\n');
+"""
+        from urllib.request import pathname2url
+        url = "file:" + pathname2url(str(imagebot_rung.CLIENT / "grok_cdp.mjs"))
+        res = subprocess.run([str(NODE), "--input-type=module", "-e", js, url], capture_output=True, text=True,
+                             encoding="utf-8", timeout=60)
+        self.assertEqual(json.loads(res.stdout.strip().splitlines()[-1]), ["b", "a", "a"], res.stderr)
+
+    @unittest.skipUnless(NODE.is_file(), "node not installed")
     def test_no_debug_port_means_no_restart(self):
         with tempfile.TemporaryDirectory() as d:
             pf = Path(d) / "p.txt"; pf.write_text("a red mug on a desk at dawn", encoding="utf-8")

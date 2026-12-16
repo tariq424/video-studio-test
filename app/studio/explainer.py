@@ -96,6 +96,19 @@ def _fallback_card(job, pub, v, s, slot, log, text, why):
     picture in this section (our own; another creator's frame only outside legal mode), an abstract STAGE pattern made for
     this slot, then cards' own abstract gradient. The drawn card only if no picture can be written at all."""
     from . import cards
+    frame, how = _backdrop(job, v, s, slot, log)
+    try:
+        out = job / "charts" / f"_card_{v.get('id')}.jpg"
+        cards.title_card(text[:90], frame, out)
+    except Exception as e:
+        log(f"  {v.get('id')}: {why} -> drawn card (picture card failed: {str(e)[:80]})"); return _card(text)
+    log(f"  {v.get('id')}: {why} -> card over {how}")
+    return {"type": "image", "src": _link(out, pub, "charts"), "fit": "still", "tag": v.get("tag") or "CARD"}
+
+
+def _backdrop(job, v, s, slot, log, stage=True):
+    """-> (still or None, how): what a card or chart sits on, never pitch black (see _fallback_card for the order)."""
+    from . import cards
     vis = s.get("visuals", []); i = next((k for k, x in enumerate(vis) if x is v), len(vis))
     mine = lambda x: x is not v and not x.get("g") and not x.get("source_visual") and not (x.get("stock_src") == "source")
     order = list(reversed(vis[:i])) + vis[i + 1:]
@@ -106,7 +119,7 @@ def _fallback_card(job, pub, v, s, slot, log, text, why):
         snap = job / "build" / "director" / str(v.get("id")) / "backup_snapshot.jpg"
         from . import roadmap
         if snap.is_file() and not roadmap._legal(job): still = snap
-    if not still and config.load().get("card_stage_bg", True):
+    if not still and stage and config.load().get("card_stage_bg", True):
         try:
             from . import stage_rung
             out = job / "charts" / f"_card_bg_{v.get('id')}.mp4"
@@ -117,13 +130,26 @@ def _fallback_card(job, pub, v, s, slot, log, text, why):
             log(f"  {v.get('id')}: STAGE card background failed ({str(e)[:80]})")
     frame = cards.frame_of(still) if still else None
     if not frame: how = "an abstract gradient"
+    return frame, how
+
+
+def _lit_chart(job, pub, v, s, slot, log):
+    """Grok Bot's review 2026-12-15 (job 20261212_222706: 20 of 113 slots 87-96% dark): a chart is never drawn on the old
+    near-black #0d1117 page. It is drawn see-through and laid over the backdrop a card would get (the section's previous
+    picture blurred, else a STAGE pattern, else a lit gradient), on a translucent panel so it stays readable.
+    -> the slot, or None (the caller keeps the plain chart)."""
+    from . import charts
+    spec = v.get("chart")
+    if not spec or not config.load().get("chart_lit_backdrop", True): return None
     try:
-        out = job / "charts" / f"_card_{v.get('id')}.jpg"
-        cards.title_card(text[:90], frame, out)
+        frame, how = _backdrop(job, v, s, slot, log, stage=False)   # no STAGE render per chart: picture or gradient
+        out = job / "charts" / f"_lit_{v.get('id')}.jpg"
+        charts.over_backdrop(spec, frame, out, (W, H))
+        log(f"  {v.get('id')}: chart over {how}")
+        return {"type": "image", "src": _link(out, pub, "charts"), "fit": "still"}
     except Exception as e:
-        log(f"  {v.get('id')}: {why} -> drawn card (picture card failed: {str(e)[:80]})"); return _card(text)
-    log(f"  {v.get('id')}: {why} -> card over {how}")
-    return {"type": "image", "src": _link(out, pub, "charts"), "fit": "still", "tag": v.get("tag") or "CARD"}
+        log(f"  {v.get('id')}: lit chart failed ({str(e)[:100]}); plain chart")
+        return None
 
 
 def section_words(cfg, job, s, log):
@@ -321,7 +347,7 @@ def _visual_bg(job, pub, v, slot, s, log):
                 ch = v.get("chart") or {}
                 text = " ".join(str(x) for x in ch.get("lines") or []) or ch.get("title") or ch.get("text") or title
                 return _fallback_card(job, pub, v, s, slot, log, text, "chart is blank")
-            return {"type": "image", "src": _link(src, pub, "charts"), "fit": "still"}
+            return _lit_chart(job, pub, v, s, slot, log) or {"type": "image", "src": _link(src, pub, "charts"), "fit": "still"}
         if kind == "image":
             if _blank_image(src): return _fallback_card(job, pub, v, s, slot, log, title or s["vo"][:80], "image is black")
             bg = {"type": "image", "src": _link(src, pub, "img")}

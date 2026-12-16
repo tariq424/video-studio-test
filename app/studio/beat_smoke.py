@@ -155,6 +155,9 @@ CATALOG = {
                         "the replacement"),
     "chart-negative": ("2026-12-05 AI reckoning s2_1 'The Sell-Off': drawdowns (-12/-40/-70 %) drawn on a 0..1 axis, an empty "
                        "chart that passed", "guarded in charts.render (the bar axis spans min..max through zero)"),
+    "chart-dark": ("2026-12-15 Grok Bot review of job 20261212_222706: 20 of 113 slots were charts on the near-black #0d1117 "
+                   "page (87-96 % dark) - the black cards the owner kept seeing", "explainer._lit_chart: a chart is drawn "
+                   "see-through over the card backdrop (previous picture blurred, else a lit gradient), never on the dark page"),
 }
 
 

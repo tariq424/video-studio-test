@@ -22,13 +22,49 @@ def _ax(f):
     a.grid(axis="y", color="#21262d"); a.set_axisbelow(True); return a
 def _box(f, x, y, w, h, col):
     f.patches.append(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.01,rounding_size=0.02",
-                                    transform=f.transFigure, fc="#161b22", ec=col, lw=4))
+                                    transform=f.transFigure, fc=_BOX_FC[0], ec=col, lw=4))
+_BOX_FC = ["#161b22"]   # see-through charts (over_backdrop) get a translucent box so the picture shows through
 
 def _fmt(v, unit):
     s = f"{v:,.2f}".rstrip("0").rstrip(".") if isinstance(v, (int, float)) else str(v)
     return f"{unit}{s}" if unit in ("$", "£", "€") else f"{s}{unit or ''}"
 
-def render(spec, out):
+def render(spec, out, transparent=False):
+    """transparent: no page colour at all (the chart is laid over a picture by over_backdrop)."""
+    if transparent:
+        _BOX_FC[0] = (0.09, 0.11, 0.15, 0.45)
+        try:
+            with plt.rc_context({"axes.facecolor": "none", "figure.facecolor": "none"}):
+                return _render(spec, out, True)
+        finally:
+            _BOX_FC[0] = "#161b22"
+    return _render(spec, out, False)
+
+
+def over_backdrop(spec, still, out, size=(1920, 1080)):
+    """The chart over a lit backdrop (cards._bg: the picture blurred and lifted, else a lit gradient), on a translucent
+    panel so the words read; the picture still shows at the edges, so the frame is never near black. -> Path."""
+    import tempfile
+    from pathlib import Path
+    from PIL import Image, ImageDraw
+    from . import cards
+    W, H = size
+    bg = cards._bg(still, (W, H)).convert("RGBA")
+    panel = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    mx, my = int(W * 0.035), int(H * 0.05)
+    ImageDraw.Draw(panel).rounded_rectangle((mx, my, W - mx, H - my), radius=int(H * 0.03), fill=(10, 14, 22, 120))
+    bg = Image.alpha_composite(bg, panel)
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "chart.png"
+        render(spec, p, transparent=True)
+        ch = Image.open(p).convert("RGBA").resize((W, H), Image.LANCZOS)
+        im = Image.alpha_composite(bg, ch).convert("RGB")
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    im.save(out, quality=94)
+    return Path(out)
+
+
+def _render(spec, out, transparent):
     if spec.get("kind") == "hook" or (spec.get("lines") and spec.get("kind") not in ("title", "end", "stat", "quote", "bar", "line", "compare", "timeline", "cards")):
         # a Short-style hook card in a long-video plan: big text slide (it used to fall through to an EMPTY "cards" image)
         spec = {"kind": "title", "title": " ".join(str(x) for x in spec.get("lines") or []) or spec.get("text") or "", "subtitle": "", "credit": ""}
@@ -93,7 +129,7 @@ def render(spec, out):
                 _box(f, x, 0.16, w, 0.54, col)
                 f.text(x + w / 2, 0.62, _wrap(c.get("head"), int(60 * w)), ha="center", va="top", fontsize=32, weight="bold", color=col)
                 f.text(x + w / 2, 0.38, _wrap(c.get("body"), int(80 * w)), ha="center", va="center", fontsize=25, linespacing=1.4)
-        f.savefig(out, dpi=100, facecolor=BG)
+        f.savefig(out, dpi=100, facecolor="none" if transparent else BG, transparent=transparent)
     finally:
         plt.close(f)
 

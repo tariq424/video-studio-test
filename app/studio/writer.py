@@ -83,7 +83,8 @@ No markdown, stage directions or speaker labels. Flow naturally from the previou
 Don't greet the viewer or say "in this section".
 
 VISUALS: exactly {nvis} visuals in order, matching what the narration says at that moment.
-- "chart" for concrete numbers, comparisons, rankings, timelines or lists of key points (about 1 in 5 visuals).
+- "chart" ONLY for a number, comparison or timeline the narration states outright (at most 1 in 12 visuals; none is fine).
+  Lists of key points are a "still" of the thing itself, not a chart.
 - "motion": {motion_rule}
 - "still" for everything else. The first visual is a still or chart.
 Image/video prompt rules: photorealistic, cinematic; describe subject, setting, lighting and camera in 20-45 words; self-contained.
