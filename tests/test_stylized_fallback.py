@@ -18,7 +18,8 @@ def test_style_by_scene():
 
 
 def test_conveyor_tries_stage_then_stylized_before_the_card():
-    assert conveyor.chain({}, {"look": "made", "shot": "a container ship at sea"})[-2:] == ["stage", "stylized"]
+    made = conveyor.chain({}, {"look": "made", "shot": "a container ship at sea"})   # 2026-12-15: STAGE moved before stock
+    assert made[-1] == "stylized" and made.index("stage") < made.index("stock")
     assert conveyor.chain({}, {"look": "specific", "subject": "x", "shot": "a jetliner"})[-2:] == ["stage", "stylized"]
     hist = conveyor.chain({}, {"look": "made", "shot": "Roman legions crossing the Rhine"})
     assert hist.index("stylized") < hist.index("stage")

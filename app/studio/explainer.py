@@ -109,6 +109,8 @@ def _fallback_card(job, pub, v, s, slot, log, text, why):
 def _backdrop(job, v, s, slot, log, stage=True):
     """-> (still or None, how): what a card or chart sits on, never pitch black (see _fallback_card for the order)."""
     from . import cards
+    own = job / v["chart_bg"] if v.get("chart_bg") else None   # a chart beat's own picture (conveyor.chart_pictures)
+    if own and own.is_file(): return own, "its own picture, blurred"
     vis = s.get("visuals", []); i = next((k for k, x in enumerate(vis) if x is v), len(vis))
     mine = lambda x: x is not v and not x.get("g") and not x.get("source_visual") and not (x.get("stock_src") == "source")
     order = list(reversed(vis[:i])) + vis[i + 1:]
@@ -146,7 +148,8 @@ def _lit_chart(job, pub, v, s, slot, log):
         out = job / "charts" / f"_lit_{v.get('id')}.jpg"
         charts.over_backdrop(spec, frame, out, (W, H))
         log(f"  {v.get('id')}: chart over {how}")
-        return {"type": "image", "src": _link(out, pub, "charts"), "fit": "still"}
+        return {"type": "image", "src": _link(out, pub, "charts"), "fit": "still",
+                **({"tag": v["chart_bg_tag"]} if v.get("chart_bg_tag") and how.startswith("its own") else {})}
     except Exception as e:
         log(f"  {v.get('id')}: lit chart failed ({str(e)[:100]}); plain chart")
         return None

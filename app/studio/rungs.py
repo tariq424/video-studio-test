@@ -33,9 +33,11 @@ DRAWN_FLOOR = ("studio3d", "physics", "motion", "hyperframes", "threejs", "styli
 PICTURE_RUNGS = tuple(n for n in SHARED_RUNG_NAMES if n not in DRAWN_FLOOR and n != "stock")
 
 
-def picture_walk(cfg, text, work, job_dir, width, height, secs, log, skip=(), src_mp4=None, key="slot"):
+def picture_walk(cfg, text, work, job_dir, width, height, secs, log, skip=(), src_mp4=None, key="slot", trail=None):
     """Walk the shared picture rungs (PICTURE_RUNGS minus `skip`, which the caller already tried) for one slot, before any
-    drawing. -> (clip, rung name, why) or (None, "", reasons). Every rung is isolated: a failure moves to the next one."""
+    drawing. -> (clip, rung name, why) or (None, "", reasons). Every rung is isolated: a failure moves to the next one.
+    trail: a list that gets one {rung, ok, secs, why[, skipped]} per maker tried (Grok Bot review 2026-12-15: log every try)."""
+    import time
     from pathlib import Path
     from . import qc_repair
     work = Path(work); work.mkdir(parents=True, exist_ok=True)
@@ -55,12 +57,17 @@ def picture_walk(cfg, text, work, job_dir, width, height, secs, log, skip=(), sr
                 if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
                 clip, why = None, f"error: {type(e).__name__}: {str(e)[:120]}"
             return clip, why
+        t0 = time.time()
         res, off = rung_guard.run(guard, name, one, lambda r: "fired" if r[0] else ("skipped" if not_here(r[1]) else "failed"),
                                   lambda r: r[1], log, "    shared ")
         if off:
-            log(f"    shared {name}: skipped: {off}"); continue
+            log(f"    shared {name}: skipped: {off}")
+            if trail is not None: trail.append({"rung": name, "ok": False, "secs": 0.0, "why": str(off)[:160], "skipped": True})
+            continue
         clip, why = res
         log(f"    shared {name}: {'fired' if clip else 'failed'}: {why}")
+        if trail is not None:
+            trail.append({"rung": name, "ok": bool(clip), "secs": round(time.time() - t0, 1), "why": str(why)[:160]})
         if clip: return clip, name, why
         tried.append(f"{name}: {why}")
     return None, "", "; ".join(tried)

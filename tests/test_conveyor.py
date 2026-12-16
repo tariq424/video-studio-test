@@ -390,7 +390,8 @@ def test_flow_picture_becomes_a_seed_scene_or_a_camera_move(tmp_path, monkeypatc
 
 def test_made_chain_has_makers_and_stage_before_the_card():
     made = conveyor.chain({}, {"look": "made"})
-    assert made.index("flow") < made.index("makers") < made.index("stock") < made.index("stage")
+    # Grok Bot review 2026-12-15 (owner: use the STAGE rungs much more): STAGE right after the makers, before Koda and stock
+    assert made.index("flow") < made.index("makers") < made.index("stage") < made.index("koda") < made.index("stock")
     assert conveyor.NAMES["makers"] and conveyor.CAPS["makers"] == "conveyor_makers_secs"
 
 

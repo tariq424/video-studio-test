@@ -43,7 +43,9 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # owner 2026-12-14 ("keep trying different visual mediums before giving up to a card"): after the STAGE scene, a STYLIZED
 # picture (stylized.py: woodcut for a historical scene, courtroom sketch for people, editorial illustration otherwise); a
 # historical beat tries the stylized picture before STAGE (chain()).
-CHAINS = {"made": ["source", "gallery", "flow", "makers", "koda", "stock", "stage", "stylized"],
+# Grok Bot review 2026-12-15 (owner: use the .js / atlas STAGE rungs much more): a made beat tries the STAGE atlas scene right
+# after the picture makers, before Koda's or the keyword stock clip.
+CHAINS = {"made": ["source", "gallery", "flow", "makers", "stage", "koda", "stock", "stylized"],
           "specific": ["source", "koda", "stock", "gallery", "flow", "makers", "stage", "stylized"]}
 NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
@@ -841,8 +843,9 @@ def _r_makers(c):
     each maker isolated and locked out when it fails repeatedly; its clip is checked like any other."""
     from . import rungs
     skip = tuple(c["cfg"].get("conveyor_makers_skip") or MAKERS_SKIP)
+    trail = c.setdefault("meta", {}).setdefault("sub", [])
     clip, name, why = rungs.picture_walk(c["cfg"], c["shot"], c["tmp"] / "makers", c["job"], W, H, c["secs"], c["log"], skip=skip,
-                                         key=f"conv_{c['bid']}")
+                                         key=f"conv_{c['bid']}", trail=trail)
     if not clip: return None, f"no maker gave a picture ({str(why)[:160]})"
     ok, why2 = check(c["cfg"], _mid_frame(clip, c["tmp"] / "maker.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],
                      meta=c.setdefault("meta", {}), avoid=_avoid(c))
@@ -1047,7 +1050,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
              "named": any(n.lower() in vo.lower() for n in named) or bool(NAME.search(" ".join([shot] + list((pool_row or {}).get("gallery") or []))))}
         res, why = _timed(RUNGS[rung], c, float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap, rung)
         dt = round(time.time() - t0, 1)
-        tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200]})
+        tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200],
+                      **({"sub": c["meta"]["sub"]} if c.get("meta", {}).get("sub") else {})})
         log(f"  {bid}: {rung}: {'fired' if res else 'failed'} ({dt:.0f}s): {why}")
         if res and snippet and res != "source":
             try:
@@ -1144,6 +1148,9 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
         if n_new % 10 == 0:
             done = sum(1 for _, x in todo if locked(job, x, state))
             log(f"Conveyor: {done} of {len(todo)} beats locked ({(time.time() - t_all) / 60:.1f} min)")
+    if chart_pictures(cfg, job, plan, state, log, stop):
+        _write(sf, state)
+        if save: save(plan)
     waiting = [v["id"] for _, v in todo if (state.get(v["id"]) or {}).get("revisit")]
     if waiting:
         log(f"Conveyor: {len(waiting)} beat(s) wait for the GPU ({', '.join(waiting[:12])}); they are walked again as soon as "
@@ -1160,6 +1167,55 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
     report(job, plan)
     log("  " + coherence(state))
     return state
+
+
+def chart_beats(plan):
+    return [(s, v) for s in plan.get("sections", []) if not s.get("cta") for v in s.get("visuals", [])
+            if v.get("type") == "chart" and v.get("chart")]
+
+
+def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
+    """Grok Bot review 2026-12-15: a chart beat gets ITS OWN picture from the picture makers (Grok, ImageBot, Bing...), then
+    the STAGE atlas scene; the chart is laid over it at assembly (explainer._lit_chart), never on a bare dark page. The beat
+    stays a chart: the picture goes to v["chart_bg"] (a still in build/conveyor/chart_bg). No picture -> the previous picture
+    or a lit gradient, as before. Every try is logged in state["<beat>#chart_bg"]. -> how many beats were walked."""
+    if not cfg.get("chart_pictures_on", True): return 0
+    job = Path(job); n = 0
+    for s, v in chart_beats(plan):
+        bid = v["id"]; key = f"{bid}#chart_bg"
+        if v.get("chart_bg") and (job / v["chart_bg"]).is_file(): continue
+        if (state.get(key) or {}).get("done"): continue
+        if stop(): raise RuntimeError("cancelled")
+        ch = v["chart"]; vo = vo_of(plan, s, v)
+        subject = " ".join(str(x) for x in (ch.get("title"), ch.get("caption"), ch.get("subtitle")) if x)
+        shot = (f"{subject}: " if subject else "") + " ".join(vo.split()[:40])
+        tmp = _dir(job, "work", f"{bid}_chart"); t_b = time.time(); tries = []
+        c = {"cfg": cfg, "job": job, "v": v, "s": s, "bid": f"{bid}_chart", "vo": vo, "shot": shot, "secs": 6.0, "pool": {},
+             "idx": 0, "prev_move": None, "prev_tpl": None, "log": log, "tmp": tmp, "deadline": time.time() + 300,
+             "out": tmp / "pic.mp4", "meta": {}, "named": bool(NAME.search(shot))}
+        pic = None
+        for rung in ("makers", "stage"):
+            c["out"] = tmp / f"{rung}.mp4"; c["meta"] = {}; t0 = time.time()
+            cap = float(cfg.get(CAPS[rung], 300)) if rung in CAPS else float(cfg.get("conveyor_rung_secs", RUNG_CAP))
+            res, why = _timed(RUNGS[rung], c, cap, rung)
+            tries.append({"rung": rung, "ok": bool(res), "secs": round(time.time() - t0, 1), "why": str(why)[:200],
+                          **({"sub": c["meta"]["sub"]} if c["meta"].get("sub") else {})})
+            log(f"  {bid} (chart picture): {rung}: {'fired' if res else 'failed'} ({time.time() - t0:.0f}s): {why}")
+            if res:
+                pic = _dir(job, "chart_bg") / f"{bid}.jpg"
+                try: _mid_frame(res, pic)
+                except Exception as e: log(f"  {bid} (chart picture): no frame from the {rung} clip ({str(e)[:80]})")
+                if pic.is_file() and pic.stat().st_size > 5000: break
+                pic = None
+        if pic:
+            v["chart_bg"] = str(pic.relative_to(job)).replace("\\", "/")
+            if c.get("named"): v["chart_bg_tag"] = "GENERATED · AI picture"
+        state[key] = {"rung": tries[-1]["rung"] if pic else "none", "done": True, "file": v.get("chart_bg"),
+                      "secs": round(time.time() - t_b, 1), "tries": tries}
+        n += 1
+    if n: log(f"Conveyor: {n} chart beat(s) walked for their own picture, "
+              f"{sum(1 for _, v in chart_beats(plan) if v.get('chart_bg'))} have one")
+    return n
 
 
 def pending_revisits(job):
@@ -1224,12 +1280,19 @@ def check_files(job, plan, log=print):
     return miss
 
 
+def _try_text(t):
+    """'makers x 300s [grok x 40s, imagebot ok 61s]': a rung's try, with the makers it walked inside it."""
+    sub = t.get("sub") or []
+    inner = ", ".join(f"{u['rung']} {'skip' if u.get('skipped') else 'ok' if u['ok'] else 'x'} {u.get('secs', 0):.0f}s" for u in sub)
+    return f"{t['rung']} {'ok' if t['ok'] else 'x'} {t.get('secs', 0):.0f}s" + (f" [{inner}]" if inner else "")
+
+
 def report(job, plan=None):
     """build/conveyor/report.md: every beat's rung, its tries and its time."""
     job = Path(job); state = _read(_dir(job) / "state.json", {})
     rows = ["| beat | look | rung | fit | secs | slot | tries |", "|---|---|---|---|---|---|---|"]
     for bid, r in state.items():
-        tr = "; ".join(f"{t['rung']} {'ok' if t['ok'] else 'x'} {t['secs']:.0f}s" for t in r.get("tries") or [])
+        tr = "; ".join(_try_text(t) for t in r.get("tries") or [])
         fit = r.get("fit"); fit = "-" if fit is None else f"{fit}/3"
         rows.append(f"| {bid} | {r.get('look', '-')} | {NAMES.get(r.get('rung'), r.get('rung'))} | {fit} | {r.get('secs', 0):.0f} | {r.get('slot', 0):.1f} | {tr} |")
     (_dir(job) / "report.md").write_text("# Conveyor report\n\n" + coherence(state) + "\n\n" + "\n".join(rows) + "\n", encoding="utf-8")
