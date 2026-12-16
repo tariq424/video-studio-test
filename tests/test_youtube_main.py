@@ -221,3 +221,12 @@ def test_a_content_refusal_stops_after_two_and_resumes_on_a_new_description(tmp_
     assert ym.process({}, d, log=None) is True             # rebuilt description: dropped
     led = json.loads((d / "output" / "youtube_main.json").read_text())
     assert "drop_failed" not in led and led["drops"]
+
+
+def test_desc_sig_covers_only_the_dropped_kinds(tmp_path):
+    d = tmp_path / "j"; (d / "output").mkdir(parents=True)
+    (d / "output" / "youtube_description.txt").write_text("L", encoding="utf-8")
+    (d / "output" / "youtube_short_description.txt").write_text("S", encoding="utf-8")
+    a, pair = ym._desc_sig(d, ("long",)), ym._desc_sig(d, ("long", "short"))
+    (d / "output" / "youtube_short_description.txt").write_text("S2", encoding="utf-8")
+    assert ym._desc_sig(d, ("long",)) == a and ym._desc_sig(d, ("long", "short")) != pair

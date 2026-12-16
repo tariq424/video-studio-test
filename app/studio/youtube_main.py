@@ -168,12 +168,18 @@ def short_title(title, limit=100):
     return f"{t} #shorts"
 
 
-def _desc_sig(job_dir):
-    """A fingerprint of the job's description files: a refused drop is tried again once they are rebuilt."""
+DESC_FILES = {"long": "youtube_description.txt", "short": "youtube_short_description.txt"}
+
+
+def _desc_sig(job_dir, kinds=("long", "short")):
+    """A fingerprint of the description files THIS drop publishes (Grok 12-16: exactly those, so a rebuilt Short description
+    does not reopen a failed explainer-only drop): a refused drop is tried again once they are rebuilt."""
     import hashlib
     h = hashlib.sha1()
-    for f in sorted((Path(job_dir) / "output").glob("youtube*description*.txt")):
-        try: h.update(f.read_bytes())
+    for k in sorted(kinds):
+        f = Path(job_dir) / "output" / DESC_FILES.get(k, "")
+        if not f.is_file(): continue
+        try: h.update(k.encode() + f.read_bytes())
         except OSError: pass
     return h.hexdigest()[:16]
 
@@ -250,7 +256,7 @@ def process(cfg, job_dir, log=None):
     sig = _sig(vids)
     lp, led = _ledger(job_dir)
     drops = led.get("drops") or []
-    dsig = _desc_sig(job_dir)
+    dsig = _desc_sig(job_dir, tuple(vids))
     failed = led.get("drop_failed") or {}
     if failed.get("sig") == sig and failed.get("desc") == dsig:
         return True   # refused twice for the same content: no spin (Grok 12-16); a rebuilt description or render tries again
