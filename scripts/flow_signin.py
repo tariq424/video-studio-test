@@ -13,9 +13,10 @@ from studio import config, flow_web as fw  # noqa: E402
 
 def main():
     cfg = config.load()
-    lock = fw.Lock(cfg); lock.acquire("Flow sign-in")
+    lock = fw.Lock(cfg)
     pw = ctx = None
     try:
+        lock.acquire("Flow sign-in", wait_s=300)   # Grok 12-16: a stuck driver never holds the window back for ever
         pw, ctx, page = fw.open_browser(cfg, onscreen=True, signin=True)
         fw.goto(page, fw.FLOW_HOME)
         print(f"Profile: {fw.profile_dir(cfg)}. Sign in to Google Flow in the Chrome window ...", flush=True)

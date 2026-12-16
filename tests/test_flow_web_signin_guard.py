@@ -97,7 +97,11 @@ def test_signed_out_opens_signin_window_once(cfg, monkeypatch):
     for _ in range(2):
         with pytest.raises(fw.SignedOut):
             fw.open_browser(cfg, sleep=_stop)
-    assert len(opened) == 1 and opened[0][-1].endswith("flow_signin.py")   # 20-min spacing
+    assert len(opened) == 1 and opened[0][-1].endswith("flow_signin.py")   # backoff: the next one waits an hour
+    fw._write_state(cfg, signin_opened_at=time.time() - 3700)
+    assert fw.request_signin(cfg) and len(opened) == 2
+    fw._write_state(cfg, signin_opened_at=time.time() - 3700)
+    assert not fw.request_signin(cfg)                                        # then 4 h
     assert fw.request_signin(dict(cfg, flow_signin_auto_open=False)) is False
 
 

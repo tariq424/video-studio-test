@@ -118,7 +118,7 @@ DEFAULTS = {
     "jobs_dir": r"F:\videos\video_studio\jobs",   # outputs stay on F:\videos
     "vet_provider": "local",          # stock-clip vetting: local (Ollama vision) | zai | claude | off
     "vet_model": "qwen2.5vl:7b",
-    "flow_signin_auto_open": True,    # 2026-12-16 owner: Flow signed out -> open the sign-in window on screen (20-min spacing)
+    "flow_signin_auto_open": True,    # 2026-12-16 owner: Flow signed out -> open the sign-in window on screen (then 1 h / 4 h / daily)
     "flow_late_upgrade": True,        # 2026-12-16: before assembly, a late Flow shot replaces a stylized/card beat
     "smoke_repair_gpu_wait_s": 300,   # 2026-12-16: smoke repair gives up on the GPU after this (beats stay for the beat editor)
     "llm_num_ctx": 16384,             # 2026-12-16: every other local Ollama model, one size on every call (no reloads)

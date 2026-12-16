@@ -90,16 +90,19 @@ def _write_state(cfg, **kw):
     return st
 
 
-SIGNIN_REOPEN_S = 1200   # one sign-in window per 20 min at most
+SIGNIN_BACKOFF_S = (3600, 14400, 86400)   # Grok 12-16: after a window with no sign-in, reopen after 1 h, 4 h, then daily
 
 
 def request_signin(cfg, why=""):
     """Owner 2026-12-16: "if flow profile is failing open browser for another sign in". Opens scripts/flow_signin.py ON SCREEN
     (its own process: it waits for the Flow lock, then up to 15 min for the owner). Nothing is typed for the owner - the
-    sign-in, password and codes are theirs. At most one window per SIGNIN_REOPEN_S; never under tests. -> True if opened."""
+    sign-in, password and codes are theirs. The first window opens at once, the next ones back off (SIGNIN_BACKOFF_S) until a
+    sign-in succeeds; never under tests. -> True if opened."""
     if os.environ.get("PYTEST_CURRENT_TEST") or not (cfg or {}).get("flow_signin_auto_open", True): return False
     st = _read_state(cfg)
-    if time.time() - float(st.get("signin_opened_at") or 0) < SIGNIN_REOPEN_S: return False
+    tries = int(st.get("signin_tries") or 0)
+    if tries and time.time() - float(st.get("signin_opened_at") or 0) < SIGNIN_BACKOFF_S[min(tries, len(SIGNIN_BACKOFF_S)) - 1]:
+        return False
     script = ROOT / "scripts" / "flow_signin.py"
     if not script.is_file(): return False
     import sys
@@ -109,7 +112,7 @@ def request_signin(cfg, why=""):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     except OSError as e:
         log(f"Flow sign-in window not opened ({e})"); return False
-    _write_state(cfg, signin_opened_at=time.time())
+    _write_state(cfg, signin_opened_at=time.time(), signin_tries=tries + 1)
     log(f"Flow is signed out{f' ({why})' if why else ''} - opened the sign-in window on screen for the owner")
     return True
 
@@ -272,14 +275,15 @@ def gate(page, wait_s=0):
     while True:
         ok, why = signed_in(page)
         if ok:
-            if _STATE["signin"] and _STATE["cfg"] is not None: _write_state(_STATE["cfg"], signed_out_at=None)
+            if _STATE["signin"] and _STATE["cfg"] is not None: _write_state(_STATE["cfg"], signed_out_at=None, signin_tries=0,
+                                                                            signin_opened_at=None)
             return
         if not wait_s: stop_on_signin(page)
         if ok is False and not wait_s:
-            if _STATE["cfg"] is not None and not _STATE["signin"]:
-                _write_state(_STATE["cfg"], signed_out_at=time.time(), signed_out_url=f"{page.url[:80]} ({why})")
-                request_signin(_STATE["cfg"], why)
-            raise SignedOut("Video Studio's Flow profile is signed out - the sign-in window is open (scripts/flow_signin.py)")
+            # Grok 12-16: only Google's own sign-in page marks the profile signed out (stop_on_signin); a "Sign in" link
+            # alone never sets off the guard and the pop-up
+            stop_on_signin(page)
+            raise Blocker("Video Studio's Flow profile looks signed out - run scripts/flow_signin.py once and sign in")
         if time.time() - t0 >= wait_s:
             raise Blocker(f"Flow sign-in not confirmed ({why})")
         page.wait_for_timeout(5000)
