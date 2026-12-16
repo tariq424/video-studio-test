@@ -220,14 +220,32 @@ def close_popups(page):
         if not hit: return
 
 
+def _new_project_button(page):
+    """The 'New project' control. 2026-12-15 Flow redesign (Koda's research, 12-16): the home page is a prompt box with
+    Quick Flows / Projects / Academy tabs, and New project moved under the Projects tab. -> locator or None."""
+    def find():
+        for role in ("button", "link"):
+            b = page.get_by_role(role, name=re.compile(r"new project", re.I)).first
+            if b.count(): return b
+        return None
+    b = find()
+    if b: return b
+    for role in ("tab", "button", "link"):
+        t = page.get_by_role(role, name=re.compile(r"^\s*projects\s*$", re.I)).first
+        if t.count():
+            t.click(); page.wait_for_timeout(4000); close_popups(page)
+            return find()
+    return None
+
+
 def new_project(page):
     goto(page, FLOW_HOME); page.wait_for_timeout(6000)
     b = page.get_by_role("button", name=re.compile("create with (google )?flow", re.I)).first
     if b.count():
         b.click(); page.wait_for_timeout(6000)
     gate(page); close_popups(page)
-    np_ = page.get_by_role("button", name=re.compile("new project", re.I)).first
-    if not np_.count(): raise Blocker("no 'New project' button on Flow's home page")
+    np_ = _new_project_button(page)
+    if not np_: raise Blocker("no 'New project' button on Flow's home page or its Projects tab")
     np_.click(); page.wait_for_timeout(9000)
     if "/project/" not in page.url: raise Blocker(f"New project did not open a project (at {page.url[:100]})")
     close_popups(page)
