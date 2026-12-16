@@ -90,12 +90,38 @@ def _write_state(cfg, **kw):
     return st
 
 
+SIGNIN_REOPEN_S = 1200   # one sign-in window per 20 min at most
+
+
+def request_signin(cfg, why=""):
+    """Owner 2026-12-16: "if flow profile is failing open browser for another sign in". Opens scripts/flow_signin.py ON SCREEN
+    (its own process: it waits for the Flow lock, then up to 15 min for the owner). Nothing is typed for the owner - the
+    sign-in, password and codes are theirs. At most one window per SIGNIN_REOPEN_S; never under tests. -> True if opened."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or not (cfg or {}).get("flow_signin_auto_open", True): return False
+    st = _read_state(cfg)
+    if time.time() - float(st.get("signin_opened_at") or 0) < SIGNIN_REOPEN_S: return False
+    script = ROOT / "scripts" / "flow_signin.py"
+    if not script.is_file(): return False
+    import sys
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen([sys.executable, str(script)], cwd=str(ROOT), creationflags=flags,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except OSError as e:
+        log(f"Flow sign-in window not opened ({e})"); return False
+    _write_state(cfg, signin_opened_at=time.time())
+    log(f"Flow is signed out{f' ({why})' if why else ''} - opened the sign-in window on screen for the owner")
+    return True
+
+
 def stop_on_signin(page):
     """Any accounts.google.com page outside the owner's sign-in run: mark the profile signed out and stop (SignedOut).
     Later runs refuse to open Flow until scripts/flow_signin.py succeeds."""
     url = str(getattr(page, "url", "") or "").lower()
     if _STATE["signin"] or not ("accounts.google.com" in url or any(h in url for h in SIGNIN_HOSTS)): return
-    if _STATE["cfg"] is not None: _write_state(_STATE["cfg"], signed_out_at=time.time(), signed_out_url=url[:120])
+    if _STATE["cfg"] is not None:
+        _write_state(_STATE["cfg"], signed_out_at=time.time(), signed_out_url=url[:120])
+        request_signin(_STATE["cfg"], "Google showed a sign-in page")
     raise SignedOut("Google showed a sign-in page - stopped; run scripts/flow_signin.py once and sign in")
 
 
@@ -174,6 +200,7 @@ def open_browser(cfg, onscreen=False, signin=False, sleep=time.sleep):
     _STATE.update(cfg=cfg, signin=bool(signin))
     st = _read_state(cfg)
     if not signin and st.get("signed_out_at"):
+        request_signin(cfg, "profile marked signed out")
         raise SignedOut("Video Studio's Flow profile is marked signed out "
                         f"({time.strftime('%Y-%m-%d %H:%M', time.localtime(st['signed_out_at']))}) - run scripts/flow_signin.py")
     gap = float((cfg or {}).get("flow_web_cooldown_s", COOLDOWN_S)) - (time.time() - float(st.get("last_open") or 0))
@@ -249,7 +276,10 @@ def gate(page, wait_s=0):
             return
         if not wait_s: stop_on_signin(page)
         if ok is False and not wait_s:
-            raise Blocker("Video Studio's Flow profile is signed out - run scripts/flow_signin.py once and sign in")
+            if _STATE["cfg"] is not None and not _STATE["signin"]:
+                _write_state(_STATE["cfg"], signed_out_at=time.time(), signed_out_url=f"{page.url[:80]} ({why})")
+                request_signin(_STATE["cfg"], why)
+            raise SignedOut("Video Studio's Flow profile is signed out - the sign-in window is open (scripts/flow_signin.py)")
         if time.time() - t0 >= wait_s:
             raise Blocker(f"Flow sign-in not confirmed ({why})")
         page.wait_for_timeout(5000)

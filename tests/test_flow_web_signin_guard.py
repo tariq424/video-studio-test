@@ -87,3 +87,19 @@ def test_walkthrough_escape_first_never_touches_other_buttons():
         def __init__(self): super().__init__("https://labs.google/fx/tools/flow"); self.keyboard = Kb(self)
         def locator(self, *_a, **_k): return Loc(self)
     assert fw.dismiss_walkthrough(P()) is True and pressed == ["Escape"]
+
+
+def test_signed_out_opens_signin_window_once(cfg, monkeypatch):
+    opened = []
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(fw.subprocess, "Popen", lambda cmd, **k: opened.append(cmd))
+    fw._write_state(cfg, signed_out_at=time.time())
+    for _ in range(2):
+        with pytest.raises(fw.SignedOut):
+            fw.open_browser(cfg, sleep=_stop)
+    assert len(opened) == 1 and opened[0][-1].endswith("flow_signin.py")   # 20-min spacing
+    assert fw.request_signin(dict(cfg, flow_signin_auto_open=False)) is False
+
+
+def test_no_signin_window_under_tests(cfg):
+    assert fw.request_signin(cfg) is False
