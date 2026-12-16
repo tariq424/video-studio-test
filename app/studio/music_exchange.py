@@ -126,7 +126,7 @@ def ready(cfg, job, slot, log=print, wait=0.0):
             if time.time() >= end:
                 log(f"  music {slot}: Koda's track is still in flight; the library this time"); return None
             time.sleep(30)
-        res = json.loads(rf.read_text(encoding="utf-8"))
+        res = json.loads(rf.read_text(encoding="utf-8-sig"))
         if res.get("status") != "delivered":
             log(f"  music {slot}: Koda {res.get('status')} ({' '.join(str(res.get('notes') or '').split())[:200]}); the library")
             return None

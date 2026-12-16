@@ -289,7 +289,7 @@ def ready(cfg, job, kind, bid, log=print, suffix=""):
         _pull(rp)
         rf = rp / "stock_results" / f"{rid}.json"
         if not rf.is_file(): return None
-        res = json.loads(rf.read_text(encoding="utf-8"))
+        res = json.loads(rf.read_text(encoding="utf-8-sig"))
         if res.get("status") != "delivered":
             close = {"status": res.get("status"), "at": time.time()}
             ok = False
@@ -574,7 +574,7 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
     for job, rid, e in pending:
         rf = rp / "stock_results" / f"{rid}.json"
         if not rf.is_file(): continue
-        try: res = json.loads(rf.read_text(encoding="utf-8"))
+        try: res = json.loads(rf.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError): continue
         st = res.get("status")
         if st == "delivered":

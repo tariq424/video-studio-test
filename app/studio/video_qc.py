@@ -101,7 +101,7 @@ def stock_open(rp, max_age_s=1200, now=None):
     try:
         for f in (Path(rp) / "stock_requests").glob("*.json"):
             if f.name.startswith(("qc_", "info_")) or now - f.stat().st_mtime > max_age_s: continue
-            try: reqs = json.loads(f.read_text(encoding="utf-8")).get("requests") or []
+            try: reqs = json.loads(f.read_text(encoding="utf-8-sig")).get("requests") or []
             except ValueError: continue
             out += [r["request_id"] for r in reqs if r.get("kind") != QC_KIND and r.get("request_id")
                     and not (Path(rp) / "stock_results" / f"{r['request_id']}.json").is_file()]
@@ -137,7 +137,7 @@ def ask(cfg, rid, item, timeout_s=180, every=15, stop=lambda: False):
             try: sx._git(rp, "pull", "--rebase", "--autostash", timeout=60)
             except Exception: pass
             if rf.is_file():
-                try: res = json.loads(rf.read_text(encoding="utf-8"))
+                try: res = json.loads(rf.read_text(encoding="utf-8-sig"))
                 except ValueError: continue
                 v, why = verdict_of(res)
                 return v, why, round(time.time() - t0, 1)
