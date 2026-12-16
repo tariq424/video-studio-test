@@ -282,7 +282,8 @@ speaking at a keynote", "Donald Trump at a White House press event"). Reply with
 {"beats": [{"id": "...", "person": "" , "query": ""}]}"""
 
 
-SPEAKER_ROLE = re.compile(r"\b(host|guest|interviewee|speaker|presenter|narrator)\b", re.I)
+SPEAKER_ROLE = re.compile(r"\b(host|guest|interviewee|co-?host)\b"
+                          r"|\b(speaker|presenter|narrator)\b.*\b(this|the) (video|episode|show|podcast|interview)\b", re.I)
 
 
 def source_speakers(job):
@@ -301,7 +302,7 @@ def source_speakers(job):
         pass
     try:
         title = str(json.loads((job / "state.json").read_text(encoding="utf-8")).get("title") or "")
-        for part in re.split(r"[|\-–—:]| with | ft\.? | feat\.? ", title):
+        for part in re.split(r"[|–—:]| - | with | ft\.? | feat\.? ", title):
             n = strip_title(part.strip())
             if real_name(n): out.add(n)
     except (OSError, ValueError):
@@ -310,9 +311,15 @@ def source_speakers(job):
 
 
 def is_source_speaker(name, speakers):
-    """Same person: the surname matches one of the source's speakers (titles and first-name spellings vary)."""
+    """Same person: surnames match and, when both have a first name, the first initials agree (Jeremy ~ Jeremiah);
+    a bare surname ("Johnston said") matches on the surname. A cited scholar sharing the guest's surname is kept."""
     w = strip_title(name or "").split()
-    return bool(w) and any(w[-1].lower() == s.split()[-1].lower() for s in speakers if s.split())
+    if not w: return False
+    for s in speakers:
+        sw = s.split()
+        if not sw or w[-1].lower() != sw[-1].lower(): continue
+        if len(w) == 1 or len(sw) == 1 or w[0][0].lower() == sw[0][0].lower(): return True
+    return False
 
 
 def cast_names(job, beats):

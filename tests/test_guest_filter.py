@@ -46,3 +46,29 @@ def test_is_source_speaker_by_surname():
 
 def test_missing_files_mean_no_speakers(tmp_path):
     assert media_plan.source_speakers(tmp_path) == set()
+
+
+def test_lowercase_and_double_particles():
+    got = footage._people_from_prose("Vincent van Gogh met Charles de Gaulle and Johannes van der Waals.")
+    assert {"Vincent van Gogh", "Charles de Gaulle", "Johannes van der Waals"} <= set(got)
+
+
+def test_namesake_scholar_kept_bare_surname_dropped():
+    sp = {"Jeremiah Johnston"}
+    assert not media_plan.is_source_speaker("Robert Johnston", sp)
+    assert media_plan.is_source_speaker("Jeremy Johnston", sp)
+    assert media_plan.is_source_speaker("Johnston", sp)
+
+
+def test_title_keeps_hyphenated_names(tmp_path):
+    job = _job(tmp_path, [], "Big Talk - Jean-Luc Picard | Anna Smith-Jones")
+    sp = media_plan.source_speakers(job)
+    assert "Jean-Luc Picard" in sp or not any("Jean" == n for n in sp)
+    assert not any(n in ("Smith", "Jones", "Luc Picard") for n in sp)
+
+
+def test_cited_keynote_speaker_is_not_a_source_speaker(tmp_path):
+    job = _job(tmp_path, [{"appearance": "Klaus Schwab", "role": "keynote speaker at Davos"},
+                          {"appearance": "Ann Lee", "role": "presenter of this video"}], "Talk")
+    sp = media_plan.source_speakers(job)
+    assert "Klaus Schwab" not in sp and "Ann Lee" in sp

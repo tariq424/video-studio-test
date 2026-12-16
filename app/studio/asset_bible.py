@@ -290,8 +290,8 @@ def real_people(cfg, job, ents, log=print):
                 # 2026-12-16: 18 photos of the source's own guest were vetted for 25 min beside the narration
                 log(f"Asset Bible: {e['name']}: the source video's own speaker - their real footage is the source; no photo search")
                 continue
-        except Exception:
-            pass
+        except Exception as ex:
+            log(f"Asset Bible: speaker check failed for {e['name']} ({ex}); searching as usual")
         try:
             from . import photos
             got = photos.find(cfg, {"name": e["name"], "kind": "person"}, job / "build" / "bible_photos", log, want=1)
