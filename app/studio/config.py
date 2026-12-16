@@ -60,6 +60,10 @@ DEFAULTS = {
     "grok_clips_max": 12,
     "imagebot_enabled": True,         # owner 2026-12-15: Grok Bot's ImageBot still right after the grok rung (imagebot_rung.py)
     "imagebot_max": 12,               # ImageBot pictures per video (like grok_clips_max)
+    "imagebot_video_on": False,       # owner 2026-12-15: ImageBot clips in the background (imagebot_rung.clip_pass); off until the real test clip
+    "imagebot_clips_max": 3,          # clips per video; first refusal / limit / timeout ends the pass (Grok can throttle any time)
+    "imagebot_clip_timeout": 600,     # one clip (Grok said 5-10 min); no resolution is asked for, ours upscales
+    "imagebot_clip_budget_min": 30,   # the whole background pass
     "imagebot_timeout": 180,          # hard limit per picture; a beat never waits longer (an "Allow once" click may be pending)             # Grok clips per explainer; Grok stills after that
     "voicestudio_num_step": 10,   # owner 2026-12-12 chose 10: same paragraph 84 s at 16 steps (4.3x real time) -> 43 s (2.3x)
     "grok_clip_timeout": 180,   # owner 2026-12-12: every clip that came back took <= 139 s (12-10..12-12); 300 s waits were dead time

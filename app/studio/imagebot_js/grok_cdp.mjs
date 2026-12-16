@@ -463,6 +463,73 @@ const REPLY_IMAGES = idx => `G.scrollBottom(); await new Promise(r => setTimeout
       .map((im, k) => ({ row: i, k, src: im.src, width: im.naturalWidth, height: im.naturalHeight, alt: im.alt || '' }));
   });`;
 
+// owner 2026-12-15 (ImageBot makes clips too, per Grok Bot): the clips of a reply - <video> elements (src, currentSrc or
+// <source>) and links to an .mp4 - each with the row it sits in.
+const REPLY_VIDEOS = idx => `G.scrollBottom(); await new Promise(r => setTimeout(r, 300));
+  return ${JSON.stringify(idx)}.flatMap(i => {
+    const row = document.querySelector('.sand-transcript-row[data-index="' + i + '"]');
+    if (!row) return [];
+    const vids = [...row.querySelectorAll('video')].map(v => v.currentSrc || v.src || v.querySelector('source')?.src || '')
+      .filter(Boolean);
+    const links = [...row.querySelectorAll('a[href]')].map(a => a.href).filter(h => /\.mp4(\?|#|$)/i.test(h) && !/drive\.google/i.test(h));
+    return [...new Set([...vids, ...links])].map((src, k) => ({ row: i, k, src }));
+  });`;
+
+/** The clips in the latest reply (metadata only). */
+export async function replyVideos({ bot, beforeIndex = null } = {}) {
+  if (bot) await selectBot(bot);
+  const idx = await latestReplyIndexes(beforeIndex);
+  return idx.length ? page(REPLY_VIDEOS(idx)) : [];
+}
+
+/** An MP4 / MOV / WebM file by its first bytes. */
+export function videoExt(buf) {
+  if (buf.length > 12 && buf.toString('ascii', 4, 8) === 'ftyp') return buf.toString('ascii', 8, 10) === 'qt' ? 'mov' : 'mp4';
+  if (buf.length > 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'webm';
+  return null;
+}
+
+/** Save the clips of the latest bot reply into destDir -> [{file, bytes}]. In-page fetch first, then the loaded resource
+ *  over CDP (Grok Bot's sand-media:// refuses fetch). Clips under 20 kB or not a video file are skipped. */
+export async function saveVideos(destDir, { bot, beforeIndex = null } = {}) {
+  const fs = await import('node:fs');
+  if (!path.isAbsolute(destDir)) throw new Error(`dest_dir must be absolute: ${destDir}`);
+  const vids = await replyVideos({ bot, beforeIndex });
+  const out = [];
+  for (const v of vids) {
+    let buf = null;
+    const b64 = await page(`try {
+        const r = await fetch(${JSON.stringify(v.src)}); if (!r.ok) return null;
+        const b = new Uint8Array(await r.arrayBuffer()); let s = '';
+        for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));
+        window.__clip = btoa(s); return window.__clip.length;
+      } catch (e) { return null; }`);
+    if (b64) {   // read back in 1 MB slices: one multi-MB CDP reply can be lost (Factory's STAGE hang, 2026-12-15)
+      let s = '';
+      for (let i = 0; i < b64; i += 1 << 20) s += await page(`return window.__clip.slice(${i}, ${i + (1 << 20)});`);
+      await page('delete window.__clip; return true;');
+      if (s.length === b64) buf = Buffer.from(s, 'base64');
+    }
+    if (!buf) {
+      try {
+        await call('Page.enable');
+        const frameId = (await call('Page.getFrameTree')).frameTree.frame.id;
+        const r = await call('Page.getResourceContent', { frameId, url: v.src });
+        if (r?.content) buf = Buffer.from(r.content, r.base64Encoded ? 'base64' : 'binary');
+      } catch {}
+    }
+    if (!buf || buf.length < 20000) continue;
+    const ext = videoExt(buf);
+    if (!ext) continue;
+    fs.mkdirSync(destDir, { recursive: true });
+    let file = path.join(destDir, `clip-${v.row}-${v.k + 1}.${ext}`);
+    for (let n = 2; fs.existsSync(file); n++) file = path.join(destDir, `clip-${v.row}-${v.k + 1}-${n}.${ext}`);
+    fs.writeFileSync(file, buf);
+    out.push({ file, bytes: buf.length });
+  }
+  return out;
+}
+
 /** Metadata of the pictures in the latest reply, without saving anything (cheap; for polling). */
 export async function replyImages({ bot, beforeIndex = null } = {}) {
   if (bot) await selectBot(bot);

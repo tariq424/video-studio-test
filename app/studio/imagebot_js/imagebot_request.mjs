@@ -3,7 +3,8 @@
 // shared, so it is clear which repo has what). Started from the grok-bridge's CLI (commit 2c34f62); it drives Grok Bot
 // through ./grok_cdp.mjs in this folder, never through the bridge.
 //
-//   node imagebot_request.mjs --prompt-file <utf-8 .txt> [--wait 170] [--file <seed picture>] [--out-dir <folder>]
+//   node imagebot_request.mjs --prompt-file <utf-8 .txt> [--wait 170] [--file <seed picture>] [--out-dir <folder>] [--video]
+//   --video: ask for a short MP4 clip (Grok Imagine; the seed picture is its first frame) instead of a still
 //   import { run } from './imagebot_request.mjs'; await run({ prompt, wait, seedFile, outDir })
 //
 // Prints ONE line of JSON: {ok, path, files, reply, sent, reason, seconds, secs}  (sent = the exact prompt ImageBot got)
@@ -31,12 +32,13 @@ export const LOCK = process.env.IMAGEBOT_LOCK || path.join(BASE, '.imagebot.lock
 const PORT = Number(process.env.GROK_CDP_PORT || 9333);
 const LOCK_STALE_MS = 10 * 60 * 1000;
 export const ATTACH_LINE = 'Attach the image to your reply. Do not copy it to the PC.';
+export const ATTACH_CLIP = 'Attach the MP4 to your reply. Do not copy it to the PC.';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** The prompt as sent: the caller's text, then the attach instruction (once). */
-export function withAttach(prompt) {
-  const p = String(prompt || '').trim();
-  return p.includes(ATTACH_LINE) ? p : `${p}\n\n${ATTACH_LINE}`;
+export function withAttach(prompt, video = false) {
+  const p = String(prompt || '').trim(), line = video ? ATTACH_CLIP : ATTACH_LINE;
+  return p.includes(line) ? p : `${p}\n\n${line}`;
 }
 
 export function runId(now = new Date()) {
@@ -64,7 +66,7 @@ async function takeLock(lock, deadline) {
  * opts.grok lets a test pass a mocked bridge; opts.portCheck a mocked "is Grok Bot up".
  */
 export async function run({ prompt, wait = 170, seedFile = null, outDir = null, grok = null, portCheck = null,
-                            lock = LOCK, quietMs = 30000, pollMs = 3000 } = {}) {
+                            lock = LOCK, quietMs = 30000, pollMs = 3000, video = false } = {}) {
   const t0 = Date.now();
   wait = Math.max(20, Number(wait) || 170);
   if (!String(prompt || '').trim()) return { ok: false, reason: 'empty prompt' };
@@ -76,7 +78,7 @@ export async function run({ prompt, wait = 170, seedFile = null, outDir = null, 
     grok = grok || await import(pathToFileURL(path.join(HERE, 'grok_cdp.mjs')).href);
     const dir = outDir || path.join(ROOT, runId());
     const text = res => (res?.messages || []).filter(m => m.kind === 'bot').map(m => m.text).join('\n').trim();
-    const sent = withAttach(prompt);
+    const sent = withAttach(prompt, video);
     const files = seedFile && fs.existsSync(seedFile) ? [seedFile] : undefined;
     const r = await grok.exclusive(() => grok.sendMessage(sent, { bot: 'ImageBot', waitSeconds: wait, files }));
     const deadline = t0 + wait * 1000;
@@ -84,9 +86,10 @@ export async function run({ prompt, wait = 170, seedFile = null, outDir = null, 
     // The bridge calls a bot "done" whenever it pauses (e.g. after "Making it now." while Grok Imagine works), so keep
     // looking for the picture until it is there or the time is up; stop early only when ImageBot is idle and quiet.
     for (;;) {
-      const imgs = await grok.replyImages({ bot: 'ImageBot' }).catch(() => []);
+      // video: the clip (Grok Imagine "make video"); a still alone is not the answer, keep waiting for the clip
+      const imgs = await (video ? grok.replyVideos : grok.replyImages)({ bot: 'ImageBot' }).catch(() => []);
       if (imgs.length) {
-        const saved = await grok.saveImages(dir, { bot: 'ImageBot' }).catch(e => ({ error: e }));
+        const saved = await (video ? grok.saveVideos : grok.saveImages)(dir, { bot: 'ImageBot' }).catch(e => ({ error: e }));
         if (Array.isArray(saved) && saved.length) {
           const fresh = text(await grok.waitForReply(r.afterIndex, 1500).catch(() => null)) || reply;
           return { ok: true, path: saved[0].file, files: saved, reply: fresh.slice(0, 2000), sent };
@@ -101,7 +104,8 @@ export async function run({ prompt, wait = 170, seedFile = null, outDir = null, 
       else if (Date.now() - quietSince > quietMs) break;
     }
     return { ok: false, reply: reply.slice(0, 2000), sent,
-             reason: Date.now() >= deadline ? `no picture within ${wait} s` : reply ? 'the reply has no picture' : 'empty reply' };
+             reason: Date.now() >= deadline ? `no ${video ? 'clip' : 'picture'} within ${wait} s`
+               : reply ? `the reply has no ${video ? 'clip' : 'picture'}` : 'empty reply' };
   } catch (e) {
     return { ok: false, reason: `bridge: ${String(e?.message || e).slice(0, 300)}` };
   } finally {
@@ -134,7 +138,7 @@ export async function cli() {
   const pf = arg('prompt-file');
   if (!pf || !fs.existsSync(pf)) return print({ reason: 'no --prompt-file' });
   const prompt = fs.readFileSync(pf, 'utf8').replace(/^\uFEFF/, '');
-  print(await run({ prompt, wait, seedFile: arg('file'), outDir: arg('out-dir') }));
+  print(await run({ prompt, wait, seedFile: arg('file'), outDir: arg('out-dir'), video: process.argv.includes('--video') }));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -844,6 +844,17 @@ def _r_makers(c):
     from . import rungs
     skip = tuple(c["cfg"].get("conveyor_makers_skip") or MAKERS_SKIP)
     trail = c.setdefault("meta", {}).setdefault("sub", [])
+    from . import imagebot_rung
+    ready = imagebot_rung.ready_clip(c["job"], c["bid"])   # made in the background pass (imagebot_rung.clip_pass); never waited for
+    if ready:
+        ok, why0 = check(c["cfg"], _mid_frame(ready, c["tmp"] / "imagebot_clip.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],
+                         meta=c.setdefault("meta", {}), avoid=_avoid(c))
+        trail.append(f"imagebot clip {'ok' if ok else 'rejected'}")
+        if ok:
+            _, how = adapt_clip(ready, c["secs"], c["out"], c["log"])
+            c["ai"] = True
+            return c["out"], f"ImageBot clip: {how}"
+        c["log"](f"  {c['bid']}: the ImageBot clip was rejected ({str(why0)[:100]}); the makers walk on")
     clip, name, why = rungs.picture_walk(c["cfg"], c["shot"], c["tmp"] / "makers", c["job"], W, H, c["secs"], c["log"], skip=skip,
                                          key=f"conv_{c['bid']}", trail=trail)
     if not clip: return None, f"no maker gave a picture ({str(why)[:160]})"
@@ -1108,6 +1119,14 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
             f"({float(cfg.get('legal_third_party_share', 0.15)) * 100:.0f}% of the runtime)")
     log(f"Conveyor: {len(todo)} picture beat(s), {sum(1 for _, v in todo if locked(job, v, state))} already locked; "
         f"rungs {' -> '.join(chain(cfg, {'gallery': 1}))} -> card, {float(cfg.get('conveyor_rung_secs', RUNG_CAP)):.0f}s cap each")
+    try:   # owner 2026-12-15: a few ImageBot clips in the background for made beats Flow does not cover (never waited on)
+        from . import imagebot_rung
+        flow = (st or {}).get("flow_ids") or set()
+        cands = [{"id": v["id"], "shot": (pool.get(v["id"]) or {}).get("shot") or shot_of(v, vo_of(plan, s, v)),
+                  "people": ["named person"] if NAME.search(str((pool.get(v["id"]) or {}).get("shot") or "")) else []}
+                 for s, v in todo if not locked(job, v, state) and look_of(pool.get(v["id"])) == "made" and v["id"] not in flow]
+        imagebot_rung.start_clips(cfg, job, cands, log, stop)
+    except Exception as e: log(f"  conveyor: ImageBot clips not started ({str(e)[:100]})")
     # specific beats first (real media, no Flow needed), then the made ones - by then the Flow batch has had its time
     order = sorted(range(len(todo)), key=lambda i: (look_of(pool.get(todo[i][1]["id"])) != "specific", i))
     waited = False
