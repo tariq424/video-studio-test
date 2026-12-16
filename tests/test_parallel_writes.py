@@ -1,7 +1,7 @@
 """2026-12-09: job 20261209_164758 crashed twice in b-roll - parallel beats wrote build/provenance.json at once
 (Windows 'access denied' on the replace; concurrent saves could also drop each other's records)."""
-import json
-from pathlib import Path, os, threading
+import json, os, threading
+from pathlib import Path
 from studio import config, director
 
 
