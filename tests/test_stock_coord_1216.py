@@ -47,3 +47,19 @@ class BarAndSeed1216(unittest.TestCase):
                 with mock.patch.object(media_plan, "use", lambda *a: {"use": "animate"}):
                     out, how = conveyor.move_picture(dict(c), Path(d) / "p.jpg", "imagebot")
                 self.assertEqual(n["r"], 1)
+
+
+class ShortAnimateOrder1216(unittest.TestCase):
+    """Regression (Grok 12-16): director compared media_plan.use()'s dict to "animate", so animate beats lost their dynamic rungs."""
+
+    def test_animate_beat_keeps_dynamic_rungs_first(self):
+        from app.studio import director, media_plan
+        names = ["source", "physics_react", "threejs", "flow_batch", "ai_image", "card"]
+        plan = {"b1": {"use": "animate", "query": "x"}, "b2": {"use": "ai"}}
+        with mock.patch.object(media_plan, "use", lambda job, kind, bid: plan.get(bid)):
+            self.assertEqual(director.short_flow_order(names, "j", "b1", {"b1", "b2"}, {}), names)
+            moved = director.short_flow_order(names, "j", "b2", {"b1", "b2"}, {})
+            self.assertLess(moved.index("flow_batch"), moved.index("physics_react"))
+            self.assertEqual(director.short_flow_order(names, "j", "b3", {"b1", "b2"}, {}), names)   # no Flow picture
+            self.assertEqual(media_plan.planned_use("j", "short", "b1"), "animate")
+            self.assertIsNone(media_plan.planned_use("j", "short", "b9"))

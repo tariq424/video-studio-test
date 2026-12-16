@@ -413,6 +413,12 @@ def plan(cfg, job, log=print):
     return mp
 
 
+def planned_use(job, kind, bid):
+    """-> the beat's planned use as a string ("stock", "animate", "ai", ...) or None. Grok 12-16: compare THIS to a string, never
+    use() itself (director compared the dict to "animate", so the check was always True)."""
+    return (use(job, kind, bid) or {}).get("use")
+
+
 def use(job, kind, bid):
     """-> the beat's planned entry {"use", "query", ...} or None (no media plan: the older order applies)."""
     try:

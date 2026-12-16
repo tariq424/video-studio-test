@@ -436,6 +436,15 @@ def flow_last(sections, fids, done, pics):
 DYNAMIC = ("physics_react", "physics", "threejs", "studio3d", "motion", "hyperframes", "marble")
 
 
+def short_flow_order(names, job, bid, flow_pics, cfg):
+    """Grok 12-16: b1 lost 5.5 min on physics/3D/motion before its ready Flow picture - a Short beat with its Flow picture walks
+    it before the dynamic rungs, unless the media plan marked the beat "animate" (then the dynamic rungs keep their place)."""
+    from . import media_plan
+    if bid in flow_pics and media_plan.planned_use(job, "short", bid) != "animate" and cfg.get("short_flow_first", True):
+        return flow_before_dynamic(names)
+    return list(names)
+
+
 def flow_before_dynamic(names):
     """A Short beat that already has its Flow picture and that the media plan did not mark "animate": the drawn / simulated
     rungs (physics, three.js, studio3d, motion, HyperFrames, Marble) move to right after flow_batch - they stay as backups
@@ -680,8 +689,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         from . import media_plan   # owner 2026-12-10: the plan's judgement (stock on top / animate / AI), else stock early
         names = media_plan.order(names, vo, media_plan.use(job, "short", bid))
         if bid in flow_missed_now(): names = js_after_flow(names)
-        if bid in flow_pics and (media_plan.use(job, "short", bid) or {}).get("use") != "animate" and cfg.get("short_flow_first", True):
-            names = flow_before_dynamic(names)   # Grok 12-16: b1 lost 5.5 min on physics/3D/motion before its ready Flow picture
+        names = short_flow_order(names, job, bid, flow_pics, cfg)
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
         gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,

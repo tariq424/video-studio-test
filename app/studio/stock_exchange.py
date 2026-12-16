@@ -248,7 +248,7 @@ def note(job, kind, bid, rung, log=print, cfg=None):
                 e["closed"] = {"status": "filled_in_build", "rung": rung, "at": time.time()}; _write(job, led)
             if r not in FAILED or e: return False
         from . import media_plan
-        if (media_plan.use(job, kind, bid) or {}).get("use") == "animate": return False
+        if media_plan.planned_use(job, kind, bid) == "animate": return False
         shot, vo, queries = _beat_info(job, kind, bid)
         entry = _entry(job, kind, bid, shot, vo, queries, rung)
         if not entry: return False

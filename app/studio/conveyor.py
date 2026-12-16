@@ -580,7 +580,7 @@ def animate_beat(c):
     """The media plan marked this beat "animate" (its picture should move as a scene, not a camera move)."""
     try:
         from . import media_plan
-        return (media_plan.use(c.get("job"), "long", c.get("bid")) or {}).get("use") == "animate"
+        return media_plan.planned_use(c.get("job"), "long", c.get("bid")) == "animate"
     except Exception:
         return False
 
