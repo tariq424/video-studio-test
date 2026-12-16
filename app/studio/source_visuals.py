@@ -894,7 +894,7 @@ def make_many(cfg, job, sd, beat, log, count=3, used_starts=None):
     return out
 
 
-_SOURCE_TALK = re.compile(r"\b(episode|by the host|by this channel|original video|summari[sz]ed from|based on the)\b", re.I)
+_SOURCE_TALK = re.compile(r"\b(episode|host|original video|summari[sz]ed from|based on)\b", re.I)   # never "channel" alone
 
 
 def rebuild_descriptions(cfg, job, log=print, llm=None):
@@ -927,7 +927,7 @@ def rebuild_descriptions(cfg, job, log=print, llm=None):
                 else:
                     new = llm(ln, credit_rule(meta))
                 new = " ".join(str(new or "").split())
-                if new and not _SOURCE_TALK.search(new): out[i] = new
+                out[i] = new if new and not _SOURCE_TALK.search(new) else ""   # unclean: dropped, never the refused original
         text = "\n".join(out).rstrip() + "\n"
         text = re.sub(r"\n{3,}", "\n\n", text)
         if text != f.read_text(encoding="utf-8"):

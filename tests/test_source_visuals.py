@@ -211,3 +211,15 @@ def test_rebuild_descriptions_for_an_own_source_job(tmp_path):
     assert "Source:" not in long and "episode" not in long and "0:00 A" in long and "Pexels" in long
     assert "Summarized from" not in short and "#Shorts" in short
     assert set(done) == {"youtube_description.txt", "youtube_short_description.txt"}
+
+
+def test_rebuild_keeps_subscribe_lines_and_drops_unclean_rewrites(tmp_path):
+    from studio import source_visuals as sv
+    j = tmp_path / "j"; (j / "src").mkdir(parents=True); (j / "output").mkdir()
+    (j / "src" / "meta.json").write_text(json.dumps({"title": "X"}), encoding="utf-8")
+    sub = "If you enjoyed this, subscribe to the channel for more science explainers every week, and share it with a friend."
+    bad = "In this condensed explainer based on the episode 'X' by the host, we cover wings, torpor, migration and iridescence."
+    (j / "output" / "youtube_description.txt").write_text(f"{bad}\n\n{sub}\n", encoding="utf-8")
+    sv.rebuild_descriptions({}, j, log=lambda *a: None, llm=lambda ln, rule: "Still based on the episode.")
+    text = (j / "output" / "youtube_description.txt").read_text(encoding="utf-8")
+    assert sub in text and "episode" not in text
