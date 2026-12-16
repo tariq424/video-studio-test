@@ -35,6 +35,7 @@ CLIENT = Path(__file__).resolve().parent / "imagebot_js"   # Video Studio's own 
 NODE = r"C:\Program Files\nodejs\node.exe"
 OUT_DIR = r"F:\ImageBot"
 FALLBACK_DIR = r"G:\ImageBot"   # the client's folder when F: is missing
+LAST_REPLY = {}   # thread name -> ImageBot's reply text of the last request (the clip pass reads its flaw notes)
 _LOCK = threading.Lock()   # one request at a time: the bridge drives a single app window (never waited on)
 FIT = "imagebot_fit.jpg"
 
@@ -124,6 +125,7 @@ def request(cfg, prompt, work, log, seed=None, video=False, limit=None, stop=Non
         res = json.loads(line)
     except ValueError:
         return None, "the CLI gave no answer (" + ((r.stderr or r.stdout or "").strip().splitlines() or ["?"])[-1][:160] + ")"
+    LAST_REPLY[threading.current_thread().name] = str(res.get("reply") or "")
     if not res.get("ok"):
         return None, str(res.get("reason") or "failed")[:240]
     if res.get("sent") and res["sent"] != prompt:
@@ -211,6 +213,7 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
 # Settings: imagebot_video_on (false until the real test), imagebot_clips_max (3 per video), imagebot_clip_timeout (600 s),
 # imagebot_clip_budget_min (30: the whole pass).
 CLIP_DIR = ("build", "conveyor", "imagebot_clips")
+FLAWED = re.compile(r"\bflaws?\b|\bmorph\w*|\bfrozen\b|\bglitch\w*|\bdistort\w*|\bwarp\w*|came out worse|\bartifacts?\b", re.I)
 LIMITED = re.compile(r"limit|quota|too many|rate|slow down|try again later|upgrade|premium|subscri|timed? ?out|no answer within|stopped", re.I)
 REFUSED = re.compile(r"refus|can.?t (make|create|help)|cannot (make|create)|not able to|unable to (make|create)|policy|not allowed|declin", re.I)
 
@@ -252,6 +255,11 @@ def make_clip(cfg, job, bid, shot, log, W=1920, H=1080, seed=None, people=(), st
     log(f"  {bid}: imagebot clip prompt: {text!r}" + (f" + first frame {seed.name}" if seed else ""))
     raw, why = request(cfg, text, work, log, seed=seed, video=True, limit=int(cfg.get("imagebot_clip_timeout", 600)), stop=stop)
     if not raw: return None, why
+    said = re.sub(r"\b(no|without)\s+(obvious\s+|visible\s+|any\s+)?(flaws?|artifacts?|glitch\w*|morph\w*|warp\w*)", "",
+                  LAST_REPLY.get(threading.current_thread().name, ""), flags=re.I)   # "no visible flaws" is not a flaw
+    flaw = FLAWED.search(said)
+    if flaw:   # Grok review 12-16: ImageBot names its own flaws (real test: "the scroll morphs open", "the flame stays frozen");
+        return None, f"ImageBot's reply names a flaw ('{flaw.group(0)}'); the still stays"   # a visible morph is worse than a good still
     local = work / ("clip_raw" + raw.suffix.lower())
     try: local.write_bytes(raw.read_bytes())
     except OSError as e: return None, f"could not copy {raw.name} ({e})"

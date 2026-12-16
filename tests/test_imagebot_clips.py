@@ -123,6 +123,18 @@ class ImageBotClips(unittest.TestCase):
             got = imagebot_rung.clip_pass(self.cfg, self.job, [{"id": "a", "shot": SHOT}], self.logs.append, sleep=lambda s: None)
         self.assertIn("a", got); self.assertEqual(len(calls), 2)
 
+    def test_a_clip_imagebot_calls_flawed_is_skipped(self):
+        reply = "The clip is attached. It has two flaws: the scroll morphs open and the candle flame stays frozen."
+        ok = subprocess.CompletedProcess([], 0, json.dumps({"ok": True, "path": str(self._clip()), "reply": reply}) + "\n", "")
+        with patch.object(imagebot_rung.subprocess, "run", return_value=ok), \
+                patch.object(grok_rung, "_finish", side_effect=self._fit) as fit:
+            clip, why = imagebot_rung.make_clip(self.cfg, self.job, "s1_0", SHOT, print)
+        self.assertIsNone(clip); self.assertIn("flaw", why); fit.assert_not_called()
+        clean = subprocess.CompletedProcess([], 0, json.dumps({"ok": True, "path": str(self._clip("clip-9-0.mp4")),
+                                                                "reply": "The 6-second clip is attached, 16:9, with no visible flaws."}) + "\n", "")
+        with patch.object(imagebot_rung.subprocess, "run", return_value=clean), patch.object(grok_rung, "_finish", side_effect=self._fit):
+            self.assertIsNotNone(imagebot_rung.make_clip(self.cfg, self.job, "s1_1", SHOT, print)[0])
+
     def test_a_beat_never_sees_half_a_clip(self):
         def fit(cfg, raw, out, work, log, W, H, job=None):
             self.assertIsNone(imagebot_rung.ready_clip(self.job, "s1_0"))   # still being written elsewhere

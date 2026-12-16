@@ -545,7 +545,7 @@ export async function clipFromNetwork(src, waitMs = 15000) {
   };
   hooks.add(hook);
   try {
-    await call('Network.enable', { maxResourceBufferSize: 200e6, maxTotalBufferSize: 400e6 });
+    await call('Network.enable', { maxResourceBufferSize: 50e6, maxTotalBufferSize: 100e6 });
     await page(`const v = document.createElement('video'); v.preload = 'auto'; v.muted = true; v.style.display = 'none';
       v.src = ${JSON.stringify(src)}; document.body.appendChild(v); v.load(); window.__clipVid = v; return true;`);
     for (let t = 0; t < waitMs / 250 && ![...seen.values()].some(r => r.finished); t++) await new Promise(r => setTimeout(r, 250));
