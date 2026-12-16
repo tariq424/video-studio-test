@@ -83,3 +83,24 @@ def test_repair_off_or_clean_does_nothing(tmp_path, monkeypatch):
     assert sr.repair(tmp_path, {"smoke_repair_on": False}) == {"x.mp4": ["b1"]}
     _Job.store = {}
     assert sr.repair(tmp_path, {}) == {}
+
+
+def test_explainer_flagged_shot_maps_to_its_slot(monkeypatch):
+    from studio import edit
+    b = {"id": "s2", "bgs": [{"src": "a"}, {"src": "a", "cut": True}, {"src": "b"}, {"src": "c"}]}
+    monkeypatch.setattr(edit, "long_layout", lambda j: [{"id": f"s2_{i}", "beat": "s2", "vi": i} for i in range(3)])
+    assert sr._edit_ids("job", "long", b, ["shot 2: the picture stands still for 1.2s"]) == ["s2_1"]
+    assert sr._edit_ids("job", "long", b, ["shot 1: x"]) == ["s2_0"]          # a cut belongs to the slot before it
+    assert sr._edit_ids("job", "long", b, ["no shot named"]) == []          # several slots, can't tell
+    assert sr._edit_ids("job", "short", b, []) == ["s2"]
+
+
+def test_pick_prefers_what_is_said(tmp_path, monkeypatch):
+    from studio import legal_gate, short_variety as sv
+    pub, data = _pub(tmp_path)
+    pool = [{"src": "media/c.jpg", "root": pub, "type": "image", "tag": "G", "kind": "own", "beat": None, "words": set()},
+            {"src": "media/b.jpg", "root": pub, "type": "video", "tag": "G", "kind": "own", "beat": None,
+             "words": {sv._stem("harbor")}}]
+    monkeypatch.setattr(sv, "_pool", lambda j, p: [])
+    monkeypatch.setattr(legal_gate, "_extra_pool", lambda d, j, p: pool)
+    assert sr.pick(data, tmp_path, pub, "b1", {"media/a.jpg"})["src"] == "media/b.jpg"

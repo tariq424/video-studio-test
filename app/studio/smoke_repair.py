@@ -36,10 +36,14 @@ def pick(data, job, pub, bid, used):
     b = next((x for x in data.get("beats") or [] if x.get("id") == bid), None)
     if b is None: return None
     said = _said_words(b)
-    pool = [it for it in legal_gate._extra_pool(data, job, pub)
-            if sv._dest(it, pub) not in used and (Path(it["root"]) / it["src"]).is_file()]
+    pool = []
+    for grab in (lambda: sv._pool(job, pub), lambda: legal_gate._extra_pool(data, job, pub)):   # as legal_gate.fill_empty
+        try: pool += grab()
+        except Exception: pass
+    pool = [it for it in pool if sv._dest(it, pub) not in used and (Path(it["root"]) / it["src"]).is_file()]
     if not pool: return None
-    return max(pool, key=lambda it: (it["type"] == "image", it.get("beat") == bid, len(it["words"] & said)))
+    # show what is said first (owner rule), then a still (it gets a camera move), then the beat's own Flow picture
+    return max(pool, key=lambda it: (bool(it["words"] & said), it["type"] == "image", it.get("beat") == bid, len(it["words"] & said)))
 
 
 def _moving(cfg, pub, item, b, secs, k, log):
@@ -52,12 +56,18 @@ def _moving(cfg, pub, item, b, secs, k, log):
     return Path(pub) / cb["src"]
 
 
-def _edit_id(job, k, bid):
-    """Smoke beat id (timeline) -> beat-editor id. Shorts: the same. Explainer: the one slot of that beat, else None."""
-    if k == "short": return bid
+def _edit_ids(job, k, b, details):
+    """Smoke beat (timeline) -> [beat-editor ids] to re-make. Shorts: the beat itself. Explainer: the editor slots holding the
+    flagged shots ("shot 3: ..." -> bg 3 -> its slot); a beat-wide flag with one slot -> that slot. [] when it can't tell."""
+    if k == "short": return [b["id"]]
+    import re
     from . import edit
-    slots = [x for x in edit.long_layout(job) if x.get("beat") == bid]
-    return slots[0]["id"] if len(slots) == 1 else None
+    lay = [x for x in edit.long_layout(job) if x.get("beat") == b["id"]]
+    shots = {int(m.group(1)) for d in details for m in [re.match(r"shot (\d+):", str(d))] if m}
+    if not shots: return [lay[0]["id"]] if len(lay) == 1 else []
+    slot_of = {i: sl for sl, ix in edit._slots(b) for i in ix}
+    want = {slot_of.get(i) for i in shots}
+    return [x["id"] for x in lay if x.get("vi") in want]
 
 
 def repair(job, cfg, log=print, stop=lambda: False):
@@ -77,10 +87,12 @@ def repair(job, cfg, log=print, stop=lambda: False):
         tj = pub / "teaser.json"; mp4 = job / "output" / name
         flags = flagged if isinstance(flagged, dict) else {bid: [] for bid in flagged}
         bids = repairable(flags) if isinstance(flagged, dict) else list(flagged)
+        details = {b: [f[1] if isinstance(f, (list, tuple)) and len(f) > 1 else "" for f in v] for b, v in flags.items()}
         try:
             if not isinstance(flagged, dict):   # pipeline keeps only beat ids: measure again to know which bugs
                 full = beat_smoke.scan(mp4, json.loads(tj.read_text(encoding="utf-8")), log, only=set(bids), report=False)
                 bids = repairable(full)
+                details = {b: [d for _, d in v] for b, v in full.items()}
         except Exception as e:
             log(f"  smoke repair {name}: re-scan failed ({str(e)[:120]}); trying every flagged beat")
         bids = bids[:cap]
@@ -94,22 +106,25 @@ def repair(job, cfg, log=print, stop=lambda: False):
             from . import legal_gate
             used = legal_gate._on_screen(data)
             ws = edit.workspace(job, ek); batch, done = [], []
-            for n, bid in enumerate(bids):
+            n = 0
+            for bid in bids:
                 if stop() or time.monotonic() > deadline: log("  smoke repair: budget spent"); break
-                eid = _edit_id(job, k, bid)
-                if not eid:
-                    log(f"  smoke repair {bid}: the beat spans several editor slots; left for the beat editor"); continue
-                item = pick(data, job, pub, bid, used)
-                if not item:
-                    log(f"  smoke repair {bid}: no unused picture on disk; left for the beat editor"); continue
-                b = next(x for x in data["beats"] if x.get("id") == bid)
-                rv = edit.open_beat(job, eid, cfg, log)
-                secs = float((((rv or {}).get("beats") or {}).get(eid) or {}).get("secs") or b.get("dur") or 4.0)
-                clip = _moving(cfg, pub, item, b, secs, n, log)
-                used.add(sv._dest(item, pub))
-                batch.append((eid, [review.supply(ws, eid, str(clip), "GENERATED", cfg, log)], "auto"))
-                done.append(bid)
-                log(f"  smoke repair {bid}: {Path(item['src']).name} ({item['kind']}) with a camera move")
+                b = next((x for x in data["beats"] if x.get("id") == bid), None)
+                eids = _edit_ids(job, k, b, details.get(bid) or []) if b else []
+                if not eids:
+                    log(f"  smoke repair {bid}: no editor slot found for the flagged shot; left for the beat editor"); continue
+                had = len(batch)
+                for eid in eids:
+                    item = pick(data, job, pub, bid, used)
+                    if not item:
+                        log(f"  smoke repair {bid}: no unused picture on disk; left for the beat editor"); break
+                    rv = edit.open_beat(job, eid, cfg, log)
+                    secs = float((((rv or {}).get("beats") or {}).get(eid) or {}).get("secs") or b.get("dur") or 4.0)
+                    clip = _moving(cfg, pub, item, b, secs, n, log); n += 1
+                    used.add(sv._dest(item, pub))
+                    batch.append((eid, [review.supply(ws, eid, str(clip), "GENERATED", cfg, log)], "auto"))
+                    log(f"  smoke repair {bid} ({eid}): {Path(item['src']).name} ({item['kind']}) with a camera move")
+                if len(batch) > had: done.append(bid)
             if batch:
                 with gpu_lock.holder(desc=f"smoke-repair:{job.name}:{len(batch)} beat(s)"):
                     edit.apply_batch(job, batch, cfg, log)
