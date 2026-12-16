@@ -126,3 +126,26 @@ def test_makers_still_gets_a_scene_move(tmp_path, monkeypatch):
     monkeypatch.setattr(conveyor, "move_picture", lambda c, pic, label: (seen.update(share=c["cfg"]["conveyor_seed_scene_share"], pic=pic), (c["out"], f"{label}, Three.js"))[1])
     out, how = conveyor._r_makers(_ctx(tmp_path))
     assert seen == {"share": 1.0, "pic": still} and "Three.js" in how
+
+
+def test_stock_rung_takes_kodas_clip_first(tmp_path, monkeypatch):
+    """Grok review 12-16: made beats have no separate koda rung now - the stock rung asks Koda's delivered clip first."""
+    calls = []
+    monkeypatch.setattr(conveyor, "_r_koda", lambda c: (calls.append("koda"), (c["out"], "Koda clip"))[1])
+    monkeypatch.setattr(conveyor, "wide_search", lambda *a, **k: pytest.fail("keyword stock must wait for Koda"))
+    c = _ctx(tmp_path); c["pool"] = {}
+    out, why = conveyor._r_stock(c)
+    assert calls == ["koda"] and why == "Koda clip"
+
+
+def test_stock_rung_does_not_ask_koda_twice(tmp_path, monkeypatch):
+    monkeypatch.setattr(conveyor, "_r_koda", lambda c: pytest.fail("Koda already tried by the specific chain"))
+    monkeypatch.setattr(conveyor, "wide_search", lambda *a, **k: [])
+    c = _ctx(tmp_path); c["pool"] = {}; c["koda_tried"] = True
+    out, why = conveyor._r_stock(c)
+    assert out is None and "no stock" in why
+
+
+def test_flow_cap_is_off():
+    assert config.DEFAULTS["flow_max_per_video"] is None
+    assert config.DEFAULTS["graphics_claude_max_per_video"] == 3   # paid API: kept until the owner answers

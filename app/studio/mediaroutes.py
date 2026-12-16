@@ -316,9 +316,9 @@ def _video_rung_text(cfg, sd, sec, key, log, aspect="16:9"):
         out = d / f"{key}.mp4"
         if media.ok(out): return out, "GENERATED · FLOW", "flow"
         if cfg.get("flow_via_routes", True) and available(cfg, "r8"):
-            cap = int(cfg.get("flow_max_per_video", 1))
+            cap = limits.cap(cfg, "flow_max_per_video")   # owner 2026-12-16 (Grok): no cap; a failure moves on
             made = [x for x in d.glob("*.mp4") if not x.stem.endswith("_meta")]
-            if len(made) >= cap:
+            if cap is not None and len(made) >= cap:
                 log(f"  flow: {cap} clip(s) already made for this video; next rung"); return None, None, None
             prompt = prompt or visual_prompt(cfg, sec, log)
             r = run(cfg, "r8", prompt, aspect, out, log, timeout=int(cfg.get("flow_timeout", 480)) + 240)

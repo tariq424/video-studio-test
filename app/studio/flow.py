@@ -131,7 +131,9 @@ def generate(cfg, sd, sec, key, log, aspect="9:16", prompt=None):
         log(f"  flow skipped ({_down['why']})")
         return None
     f, used = _ledger(sd)
-    cap = int(cfg.get("flow_max_per_video", 4))
+    from . import limits
+    cap = limits.cap(cfg, "flow_max_per_video")   # owner 2026-12-16 (Grok): no cap (None)
+    if cap is None: cap = 10 ** 6
     if len(used) >= cap and key not in used:
         log(f"  flow: {cap} clips already made for this video; next rung")
         return None

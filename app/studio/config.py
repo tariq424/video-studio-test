@@ -20,7 +20,7 @@ DEFAULTS = {
     "flow_timeout": 480,              # seconds to wait for one generated clip (Flow queues at busy times)
     "action_video_first": False,      # OFF (owner, 2026-11-07: cheapest rungs first, never jump to Meta/Flow). On: an action beat (no stock/source/physics
                                       # shows it) goes to video first (Meta free -> Flow) instead of a still
-    "flow_max_per_video": 1,          # Flow clips per output: Google account + credits, only when everything else failed
+    "flow_max_per_video": None,          # Flow clips per output: Google account + credits, only when everything else failed
     "flow_headless": False,
     "flow_auto_approve": True,        # click Flow's "Approve" (spend the quoted credits) for each clip; never "Always approve"
     # image generator (imagegen.py, rung 3): Gemini describes the source screenshot, writes a prompt, generates the image;

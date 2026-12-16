@@ -632,6 +632,7 @@ def _r_source(c):
 
 def _r_koda(c):
     from . import stock_exchange
+    c["koda_tried"] = True
     got = stock_exchange.ready(c["cfg"], c["job"], "long", c["bid"], c["log"])
     if not got: return None, "no Koda clip delivered for this beat (yet)"
     src, res = got
@@ -805,6 +806,12 @@ def _stock_try(c, cands, strict, label):
 
 
 def _r_stock(c):
+    # Grok Bot review 2026-12-16 (owner: stock comes from Koda): Koda's delivered clip first, then keyword stock - the made chain
+    # has no separate koda rung any more; a beat whose chain already tried Koda (specific) does not ask twice
+    if not c.get("koda_tried"):
+        out, why = _r_koda(c)
+        if out: return out, why
+        c.setdefault("meta", {}).setdefault("sub", []).append(f"koda: {str(why)[:80]}")
     cands = (_read(_dir(c["job"]) / "stock_cands.json", {}) or {}).get(c["bid"])
     if cands is None:   # not searched in the pool (a source beat, or the pool was late): the APIs answer in seconds
         cands = wide_search(queries_of(c["pool"], c["shot"]), c["vo"], c["log"])
