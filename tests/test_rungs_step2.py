@@ -21,9 +21,15 @@ def plan_with_chart():
                                                    "left": {"head": "Then", "body": "431"}, "right": {"head": "Now", "body": "300"}}}]}]}
 
 
+NONE = lambda c: (None, "nothing")
+OTHERS = {"stock": NONE, "gallery": NONE, "flow": NONE}   # Grok 12-16: chart backdrops climb stock, gallery, makers, flow, stage
+
+
 class ChartPictures(unittest.TestCase):
     def setUp(self):
         self.job = Path(tempfile.mkdtemp())
+        p = patch.object(conveyor, "_gpu_taken", return_value=False)   # a live job holding the GPU must not change the test
+        p.start(); self.addCleanup(p.stop)
 
     def _clip(self, c):
         p = c["out"]; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(b"clip")
@@ -36,7 +42,7 @@ class ChartPictures(unittest.TestCase):
 
     def test_a_chart_gets_its_own_picture_and_stays_a_chart(self):
         plan = plan_with_chart(); state = {}
-        with patch.dict(conveyor.RUNGS, {"makers": lambda c: self._clip(c), "stage": lambda c: (None, "no STAGE scene")}), \
+        with patch.dict(conveyor.RUNGS, {**OTHERS, "makers": lambda c: self._clip(c), "stage": lambda c: (None, "no STAGE scene")}), \
                 patch.object(conveyor, "_mid_frame", side_effect=self._frame), \
                 patch.object(conveyor, "vo_of", return_value="The maglev ran at 431 km/h"):
             n = conveyor.chart_pictures({}, self.job, plan, state, print)
@@ -47,28 +53,38 @@ class ChartPictures(unittest.TestCase):
         self.assertTrue((self.job / v["chart_bg"]).is_file())
         rec = state["s0_1#chart_bg"]
         self.assertTrue(rec["done"]); self.assertEqual(rec["rung"], "makers")
-        self.assertEqual([t["rung"] for t in rec["tries"]], ["stage", "makers"])
+        self.assertEqual([t["rung"] for t in rec["tries"]], ["stock", "gallery", "makers"])
 
-    def test_stage_first_and_the_makers_not_needed(self):
+    def test_stage_is_the_last_try(self):
         plan = plan_with_chart(); state = {}
-        with patch.dict(conveyor.RUNGS, {"makers": lambda c: (_ for _ in ()).throw(AssertionError("not needed")),
-                                         "stage": lambda c: self._clip(c)}), \
+        with patch.dict(conveyor.RUNGS, {**OTHERS, "makers": NONE, "stage": lambda c: self._clip(c)}), \
                 patch.object(conveyor, "_mid_frame", side_effect=self._frame), \
                 patch.object(conveyor, "vo_of", return_value="x"):
             conveyor.chart_pictures({}, self.job, plan, state, print)
-        self.assertEqual([t["rung"] for t in state["s0_1#chart_bg"]["tries"]], ["stage"])
+        self.assertEqual([t["rung"] for t in state["s0_1#chart_bg"]["tries"]], ["stock", "gallery", "makers", "flow", "stage"])
         self.assertEqual(state["s0_1#chart_bg"]["rung"], "stage")
 
-    def test_two_misses_in_a_row_skip_the_rest(self):
+    def test_a_near_black_picture_does_not_count(self):
+        plan = plan_with_chart(); state = {}
+        def black(clip, dest):
+            Image.effect_noise((640, 360), 8).point(lambda x: x // 12).convert("RGB").save(dest, quality=95); return dest
+        with patch.dict(conveyor.RUNGS, {**OTHERS, "makers": lambda c: self._clip(c), "stage": NONE}), \
+                patch.object(conveyor, "_mid_frame", side_effect=black), \
+                patch.object(conveyor, "vo_of", return_value="x"):
+            conveyor.chart_pictures({}, self.job, plan, state, print)
+        self.assertNotIn("chart_bg", plan["sections"][0]["visuals"][1])
+        self.assertIn("near-black", [t for t in state["s0_1#chart_bg"]["tries"] if t["rung"] == "makers"][0]["why"])
+
+    def test_no_two_in_a_row_cutoff(self):
         plan = plan_with_chart(); sec = plan["sections"][0]
         for k in range(2, 5):
             sec["visuals"].append({"id": f"s0_{k}", "type": "chart", "chart": {"kind": "stat", "big": str(k), "caption": "x"}})
         state = {}; calls = []
         fail = lambda c: (calls.append(c["bid"]), (None, "nothing"))[1]
-        with patch.dict(conveyor.RUNGS, {"makers": fail, "stage": fail}), patch.object(conveyor, "vo_of", return_value="x"):
+        with patch.dict(conveyor.RUNGS, {k: fail for k in conveyor.CHART_RUNGS}), patch.object(conveyor, "vo_of", return_value="x"):
             conveyor.chart_pictures({}, self.job, plan, state, print)
-        self.assertEqual(len(calls), 4)   # 2 charts x (stage, makers), then the other two are skipped
-        self.assertIn("in a row", state["s0_3#chart_bg"]["why"])
+        self.assertEqual(len(calls), 4 * len(conveyor.CHART_RUNGS))   # every chart climbs the whole ladder
+        self.assertNotIn("in a row", str(state["s0_3#chart_bg"].get("why", "")))
 
     def test_per_chart_cap_is_passed_to_the_rung(self):
         plan = plan_with_chart(); caps = []
@@ -80,11 +96,11 @@ class ChartPictures(unittest.TestCase):
     def test_nothing_fires_means_the_old_backdrop_and_no_rewalk(self):
         plan = plan_with_chart(); state = {}; calls = []
         fail = lambda c: (calls.append(1), (None, "nothing"))[1]
-        with patch.dict(conveyor.RUNGS, {"makers": fail, "stage": fail}), patch.object(conveyor, "vo_of", return_value="x"):
+        with patch.dict(conveyor.RUNGS, {k: fail for k in conveyor.CHART_RUNGS}), patch.object(conveyor, "vo_of", return_value="x"):
             conveyor.chart_pictures({}, self.job, plan, state, print)
             conveyor.chart_pictures({}, self.job, plan, state, print)   # a resumed job does not walk it again
         self.assertNotIn("chart_bg", plan["sections"][0]["visuals"][1])
-        self.assertEqual(len(calls), 2)   # stage + makers once; the second call finds it done
+        self.assertEqual(len(calls), len(conveyor.CHART_RUNGS))   # the ladder once; the second call finds it done
         self.assertEqual(state["s0_1#chart_bg"]["rung"], "none")
 
     def test_switch_off(self):
@@ -105,11 +121,11 @@ class ChartGpuBusy(unittest.TestCase):
         def mk(c):
             ran.append("makers"); return None, "nothing"
         with patch.object(conveyor, "_gpu_taken", return_value=True), \
-                patch.dict(conveyor.RUNGS, {"stage": lambda c: (_ for _ in ()).throw(AssertionError("no STAGE")), "makers": mk}), \
+                patch.dict(conveyor.RUNGS, {**OTHERS, "stage": lambda c: (_ for _ in ()).throw(AssertionError("no STAGE")), "makers": mk}), \
                 patch.object(conveyor, "vo_of", return_value="x"):
             conveyor.chart_pictures({}, job, plan, state, print)
         tries = state["s0_1#chart_bg"]["tries"]
-        self.assertEqual([(t["rung"], t.get("skipped", False)) for t in tries], [("stage", True), ("makers", False)])
+        self.assertEqual([(t["rung"], t.get("skipped", False)) for t in tries][-3:], [("makers", False), ("flow", False), ("stage", True)])
         self.assertEqual(ran, ["makers"])
 
 

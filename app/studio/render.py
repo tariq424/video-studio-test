@@ -16,6 +16,47 @@ def chunks(text, limit=85):
     if cur: out.append(" ".join(cur))
     return out
 
+_NUM = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _nums(x):
+    """Numbers in a chart spec or a line, normalised ("1,200" -> "1200", "2.50" -> "2.5"); years and 0/1 kept."""
+    out = set()
+    for t in _NUM.findall(json.dumps(x, ensure_ascii=False) if not isinstance(x, str) else x):
+        t = t.replace(",", "")
+        try: f = float(t)
+        except ValueError: continue
+        out.add(str(int(f)) if f == int(f) else str(f))
+    return out
+
+
+def align_charts(plan, log=print):
+    """Grok 12-16 (Tariq's review of job 20261215_232549: s7_0 showed s7_1's 260/300 numbers): a chart goes on the beat whose
+    narration speaks its numbers. When another beat of the same section says more of the chart's numbers than the chart's
+    own beat (which says none), the chart moves there and the beat it leaves becomes a picture beat. -> charts moved."""
+    moved = 0
+    for s in plan.get("sections", []):
+        vis = s.get("visuals") or []
+        for i, v in enumerate(vis):
+            if v.get("type") != "chart" or not v.get("chart") or v.get("keep_chart"): continue
+            want = {n for n in _nums({k: v["chart"].get(k) for k in ("values", "y", "big", "items", "series", "points", "stats")}) if len(n) > 1}
+            if not want: continue
+            def said(x): return len(want & _nums(str((x.get("director") or {}).get("vo") or vo_slice(plan, s, x, pad=0))))
+            own = said(v)
+            if own: continue
+            best = max(((said(x), j) for j, x in enumerate(vis) if j != i and x.get("type") not in ("chart", "graphic") and not x.get("source_visual")), default=(0, None))
+            if not best[0] or best[1] is None: continue
+            t = vis[best[1]]
+            t.update(type="chart", chart=v.pop("chart"), chart_moved_from=v["id"])
+            for k in ("chart_bg", "chart_bg_tag"):
+                if k in v: t[k] = v.pop(k)
+            v.update(type="still", chart_moved_to=t["id"],
+                     prompt=v.get("prompt") or f"{s.get('title', '')}: a real, specific scene. Cinematic photograph, 16:9.")
+            log(f"  {v['id']}: its chart's numbers are spoken on {t['id']} ({best[0]} of {len(want)}) - the chart moves there")
+            moved += 1
+    return moved
+
+
 def do_charts(job, plan, cfg, log):
     d = job / "charts"; d.mkdir(exist_ok=True)
     meta = json.loads((job / "src" / "meta.json").read_text(encoding="utf-8")) if (job / "src" / "meta.json").exists() else {}
@@ -24,6 +65,7 @@ def do_charts(job, plan, cfg, log):
     # owner, 2026-11-18: the end card never says where the video came from (the description credits the source)
     charts.render({"kind": "end", "text": plan.get("end_text") or "Thanks for watching", "credit": ""}, d / "_end.png")
     n = 0; moved = 0
+    aligned = align_charts(plan, log) if cfg.get("chart_align", True) else 0
     for s in plan["sections"]:
         for v in s["visuals"]:
             why = charts.weak(v.get("chart")) if v["type"] == "chart" and not v.get("keep_chart") else ""
@@ -48,7 +90,7 @@ def do_charts(job, plan, cfg, log):
                     except Exception as e:
                         log(f"  chart {v['id']} failed ({e}); using a text card"); charts.render({"kind": "cards", "title": s["title"], "items": []}, p)
                 n += 1
-    if moved:
+    if moved or aligned:
         from .pipeline import Job
         Job(job).save_plan(plan)
     log(f"Charts: {n} rendered" + (f", {moved} empty one(s) turned into pictures" if moved else ""))

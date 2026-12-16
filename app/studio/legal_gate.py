@@ -65,7 +65,7 @@ def _extra_pool(data, job, pub):
         for i, bg in enumerate(bgs):
             if bg.get("type") not in ("image", "video") or third_party(bg) or bg.get("legal_fill") or bg.get("user") or not bg.get("src"):
                 continue
-            if sv.CARD.search(Path(bg["src"]).name) or "CARD" in str(bg.get("tag") or "").upper() or not (pub / bg["src"]).is_file():
+            if static_bg(bg) or not (pub / bg["src"]).is_file():
                 continue
             a = float(bg.get("from") or 0)
             e = float(bgs[i + 1].get("from") or 0) if i + 1 < len(bgs) else float(b.get("dur") or 0)
@@ -159,6 +159,16 @@ def _fill(b, a, n, pool, used, pub, probe, atlas=None):
 
 # The Flow factory's still shots (Video_Factory_Spec: "establishing wide, dolly-in, tracking pan, telephoto zoom, top view, low
 # angle, crane, hero push", <= 14 s each; the Visitor's approved framed moves). Rigid: the whole picture moves, nothing bends.
+def static_bg(bg):
+    """Grok 12-16 (Tariq's review of job 20261215_232549: chart text cropped by close/spin zooms): charts, slides, title and
+    end cards never get a camera move and are never pooled as filler pictures - fit "still", a CARD tag or file name, or a
+    file from the job's charts/ folder."""
+    src = str(bg.get("src") or "").replace("\\", "/")
+    from . import short_variety as sv
+    return (bg.get("fit") == "still" or "CARD" in str(bg.get("tag") or "").upper() or bool(sv.CARD.search(Path(src).name))
+            or "charts/" in src or Path(src).name.startswith(("_lit_", "_card_bg_")))
+
+
 FACTORY_MOVES = ("wide", "dolly", "pan-lr", "push", "tilt-down", "low-angle", "pull", "spin", "crane-down", "pan-rl", "hero", "close")
 # 2026-12-10 (owner: "in this video you only do zooms. what happened to other camera moves?"): most stills now show people,
 # and this pool was four zooms. Faces get the whole shot list except spin/overhead; the subject box keeps every head in frame.
@@ -241,7 +251,7 @@ def atlas_stills(data, pub, job, cfg, log=print, done=None):
         if folded: done.append((b.get("id"), "atlas-still", f"{folded} sub-shot(s) of the same picture folded into one camera path"))
         for i, bg in enumerate(bgs):
             if bg.get("type") != "image" or third_party(bg) or bg.get("user") or not bg.get("src"): continue
-            if "CARD" in str(bg.get("tag") or "").upper() or not (pub / bg["src"]).is_file(): continue
+            if static_bg(bg) or not (pub / bg["src"]).is_file(): continue
             a = float(bg.get("from") or 0)
             e = float(bgs[i + 1].get("from") or 0) if i + 1 < len(bgs) else float(b.get("dur") or 0)
             if e - a < 0.5: continue

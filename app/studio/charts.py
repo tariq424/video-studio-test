@@ -51,14 +51,15 @@ def over_backdrop(spec, still, out, size=(1920, 1080)):
     W, H = size
     bg = cards._bg(still, (W, H)).convert("RGBA")
     panel = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    mx, my = int(W * 0.035), int(H * 0.05)
+    mx, my = int(W * 0.08), int(H * 0.10)   # Grok 12-16: a real safe area (8% / 10%), text never at the frame edge
     ImageDraw.Draw(panel).rounded_rectangle((mx, my, W - mx, H - my), radius=int(H * 0.03), fill=(10, 14, 22, 120))
     bg = Image.alpha_composite(bg, panel)
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / "chart.png"
         render(spec, p, transparent=True)
-        ch = Image.open(p).convert("RGBA").resize((W, H), Image.LANCZOS)
-        im = Image.alpha_composite(bg, ch).convert("RGB")
+        ch = Image.open(p).convert("RGBA").resize((W - 2 * mx, H - 2 * my), Image.LANCZOS)   # the chart inside the panel
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0)); layer.paste(ch, (mx, my), ch)
+        im = Image.alpha_composite(bg, layer).convert("RGB")
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     im.save(out, quality=94)
     return Path(out)

@@ -1255,24 +1255,39 @@ def chart_beats(plan):
             if v.get("type") == "chart" and v.get("chart")]
 
 
+CHART_RUNGS = ("stock", "gallery", "makers", "flow", "stage")
+
+
+def near_black(img, mean=28, p99=60):
+    """A frame that is mostly black (mean luminance under `mean`, or 99th percentile under `p99`). Never raises."""
+    try:
+        import numpy as np
+        from PIL import Image
+        a = np.asarray(Image.open(img).convert("L"), dtype=np.float32)
+        return float(a.mean()) < mean or float(np.percentile(a, 99)) < p99
+    except Exception:
+        return False
+
+
 def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
     """Grok Bot review 2026-12-15: a chart beat gets ITS OWN picture - the STAGE atlas scene, then the picture makers (Grok,
     ImageBot, Bing...); the chart is laid over it at assembly (explainer._lit_chart), never on a bare dark page. The beat
     stays a chart: the picture goes to v["chart_bg"] (a still in build/conveyor/chart_bg). No picture -> the previous picture
     or a lit gradient, as before. Every try is logged in state["<beat>#chart_bg"]. -> how many beats were walked."""
     if not cfg.get("chart_pictures_on", True): return 0
-    # Grok Bot review 2026-12-15: only a blurred backdrop, so a tight walk - STAGE (fast, local) first, then the makers, about
-    # 90 s per chart, 6 min for the whole job, and after 2 charts in a row with nothing the rest go straight to the gradient.
-    per, budget = float(cfg.get("chart_picture_secs", 90)), float(cfg.get("chart_picture_budget_secs", 360))
-    job = Path(job); n = 0; t_all = time.time(); misses = 0
+    # Grok 12-16 (Tariq's review of job 20261215_232549): the backdrop climbs the normal ladder - stock, gallery, makers, Flow
+    # stills, then STAGE - about 90 s per chart within the job's chart budget; no "2 empty charts in a row" cutoff any more,
+    # and a near-black frame never counts as a picture.
+    per, budget = float(cfg.get("chart_picture_secs", 90)), float(cfg.get("chart_picture_budget_secs", 600))
+    job = Path(job); n = 0; t_all = time.time()
     for s, v in chart_beats(plan):
         bid = v["id"]; key = f"{bid}#chart_bg"
         if v.get("chart_bg") and (job / v["chart_bg"]).is_file(): continue
         if (state.get(key) or {}).get("done"): continue
         if stop(): raise RuntimeError("cancelled")
         left = budget - (time.time() - t_all)
-        if misses >= 2 or left < 20:
-            why = "2 charts in a row had no picture" if misses >= 2 else "the job's chart-picture time is spent"
+        if left < 20:
+            why = "the job's chart-picture time is spent"
             log(f"  {bid} (chart picture): skipped ({why}); the chart goes over the previous picture or a gradient")
             state[key] = {"rung": "none", "done": True, "file": None, "secs": 0.0, "tries": [], "why": why}
             continue
@@ -1285,7 +1300,7 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
              "out": tmp / "pic.mp4", "meta": {}, "named": bool(NAME.search(shot))}
         pic = None
         end = time.time() + min(per, left)
-        for rung in ("stage", "makers"):
+        for rung in [r for r in (cfg.get("chart_picture_rungs") or CHART_RUNGS) if r in RUNGS]:
             cap = end - time.time()
             if cap < 10: break
             if rung == "stage" and _gpu_taken():   # never wait for the GPU for a backdrop: the web makers need none
@@ -1300,12 +1315,13 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
                 pic = _dir(job, "chart_bg") / f"{bid}.jpg"
                 try: _mid_frame(res, pic)
                 except Exception as e: log(f"  {bid} (chart picture): no frame from the {rung} clip ({str(e)[:80]})")
-                if pic.is_file() and pic.stat().st_size > 5000: break
+                if pic.is_file() and pic.stat().st_size > 5000 and not near_black(pic): break
+                if pic.is_file() and near_black(pic):
+                    tries[-1].update(ok=False, why="near-black frame"); log(f"  {bid} (chart picture): {rung} gave a near-black frame")
                 pic = None
         if pic:
             v["chart_bg"] = str(pic.relative_to(job)).replace("\\", "/")
             if c.get("named"): v["chart_bg_tag"] = "GENERATED · AI picture"
-        misses = 0 if pic else misses + 1
         state[key] = {"rung": tries[-1]["rung"] if pic else "none", "done": True, "file": v.get("chart_bg"),
                       "secs": round(time.time() - t_b, 1), "tries": tries}
         n += 1
