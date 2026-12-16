@@ -512,11 +512,14 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
                     if s_.get("template_prompt") and (s_.get("director") or {}).get("source_allowed")
                     and len(s_["vo"].split()) / 2.5 > lim]
     fids = {x["id"] for x in fscenes}
-    flow_done = threading.Event()
+    flow_done, flow_frozen = threading.Event(), threading.Event()
     def _flow_short():
         try:
             from . import flow_batch
-            flow_pics.update(flow_batch.run(cfg, job, fscenes, log, stop, sub="flow_batch_short") or {})
+            got = flow_batch.run(cfg, job, fscenes, log, stop, sub="flow_batch_short") or {}
+            if flow_frozen.is_set():   # Grok 12-16: the Short's pictures are frozen once its walk is done - late Flow is ignored
+                log(f"Short: Flow batch came back after the beats were walked ({len(got)} picture(s)) - late, not used"); return
+            flow_pics.update(got)
             log(f"Short: Flow batch - {len(flow_pics)} of {len(fscenes)} beat(s) have their template picture")
             missed = fids - set(flow_pics)
             if missed: log(f"Short: Flow didn't deliver {len(missed)} beat(s); they get a local .js scene (STAGE / three.js) first")
@@ -721,6 +724,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         _save(folder / "chains.json", chains)
         if dbg and dbg.active():
             dbg.point({"bid": bid, "n": int(bid[1:]) + 1, "vo": vo, "uses": [rung], "failed": []})
+    flow_frozen.set()   # the picture set is final; a Flow batch still out (its own driver process) is logged as late
 
 
 def _long_assets_of(job, visual):
