@@ -410,12 +410,17 @@ def _vision(cfg, image, prompt):
         url = cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
         b64 = base64.b64encode(Path(image).read_bytes()).decode()
         r = requests.post(url + "/api/chat", timeout=300, json={"model": cfg.get("vet_model", "qwen2.5vl:7b"), "stream": False, "keep_alive": "5m",
-            "messages": [{"role": "user", "content": prompt, "images": [b64]}], "options": {"temperature": 0.1, "num_predict": 200}})
+            "messages": [{"role": "user", "content": prompt, "images": [b64]}], "options": {"temperature": 0.1, "num_predict": 200, "num_ctx": vet_ctx(cfg)}})
         if r.status_code != 200: raise RuntimeError(f"Ollama vision error {r.status_code}: {r.text[:200]}")
         return r.json()["message"]["content"]
     from .llm import vision
     c = dict(cfg); c["qa_provider"] = prov
     return vision(c, image, prompt)
+
+def vet_ctx(cfg):
+    """2026-12-16 job 232549: with no num_ctx, Ollama loaded qwen2.5vl at its 65536-token default - 9.3 GB of the 16 GB card -
+    and the narration voice beside it slowed from ~1 to 5-8 min per clip. One picture + a short prompt fits in 8192 (~6 GB)."""
+    return int(cfg.get("vet_num_ctx", 8192))
 
 def ensure_vet_model(cfg, log):
     if cfg.get("vet_provider", "local") != "local": return

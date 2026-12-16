@@ -113,6 +113,7 @@ DEFAULTS = {
     "jobs_dir": r"F:\videos\video_studio\jobs",   # outputs stay on F:\videos
     "vet_provider": "local",          # stock-clip vetting: local (Ollama vision) | zai | claude | off
     "vet_model": "qwen2.5vl:7b",
+    "vet_num_ctx": 8192,              # 2026-12-16: bounded context (Ollama default 65536 took 9.3 GB and starved the narration voice)
     "camera_moves": "static",  # owner 2026-12-04 eve: stills shown flat and whole, as the video factory does - no depth mesh, no cut-outs ("too much circus"); "atlas" = 3D depth-mesh moves
     "backups_in_tow": True,           # owner 2026-12-05: every beat's backup (a still of the source) made right after the roadmap
     "beat_budget_min": 8,             # owner 2026-12-05: minutes a beat may spend failing rungs before it takes its ready backup

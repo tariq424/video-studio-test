@@ -426,6 +426,7 @@ Answer with JSON only:
 
 def _vision(cfg, image, prompt, timeout):
     import base64, requests
+    from .footage import vet_ctx
     if cfg.get("vet_provider", "local") not in ("local", "", None, "off"):
         from . import footage
         return footage._vision(cfg, image, prompt)
@@ -434,7 +435,7 @@ def _vision(cfg, image, prompt, timeout):
     url = cfg.get("ollama_url", "http://127.0.0.1:11434").rstrip("/")
     r = requests.post(url + "/api/chat", timeout=max(5, timeout), json={"model": cfg.get("vet_model", "qwen2.5vl:7b"), "stream": False,
         "keep_alive": "10m", "messages": [{"role": "user", "content": prompt, "images": [base64.b64encode(Path(image).read_bytes()).decode()]}],
-        "options": {"temperature": 0.1, "num_predict": 160}})
+        "options": {"temperature": 0.1, "num_predict": 160, "num_ctx": vet_ctx(cfg)}})
     if r.status_code != 200: raise RuntimeError(f"Ollama {r.status_code}")
     return r.json()["message"]["content"]
 
