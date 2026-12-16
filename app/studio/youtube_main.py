@@ -168,6 +168,16 @@ def short_title(title, limit=100):
     return f"{t} #shorts"
 
 
+def _desc_sig(job_dir):
+    """A fingerprint of the job's description files: a refused drop is tried again once they are rebuilt."""
+    import hashlib
+    h = hashlib.sha1()
+    for f in sorted((Path(job_dir) / "output").glob("youtube*description*.txt")):
+        try: h.update(f.read_bytes())
+        except OSError: pass
+    return h.hexdigest()[:16]
+
+
 def _draft(cfg, job, kind, channel, title, length, job_dir=None, published=()):
     """The publisher's defaults for this job, filled in: metadata already checked on another channel for this same video
     wins; else an interview job's own manifest; else the job's title (the default falls back to the file name). A frame
@@ -240,6 +250,10 @@ def process(cfg, job_dir, log=None):
     sig = _sig(vids)
     lp, led = _ledger(job_dir)
     drops = led.get("drops") or []
+    dsig = _desc_sig(job_dir)
+    failed = led.get("drop_failed") or {}
+    if failed.get("sig") == sig and failed.get("desc") == dsig:
+        return True   # refused twice for the same content: no spin (Grok 12-16); a rebuilt description or render tries again
     if drops and drops[-1].get("sig") == sig and not _gone(cfg, channel, job, drops[-1], say):
         return _relink(cfg, job_dir, job, channel, drops[-1], say)   # on the channel; its Short's Related link may still be missing
     try:
@@ -279,6 +293,18 @@ def process(cfg, job_dir, log=None):
     except Exception as e:
         msg = str(e)[:200]
         busy = "in progress" in msg or "shared Chrome profile" in msg
+        if not busy:   # Grok 12-16: a content refusal (job 141425: a bare 'Source: "title" -' line) retried the same input forever
+            lp, led = _ledger(job_dir)
+            last = led.get("last_refusal") or {}
+            if last.get("msg") == msg and last.get("sig") == sig and last.get("desc") == dsig:
+                led["drop_failed"] = dict(reason=msg, at=time.time(), sig=sig, desc=dsig, n=n)
+                led.pop("pending_drop", None); led.pop("last_refusal", None)
+                lp.write_text(json.dumps(led, indent=1), encoding="utf-8")
+                say(f"DROP FAILED: the publisher refused the same content twice ({msg}); not retried until the description "
+                    "or the render changes")
+                return True
+            led["last_refusal"] = dict(msg=msg, sig=sig, desc=dsig, at=time.time())
+            lp.write_text(json.dumps(led, indent=1), encoding="utf-8")
         say(("publisher busy" if busy else f"not dropped ({msg})") + f"; retrying in {RETRY // 60} min")
         return False
     say(f"drop {n}: uploading {(long_d or short_d).get('visibility')} to {channel}: " + ", ".join(sorted(k.replace('_task', '') for k in ids)))
@@ -303,7 +329,7 @@ def process(cfg, job_dir, log=None):
         return False   # retried later under the same drop number (resume)
     lp, led = _ledger(job_dir)
     led.setdefault("drops", []).append(dict(n=n, sig=sig, at=time.time(), channel=channel, **rows))
-    led.pop("pending_drop", None)
+    led.pop("pending_drop", None); led.pop("drop_failed", None); led.pop("last_refusal", None)
     lp.write_text(json.dumps(led, indent=1), encoding="utf-8")
     if long_d is None and rows.get("short", {}).get("video_id"):   # a Short-only job: its Related video is a sibling job's explainer
         say(f"Short-only drop: its Related video is set to the same source's explainer in {LINK_DELAY // 60} min")

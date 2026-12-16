@@ -572,6 +572,21 @@ def side_credit(job):
     return f"Clip: {name[:48]}" + (f" · {site}" if site else "")
 
 
+def external_source(meta):
+    """True when the job was made from someone else's published video: a page URL and a channel / uploader to credit.
+    An own_source text job (title only, no URL, no channel) has none (Grok 12-16, job 20261216_141425)."""
+    m = meta or {}
+    return bool(str(m.get("webpage_url") or "").strip() and str(m.get("channel") or m.get("uploader") or "").strip())
+
+
+def source_block(meta):
+    """The description's Source block, or "" when there is no external source - a bare 'Source: "title" —' made the
+    YouTube Publisher refuse the drop ("Existing source/credits must remain intact")."""
+    if not external_source(meta): return ""
+    return (f"\n\nSource: \"{meta.get('title', '')}\" \u2014 {meta.get('channel') or meta.get('uploader')}\n"
+            f"{meta.get('webpage_url')}\n")
+
+
 def based_on(job):
     """Grok 12-16 (Tariq's review of job 20261215_232549): a long video built from someone's video credits it ON SCREEN - a
     lower-third on the title card (Grok: the end card stays without it - owner 2026-11-18; the description keeps its credit). The owner's own footage
@@ -584,7 +599,7 @@ def based_on(job):
     except (OSError, ValueError): meta = {}
     title = " ".join(str(meta.get("title") or "").split())[:70]
     name = str(meta.get("channel") or meta.get("uploader") or "").strip()[:48]
-    if not (title or name): return ""
+    if not (title or name) or not external_source(meta): return ""   # Grok 12-16: same rule as the description's Source block
     url = str(meta.get("webpage_url") or meta.get("url") or "")
     site = "YouTube" if re.search(r"youtu\.?be", url, re.I) else str(meta.get("extractor_key") or "").strip()
     return "Based on: " + ", ".join(x for x in (f"\u201c{title}\u201d" if title else "", name, site) if x)

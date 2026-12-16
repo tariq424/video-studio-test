@@ -199,3 +199,25 @@ def test_a_short_over_three_minutes_is_not_relinked(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "dur", lambda p: 170.0)
     assert ym._over_shorts_limit(tmp_path) == 0
 
+
+
+def test_a_content_refusal_stops_after_two_and_resumes_on_a_new_description(tmp_path, pub, monkeypatch):
+    """Grok 12-16 (job 20261216_141425): the publisher refused 'Existing source/credits must remain intact' every 10 min."""
+    calls, _ = pub
+    real = ym._http
+    refuse = {"on": True}
+    def picky(cfg, path, **kw):
+        if path == "/publish/pair" and refuse["on"]: raise RuntimeError("Existing source/credits must remain intact: Source: \"x\" —")
+        return real(cfg, path, **kw)
+    monkeypatch.setattr(ym, "_http", picky)
+    d = job(tmp_path); (d / "output" / "youtube_description.txt").write_text("a\n\nSource: \"x\" —\n", encoding="utf-8")
+    assert ym.process({}, d, log=None) is False            # first refusal: retried
+    assert ym.process({}, d, log=None) is True             # same refusal again: marked failed, no more spinning
+    led = json.loads((d / "output" / "youtube_main.json").read_text())
+    assert "must remain intact" in led["drop_failed"]["reason"] and "pending_drop" not in led
+    n = sum(1 for c in calls if c[0] == "/publish/pair")
+    assert ym.process({}, d, log=None) is True and sum(1 for c in calls if c[0] == "/publish/pair") == n   # not tried again
+    (d / "output" / "youtube_description.txt").write_text("a\n", encoding="utf-8"); refuse["on"] = False
+    assert ym.process({}, d, log=None) is True             # rebuilt description: dropped
+    led = json.loads((d / "output" / "youtube_main.json").read_text())
+    assert "drop_failed" not in led and led["drops"]

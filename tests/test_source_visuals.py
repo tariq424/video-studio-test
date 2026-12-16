@@ -174,3 +174,24 @@ class SourceVisualTests(unittest.TestCase):
                 source_visuals._run_downloader(["fixture"])
             if sys.platform == "win32":
                 self.assertEqual(kill.call_args.args[0], ["taskkill", "/PID", "123456", "/T", "/F"])
+
+
+def test_own_source_text_job_gets_no_source_block_or_based_on(tmp_path):
+    """Grok 12-16 (job 20261216_141425): an own_source text job has a title but no URL or channel."""
+    from studio import source_visuals as sv
+    meta = {"title": "Fascinating Hummingbirds", "channel": "", "uploader": "", "webpage_url": ""}
+    assert sv.source_block(meta) == "" and not sv.external_source(meta)
+    j = tmp_path / "j"; (j / "src").mkdir(parents=True)
+    (j / "state.json").write_text(json.dumps({}), encoding="utf-8")   # even without the own_source flag
+    (j / "src" / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert sv.based_on(j) == ""
+    real = {"title": "T", "channel": "C", "webpage_url": "https://www.youtube.com/watch?v=1"}
+    assert 'Source: "T" \u2014 C\nhttps://www.youtube.com/watch?v=1' in sv.source_block(real)
+    (j / "src" / "meta.json").write_text(json.dumps(real), encoding="utf-8")
+    assert sv.based_on(j).startswith("Based on:")
+
+
+def test_credit_rule_never_invents_an_episode():
+    from studio import writer
+    assert "never mention an episode" in writer.credit_rule({"title": "Fascinating Hummingbirds"})
+    assert "credit C" in writer.credit_rule({"title": "T", "channel": "C", "webpage_url": "https://youtu.be/1"})

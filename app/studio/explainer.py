@@ -1023,7 +1023,8 @@ def _srt_and_description(job, plan, meta, o, slug, log):
     chap = [(by_id[s["id"]], s["title"]) for s in plan["sections"] if s["id"] in by_id]
     if chap: chap[0] = (0.0, chap[0][1])   # YouTube needs the first chapter at 0:00 (the cold open belongs to it)
     desc = (plan.get("youtube_description") or "") + "\n\n" + "\n".join(f"{mmss(a)} {n}" for a, n in chap)
-    desc += f"\n\nSource: \"{meta.get('title', '')}\" — {meta.get('channel') or meta.get('uploader') or ''}\n{meta.get('webpage_url', '')}\n"
+    from .source_visuals import source_block
+    desc += source_block(meta)   # Grok 12-16: no Source block without a real external source
     creds = sorted({v["credit"] for s in plan["sections"] for v in s["visuals"] if v.get("credit")})
     if creds: desc += "\n" + "\n".join(creds) + "\n"
     (o / "youtube_description.txt").write_text(desc, encoding="utf-8")

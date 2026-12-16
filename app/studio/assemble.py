@@ -121,7 +121,8 @@ def finalize(job, plan, parts, meta, log):
     (o / f"{slug}.srt").write_text("".join(f"{i+1}\n{ts(a)} --> {ts(b_)}\n{x}\n\n" for i, (a, b_, x) in enumerate(srt)), encoding="utf-8")
     def mmss(x): return f"{int(x//60)}:{int(x%60):02}"
     desc = (plan.get("youtube_description") or "") + "\n\n" + "\n".join(f"{mmss(a)} {n}" for a, n in chap)
-    desc += f"\n\nSource: \"{meta.get('title','')}\" — {meta.get('channel') or meta.get('uploader') or ''}\n{meta.get('webpage_url','')}\n"
+    from .source_visuals import source_block
+    desc += source_block(meta)   # Grok 12-16: no Source block without a real external source
     creds = sorted({v["credit"] for s in plan["sections"] for v in s["visuals"] if v.get("credit")})
     if creds: desc += "\n" + "\n".join(creds) + "\n"
     (o / "youtube_description.txt").write_text(desc, encoding="utf-8")

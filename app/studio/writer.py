@@ -62,7 +62,7 @@ Build the outline:
 
 Reply with ONLY JSON:
 {{"title":"video title, max 70 chars","subtitle":"one-line hook for the title card",
- "youtube_description":"2-4 sentences for YouTube; credit {channel} and the original episode",
+ "youtube_description":"2-4 sentences for YouTube; {credit_rule}",
  "over_reason":"empty, or - only when the budgets go past the target length - the essential points that would be lost at the target",
  "sections":[{{"title":"...","points":["..."],"words":120}}]}}
 
@@ -363,6 +363,16 @@ def size_budgets(secs, words, flex, over_reason, log, wpm):
     return sum(s["words"] for s in secs)
 
 
+def credit_rule(meta):
+    """Grok 12-16 (job 20261216_141425, an own_source text job: the description called Tariq's own text "the episode
+    'Fascinating Hummingbirds' by the host"): credit a source only when there is a real external one."""
+    from .source_visuals import external_source
+    if external_source(meta):
+        name = meta.get("channel") or meta.get("uploader")
+        return f"credit {name} and the original episode"
+    return "an original explainer - never mention an episode, a host, a channel or a source"
+
+
 def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
     minutes, flex, auto = length_target(cfg, minutes)
     words = int(minutes * cfg["wpm"])
@@ -392,7 +402,7 @@ def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
                 if not s.get("title") or not s.get("points"): raise ValueError("section missing title/points")
         log("  outline")
         if cfg.get("two_step_prompts", True): llm.thread = []   # step 1: the outline and sections are ONE chat (template_prompts)
-        o = llm.chat_json(SYSTEM, OUTLINE.format(length_line=length_line, budget_rule=budget_rule, title=title, channel=channel,
+        o = llm.chat_json(SYSTEM, OUTLINE.format(length_line=length_line, budget_rule=budget_rule, title=title, channel=channel, credit_rule=credit_rule(meta),
                 hook_words=int(cfg["wpm"] / 3), close_words=int(cfg["wpm"] / 2.5), nsec_lo=lo,
                 nsec_hi=hi, notes=notes_txt), max_tokens=8000, check=chk)
         secs = o["sections"]
