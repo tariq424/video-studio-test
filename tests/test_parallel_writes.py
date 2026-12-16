@@ -1,6 +1,7 @@
 """2026-12-09: job 20261209_164758 crashed twice in b-roll - parallel beats wrote build/provenance.json at once
 (Windows 'access denied' on the replace; concurrent saves could also drop each other's records)."""
-import json, os, threading
+import json
+from pathlib import Path, os, threading
 from studio import config, director
 
 
@@ -18,6 +19,7 @@ def test_parallel_provenance_keeps_every_record(tmp_path):
 def test_replace_retries_a_briefly_held_file(tmp_path, monkeypatch):
     real, calls = os.replace, {"n": 0}
     def flaky(a, b):
+        if Path(b).name != "p.json": return real(a, b)   # another test's background thread writing its own file
         calls["n"] += 1
         if calls["n"] < 3: raise PermissionError(13, "Access is denied", None, 5)
         return real(a, b)
