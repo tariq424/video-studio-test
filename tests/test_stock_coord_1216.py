@@ -174,3 +174,26 @@ class WatcherStops1216(unittest.TestCase):
         with mock.patch.object(conveyor, "CHECK", conveyor.CHECK + " "):
             self.assertNotEqual(conveyor.judge_version({}), a)
         self.assertNotEqual(conveyor.judge_version({"vet_model": "other"}), a)
+
+
+class NamedPerson1216(unittest.TestCase):
+    """Grok 12-16 (job 141425, s1_2): a kestrel on the "American Pacific coast" got the named-person clause."""
+
+    def test_places_are_not_people(self):
+        from app.studio import imagebot_rung as ib
+        for shot in ("Over a windswept cliff top on the American Pacific coast, a kestrel hovers", "A map of North America",
+                     "Central America from orbit", "Grey Sea under a pale sky", "Rain over the Pacific Northwest forests"):
+            self.assertEqual(ib._named_people({}, {}, shot), [], shot)
+            self.assertNotIn("real, named person", ib.prompt_for(shot, False, ib._named_people({}, {}, shot)))
+        self.assertTrue(ib._named_people({}, {}, "Jensen Huang at a podium in a dark hall"))
+
+    def test_the_beats_own_people_win(self):
+        from app.studio import imagebot_rung as ib, media_plan
+        self.assertEqual(ib._named_people({}, {"people": ["Ada Lovelace"]}, "a candle-lit study"), ["Ada Lovelace"])
+        with mock.patch.object(media_plan, "use", lambda job, kind, bid: {"use": "ai", "person": "Ada Lovelace"} if kind == "long" else None):
+            self.assertEqual(ib._named_people({}, {}, "a candle-lit study with brass gears", "job", "s0_1"), ["Ada Lovelace"])
+
+    def test_policy_safe_ignores_place_names(self):
+        from app.studio import people
+        p = "A storm hits the American Pacific coast and destroys a pier."
+        self.assertEqual(people.policy_safe(p), p)

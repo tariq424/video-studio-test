@@ -73,14 +73,25 @@ def usable(shot):
     return ""
 
 
-def _named_people(cfg, sec, shot):
-    try:
-        from . import people
-        ppl = list((sec or {}).get("people") or [])
-        if not ppl and people.FULL_NAME.search(str(shot or "")): ppl = ["named person"]
-        return ppl
-    except Exception:
-        return list((sec or {}).get("people") or [])
+def _named_people(cfg, sec, shot, job=None, bid=None):
+    """The beat's own people first (its section / the media plan's "person"); the name pattern only as a fallback, and only a
+    real name (Grok 12-16: "American Pacific" made a kestrel shot "about a real, named person")."""
+    ppl = list((sec or {}).get("people") or [])
+    if not ppl and job and bid:
+        try:
+            from . import media_plan
+            for kind in ("long", "short"):
+                p = ((media_plan.use(job, kind, bid) or {}).get("person") or "").strip()
+                if p: ppl = [p]; break
+        except Exception:
+            pass
+    if not ppl:
+        try:
+            from . import people
+            if people.names_person(shot): ppl = ["named person"]
+        except Exception:
+            pass
+    return ppl
 
 
 def request(cfg, prompt, work, log, seed=None, video=False, limit=None, stop=None):
@@ -183,7 +194,7 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
         return None, bad
     seed = Path(seed) if seed and Path(seed).is_file() else None
     from . import people
-    text = people.policy_safe(prompt_for(shot, H > W, _named_people(cfg, sec, shot), seeded=bool(seed)))
+    text = people.policy_safe(prompt_for(shot, H > W, _named_people(cfg, sec, shot, job, bid), seeded=bool(seed)))
     try:
         from .made_with import note as _made; _made("imagebot" + (" + seed picture" if seed else ""), text)
     except Exception:

@@ -228,11 +228,18 @@ def renditions_ok(cfg=None):
     except Exception: return False
 
 
+def names_person(text):
+    """A real person's name in the text: a FULL_NAME match that media_plan.real_name accepts (not "American Pacific", "North
+    America", "Grey Sea" - Grok 12-16, job 141425's kestrel shot got the named-person clause)."""
+    from .media_plan import real_name
+    return any(real_name(m.group(0)) for m in FULL_NAME.finditer(str(text or "")))
+
+
 def policy_safe(prompt):
     """A prompt that shows a person: clauses with an invented harmful act are dropped and a neutral setting is asked for.
     Prompts without a person are left alone (a car crash or a storm is fine)."""
     p = str(prompt or "")
-    if not ((shows_person(p) or ROLE_PERSON.search(p) or FULL_NAME.search(p)) and HARMFUL.search(p)): return p
+    if not ((shows_person(p) or ROLE_PERSON.search(p) or names_person(p)) and HARMFUL.search(p)): return p
     parts = [c for c in re.split(r"(?<=[.;,])\s+", p) if not HARMFUL.search(c)]
     kept = " ".join(parts).strip()
     return (kept + NEUTRAL).strip()
