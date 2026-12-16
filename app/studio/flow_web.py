@@ -231,11 +231,26 @@ def _new_project_button(page):
     b = find()
     if b: return b
     for role in ("tab", "button", "link"):
-        t = page.get_by_role(role, name=re.compile(r"^\s*projects\s*$", re.I)).first
+        # the tab's name carries its icon ligature ("grid_view Projects") and may grow a count ("Projects (3)") - Grok 12-16
+        t = page.get_by_role(role, name=re.compile(r"\bprojects\b", re.I)).first
         if t.count():
-            t.click(); page.wait_for_timeout(4000); close_popups(page)
+            press(page, t); page.wait_for_timeout(4000); close_popups(page)
             return find()
     return None
+
+
+def press(page, loc):
+    """Click a control even under Flow's home walkthrough. Live check 2026-12-16: the walkthrough overlay
+    (#home-walkthrough-step-text in .cdk-overlay-container) intercepts pointer events, so a plain click times out; focusing
+    the control and pressing Enter works, a synthetic click is the last try. -> how it was pressed."""
+    try:
+        loc.click(timeout=6000); return "click"
+    except Exception:
+        pass
+    try:
+        loc.focus(timeout=3000); page.keyboard.press("Enter"); page.wait_for_timeout(1200); return "enter"
+    except Exception:
+        loc.dispatch_event("click"); return "dispatch"
 
 
 def new_project(page):
@@ -246,7 +261,7 @@ def new_project(page):
     gate(page); close_popups(page)
     np_ = _new_project_button(page)
     if not np_: raise Blocker("no 'New project' button on Flow's home page or its Projects tab")
-    np_.click(); page.wait_for_timeout(9000)
+    press(page, np_); page.wait_for_timeout(9000)
     if "/project/" not in page.url: raise Blocker(f"New project did not open a project (at {page.url[:100]})")
     close_popups(page)
     return page.url

@@ -151,7 +151,7 @@ class Ladder(unittest.TestCase):
             with patch.object(mediaroutes, "available", return_value=True), \
                     patch.object(mediaroutes, "run", side_effect=lambda *a, **k: calls.append(a[1])), \
                     patch("studio.media.ok", side_effect=lambda p: Path(p).exists()):
-                self.assertIsNone(mediaroutes.chain_rung({}, sd, {"id": "b9", "vo": "A trawler in a harbour."}, "new", logs.append, snap))
+                self.assertIsNone(mediaroutes.chain_rung({"meta_chain_max_per_video": 3}, sd, {"id": "b9", "vo": "A trawler in a harbour."}, "new", logs.append, snap))   # a cap still works when set (2026-12-16: none by default)
             self.assertEqual(calls, [])
             self.assertTrue(any("already made" in l for l in logs))
 
@@ -179,7 +179,7 @@ class Ladder(unittest.TestCase):
                 calls.append(route); _fake_clip(out); return {"output": Path(out), "note": ""}
             with patch.object(mediaroutes, "available", return_value=True), patch.object(mediaroutes, "run", side_effect=fake_run), \
                     patch("studio.flow.visual_prompt", return_value="x"), patch("studio.media.ok", side_effect=lambda p: Path(p).exists()):
-                clip, tag, rung = mediaroutes.video_rung({"video_seed_required": False, "flow_on": True, "flow_max_per_video": 1, "grok_video_on": False}, sd, {"id": "b"}, "new", lambda _: None)
+                clip, tag, rung = mediaroutes.video_rung({"video_seed_required": False, "flow_on": True, "flow_max_per_video": 1, "grok_video_on": False, "meta_video_max_per_video": 3}, sd, {"id": "b"}, "new", lambda _: None)
             self.assertEqual(calls, ["r8"])
             self.assertEqual(rung, "flow")
 
