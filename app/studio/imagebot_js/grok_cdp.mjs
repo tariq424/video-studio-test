@@ -50,6 +50,8 @@ export async function pickPage(list, check = probe) {
   return renderers[0] || list.find(p => p.type === 'page') || null;
 }
 
+const hooks = new Set();   // CDP event listeners (the clip capture)
+
 async function connect() {
   if (ws && ws.readyState === WebSocket.OPEN) return;
   const list = await (await fetch(`${CDP}/json/list`)).json();
@@ -59,6 +61,7 @@ async function connect() {
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('CDP connect failed')); });
   ws.onmessage = m => {
     const d = JSON.parse(m.data);
+    if (d.method) { for (const h of hooks) { try { h(d); } catch {} } return; }
     const p = pending.get(d.id);
     if (p) { pending.delete(d.id); d.error ? p.rej(new Error(d.error.message)) : p.res(d.result); }
   };
@@ -465,13 +468,13 @@ const REPLY_IMAGES = idx => `G.scrollBottom(); await new Promise(r => setTimeout
 
 // owner 2026-12-15 (ImageBot makes clips too, per Grok Bot): the clips of a reply - <video> elements (src, currentSrc or
 // <source>) and links to an .mp4 - each with the row it sits in.
-const REPLY_VIDEOS = idx => `G.scrollBottom(); await new Promise(r => setTimeout(r, 300));
+export const REPLY_VIDEOS = idx => `G.scrollBottom(); await new Promise(r => setTimeout(r, 300));
   return ${JSON.stringify(idx)}.flatMap(i => {
     const row = document.querySelector('.sand-transcript-row[data-index="' + i + '"]');
     if (!row) return [];
     const vids = [...row.querySelectorAll('video')].map(v => v.currentSrc || v.src || v.querySelector('source')?.src || '')
       .filter(Boolean);
-    const links = [...row.querySelectorAll('a[href]')].map(a => a.href).filter(h => /\.mp4(\?|#|$)/i.test(h) && !/drive\.google/i.test(h));
+    const links = [...row.querySelectorAll('a[href]')].map(a => a.href).filter(h => /\\.mp4(\\?|#|$)/i.test(h) && !/drive\\.google/i.test(h));   // doubled: this text is a template string
     return [...new Set([...vids, ...links])].map((src, k) => ({ row: i, k, src }));
   });`;
 
@@ -518,6 +521,7 @@ export async function saveVideos(destDir, { bot, beforeIndex = null } = {}) {
         if (r?.content) buf = Buffer.from(r.content, r.base64Encoded ? 'base64' : 'binary');
       } catch {}
     }
+    if (!buf) buf = await clipFromNetwork(v.src);
     if (!buf || buf.length < 20000) continue;
     const ext = videoExt(buf);
     if (!ext) continue;
@@ -528,6 +532,40 @@ export async function saveVideos(destDir, { bot, beforeIndex = null } = {}) {
     out.push({ file, bytes: buf.length });
   }
   return out;
+}
+
+/** 2026-12-16 real test: sand-media:// refuses fetch and a <video> is no page resource, so neither route above saves a clip.
+ *  Load the clip in a hidden <video> while the Network domain watches, then read the response body. A 206 counts only when
+ *  it holds the whole file (Content-Range total = body length). -> Buffer or null. */
+export async function clipFromNetwork(src, waitMs = 15000) {
+  const seen = new Map();
+  const hook = d => {
+    if (d.method === 'Network.responseReceived' && d.params.response.url === src) seen.set(d.params.requestId, d.params.response);
+    if (d.method === 'Network.loadingFinished' && seen.has(d.params.requestId)) seen.get(d.params.requestId).finished = true;
+  };
+  hooks.add(hook);
+  try {
+    await call('Network.enable', { maxResourceBufferSize: 200e6, maxTotalBufferSize: 400e6 });
+    await page(`const v = document.createElement('video'); v.preload = 'auto'; v.muted = true; v.style.display = 'none';
+      v.src = ${JSON.stringify(src)}; document.body.appendChild(v); v.load(); window.__clipVid = v; return true;`);
+    for (let t = 0; t < waitMs / 250 && ![...seen.values()].some(r => r.finished); t++) await new Promise(r => setTimeout(r, 250));
+    for (const [rid, resp] of seen) {
+      if (!resp.finished) continue;
+      const b = await call('Network.getResponseBody', { requestId: rid }).catch(() => null);
+      if (!b?.body) continue;
+      const buf = Buffer.from(b.body, b.base64Encoded ? 'base64' : 'utf8');
+      const h = Object.fromEntries(Object.entries(resp.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+      const total = (h['content-range'] || '').split('/')[1];
+      if (resp.status === 206 && total && total !== '*' && Number(total) !== buf.length) continue;   // only part of the file
+      if (videoExt(buf)) return buf;
+    }
+    return null;
+  } catch { return null; }
+  finally {
+    hooks.delete(hook);
+    await page('window.__clipVid && window.__clipVid.remove(); delete window.__clipVid; return true;').catch(() => {});
+    await call('Network.disable').catch(() => {});
+  }
 }
 
 /** Metadata of the pictures in the latest reply, without saving anything (cheap; for polling). */

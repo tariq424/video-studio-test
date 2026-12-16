@@ -158,6 +158,19 @@ console.log([videoExt(mp4), videoExt(webm), videoExt(Buffer.from('<html>nope</ht
         self.assertEqual(out.split(",")[:2], ["mp4", "webm"])
         self.assertFalse(out.split(",")[2])
 
+    def test_the_real_page_script_compiles_and_matches_mp4_links(self):
+        # 2026-12-16 real test: "\\.mp4" lost its backslashes in the template string, the page script threw and the clip
+        # read as "no clip". Compile the REAL script and run its link filter.
+        out = self._node(r"""
+import { REPLY_VIDEOS } from './grok_cdp.mjs';
+const body = REPLY_VIDEOS([1]);
+const AsyncFunction = (async () => {}).constructor;
+new AsyncFunction('G', body);   // throws on a bad regex
+const re = body.match(/filter\(h => (\/.*?\/i)\.test\(h\) &&/)[1];
+const f = eval(re);
+console.log([f.test('https://x.com/a.mp4'), f.test('https://x.com/a.mp4?x=1'), f.test('https://x.com/amp4')].join(','));""")
+        self.assertEqual(out.splitlines()[-1], "true,true,false")
+
     def test_a_dead_holders_lock_is_stale(self):
         out = self._node("""
 import { alive } from './imagebot_request.mjs';
