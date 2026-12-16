@@ -391,8 +391,10 @@ def send(cfg, job, log=print):
             led["sent"] = {"batch_id": files[0].stem, "batches": (led.get("sent") or {}).get("batches", []) + [f.stem for f in files],
                            "at": time.time(), "file": str(files[0]), "pushed": p.returncode == 0}
             _write(job, led)
-        log(f"Stock requests: {len(asked)} beat(s) to Muse in {len(files)} batch(es)"
-            + (f"; {len(left)} more left to the rungs (cap)" if left else "")
+        ng = sum(1 for e in asked if e.get("generate"))
+        log(f"Stock requests: {len(asked)} beat(s) to Muse in {len(files)} batch(es) ({len(asked) - ng} stock, {ng} picture(s) to make)"
+            + (f"; {len(left)} more picture(s) to make left to the rungs (Koda generation cap {cfg.get('koda_max_per_job', 12)})"
+               if left else "")
             + ("" if p.returncode == 0 else f" - committed, push failed ({(p.stderr or c.stderr)[:120]}); the next pull/push carries it"))
         return files[0]
     except Exception as e:
