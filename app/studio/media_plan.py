@@ -95,6 +95,13 @@ _ORG_WORD = re.compile(r"\b(united|states|times|journal|street|ministry|house|un
                        r"american|european|financial|wall|congress|senate|white|county|city|university|act|control|controls|"
                        r"reform|export|bill|law|committee|agency|department|administration|council|court|party|news|post|"
                        r"media)\b", re.I)
+# Grok 12-16 (job 20261216_141425 took "South America, Formula One, Nine Gs, Gulf Coast" for people): places, compass words,
+# geography and number words are never part of a person's name
+_PLACE_WORD = re.compile(r"^(?:north|south|east|west|central|northern|southern|eastern|western|upper|lower|new|gulf|coast|"
+                         r"ocean|sea|bay|river|lake|mountains?|island|islands|valley|desert|forest|park|canyon|peninsula|"
+                         r"america|americas|africa|asia|europe|australia|antarctica|arctic|atlantic|pacific|caribbean|"
+                         r"mexico|canada|andes|amazon|formula|grand|prix|cup|league|world|one|two|three|four|five|six|"
+                         r"seven|eight|nine|ten|hundred|thousand|million|g|gs|mph|km)$", re.I)
 
 
 _TITLE = re.compile(r"^(?:(?:former|then|us|u\.s\.|vice|deputy)\s+)*(?:president|senator|sen|congressman|congresswoman|"
@@ -117,6 +124,7 @@ def real_name(name, vo=""):
     w = strip_title(name).split()
     if not 2 <= len(w) <= 4 or not all(x[:1].isupper() for x in w): return False
     if _NOT_NAME.match(w[0]) or any(_ORG_WORD.search(x) for x in w): return False
+    if any(_PLACE_WORD.match(x.strip(",.;:'\u2019s")) or _PLACE_WORD.match(x) for x in w): return False
     return not vo or w[-1].lower() in vo.lower()
 
 
@@ -131,7 +139,7 @@ def _names(vo):
 def _named(vo):
     try:
         from . import footage
-        return bool(footage._people_from_prose(vo))
+        return any(real_name(n, vo) for n in footage._people_from_prose(vo))   # a place is not a person (Grok 12-16)
     except Exception:
         return False
 
@@ -216,7 +224,8 @@ FRAMINGS = ["Close-up detail of", "Low angle looking up at", "Aerial view from h
             "Eye-level medium shot of", "Wide establishing shot of"]
 LEAD = re.compile(r"^\s*(?:an? )?((establishing|extreme|wide|medium|close|tight|tracking|dolly|aerial|overhead|low|high|eye)[\w -]{0,30}?"
                   r"(shot|view|angle|close-up|closeup)( (shot|view))?( from [\w ]{1,20}?)?( looking (up|down))?( of| at| alongside| on)?"
-                  r"|close-?up( detail)?( of| on)?)\s+", re.I)
+                  r"|close-?up( detail)?( of| on)?|close(?:-?up)? detail( of| on)?"
+                  r"|(?:extreme )?macro(?: photograph| photo| shot| view)?( of)?)\s+", re.I)   # 12-16: "close detail of" stacked
 
 
 def _norm(t):
@@ -235,6 +244,7 @@ def dedupe_shots(job, log=print):
         items = ([s for s in p.get("sections") or [] if not s.get("cta")] if kind == "short"
                  else [v for s in p.get("sections") or [] for v in s.get("visuals") or []])
         for it in items:
+            said = False   # 12-16: one log line per beat, not one per prompt field
             for field in ("template_prompt", "still_prompt", "prompt"):
                 t = it.get(field)
                 if not t: continue
@@ -249,7 +259,8 @@ def dedupe_shots(job, log=print):
                     body = LEAD.sub("", t, count=1).strip()
                     it[field] = f"{alt} {body[0].lower() + body[1:] if body else body}"
                     seen[k] += 1; changed = True; n += 1
-                    log(f"  media plan: {it.get('id')} had the same shot as an earlier beat - now '{it[field][:70]}'")
+                    if not said: log(f"  media plan: {it.get('id')} had the same shot as an earlier beat - now '{it[field][:70]}'")
+                    said = True
                 else:
                     seen.setdefault(k, 1)
         if changed: save(p)
@@ -370,7 +381,8 @@ def people_pass(cfg, job, beats, j, log=print):
             if surn[who] not in q.lower(): q = f"{who} {q}"
             j[key] = dict(j.get(key) or {}, use="stock", person=who, query=q, by="people pass")
             n += 1
-        log(f"  media plan: {n} beat(s) show a known person - real free footage asked by name ({', '.join(names)[:120]})")
+        log(f"  media plan: {n} beat(s) show a known person" + (f" - real free footage asked by name ({', '.join(names)[:120]})" if n
+            else f" (name candidates, none confirmed: {', '.join(names)[:120]})"))
     except Exception as e:
         if str(e) in ("stopped", "cancelled"): raise
         log(f"  media plan: people pass skipped ({' '.join(str(e).split())[:100]})")

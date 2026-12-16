@@ -120,3 +120,16 @@ def test_near_black_is_the_factory_test(tmp_path):
     dusk = tmp_path / "dusk.png"; im = Image.new("L", (400, 200), 18); im.paste(90, (150, 60, 250, 140)); im.save(dusk)
     black = tmp_path / "black.png"; Image.new("L", (400, 200), 4).save(black)
     assert not conveyor.near_black(dusk) and conveyor.near_black(black)
+
+
+def test_places_and_numbers_are_not_people():
+    from app.studio import media_plan as mp
+    for x in ("South America", "Formula One", "Nine Gs", "Gulf Coast", "North Atlantic"):
+        assert not mp.real_name(x), x
+    assert mp.real_name("Anna Smith") and mp.real_name("Senator Raphael Warnock")
+
+
+def test_framing_lead_strips_close_detail_and_macro():
+    from app.studio import media_plan as mp
+    assert mp.LEAD.sub("", "close detail of a hummingbird tongue", count=1) == "a hummingbird tongue"
+    assert mp.LEAD.sub("", "extreme macro photograph of a nest", count=1) == "a nest"
