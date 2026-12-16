@@ -574,7 +574,7 @@ def side_credit(job):
 
 def based_on(job):
     """Grok 12-16 (Tariq's review of job 20261215_232549): a long video built from someone's video credits it ON SCREEN - a
-    lower-third on the title card and a line on the end card (the description keeps its credit too). The owner's own footage
+    lower-third on the title card (Grok: the end card stays without it - owner 2026-11-18; the description keeps its credit). The owner's own footage
     and own_source jobs carry none. -> "Based on: <title>, <channel>, YouTube" or ""."""
     if own(job): return ""
     try: st = json.loads((Path(job) / "state.json").read_text(encoding="utf-8"))

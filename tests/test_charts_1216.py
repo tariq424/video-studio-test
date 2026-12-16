@@ -64,7 +64,6 @@ def test_cards_draw_the_credit_in_the_lower_third(tmp_path):
     b = cards.title_card("Hummingbirds", None, tmp_path / "b.jpg", credit="Based on: \u201cX\u201d, Bird Lab, YouTube")
     ib = Image.open(b).convert("L"); W, H = ib.size
     assert ib.getpixel((int(W * 0.08) - 10, int(H * 0.80) + 10)) < 30   # the credit's dark band, inside the safe area
-    cards.end_card("Hummingbirds", None, tmp_path / "c.jpg", credit="Based on: X")
 
 
 def test_quoted_speaker_lines_are_recognised():
@@ -101,3 +100,23 @@ def test_frame_problem_black_and_text(tmp_path, monkeypatch):
     assert conveyor.frame_problem("black.mp4", "makers", tmp_path) == "mostly black frame"
     assert conveyor.frame_problem("edge.mp4", "stylized", tmp_path) == "words touch the frame edge"
     assert conveyor.frame_problem("edge.mp4", "stock", tmp_path) == ""   # real footage: words are part of the scene
+
+
+def test_left_beat_climbs_the_ladder_for_its_own_picture():
+    """Grok: the beat a chart leaves is a normal picture beat (type still, a prompt, no chart) - the conveyor walks it."""
+    from app.studio import conveyor
+    plan = {"sections": [{"id": "s7", "title": "Wingbeats", "vo": "x", "visuals": [
+        {"id": "s7_0", "type": "chart", "chart": {"kind": "bar", "values": [260, 300]}, "director": {"vo": "Fast wings."}},
+        {"id": "s7_1", "type": "still", "prompt": "p", "director": {"vo": "260 beats, even 300."}}]}]}
+    render.align_charts(plan, log=lambda *_: None)
+    walked = [v["id"] for _, v in conveyor.beats(plan)]
+    assert "s7_0" in walked and "s7_1" not in walked
+    assert [v["id"] for _, v in conveyor.chart_beats(plan)] == ["s7_1"]
+
+
+def test_near_black_is_the_factory_test(tmp_path):
+    from PIL import Image
+    from app.studio import conveyor
+    dusk = tmp_path / "dusk.png"; im = Image.new("L", (400, 200), 18); im.paste(90, (150, 60, 250, 140)); im.save(dusk)
+    black = tmp_path / "black.png"; Image.new("L", (400, 200), 4).save(black)
+    assert not conveyor.near_black(dusk) and conveyor.near_black(black)

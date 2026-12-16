@@ -139,10 +139,9 @@ def title_card(title, still, out, subtitle="", size=None, credit=""):
     return Path(out)
 
 
-def end_card(title, still, out, credit=""):
+def end_card(title, still, out):
     im = _bg(still)
     d = ImageDraw.Draw(im)
-    _lower_third(d, W, H, credit)
     x = 140
     f1, f3 = _font(64), _font(52)
     y = 300

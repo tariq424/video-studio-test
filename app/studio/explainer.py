@@ -259,7 +259,7 @@ def _cards(job, plan, log):
     except Exception as e:
         log(f"  title card over the first picture failed ({str(e)[:80]}); the plain title is used"); out.append("")
     try:
-        cards.end_card(plan.get("title") or "", cards.frame_of(last, 2.0), job / "charts" / "_end_card.jpg", credit=credit)
+        cards.end_card(plan.get("title") or "", cards.frame_of(last, 2.0), job / "charts" / "_end_card.jpg")   # owner 11-18: no source on the end card
         out.append("charts/_end_card.jpg")
     except Exception as e:
         log(f"  end card failed ({str(e)[:80]}); the plain end card is used"); out.append("")

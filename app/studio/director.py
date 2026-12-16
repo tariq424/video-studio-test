@@ -300,6 +300,7 @@ def route_plan(job, plan, cfg, log, stop=lambda: False, kind="short", split=Fals
                 raise
             log(f"Director classification unavailable ({str(error)[:180]}); full ladder remains open")
     prev = None   # (request, role) of the slot before, for a comment that follows a source moment
+    quoted = 0
     for slot, vo in slots:
         decision = decisions.get(slot["id"], {"role": "context", "reason": NO_ANSWER})
         if slot.get("director_hint"):
@@ -323,7 +324,9 @@ def route_plan(job, plan, cfg, log, stop=lambda: False, kind="short", split=Fals
         if (not request and decision["role"] in ("context", "fact_check", "joke") and QUOTE.search(vo or "")
                 and cfg.get("source_quoted", True) and not source_visuals.own(job)):
             request = source_visuals.auto_request(job, {"vo": vo}, min_overlap=2, secs=QUOTE_SECS)
-            if request: decision = {**decision, "reason": decision["reason"] + "; the speaker is quoted - a brief snippet of them"}
+            if request:
+                decision = {**decision, "reason": decision["reason"] + "; the speaker is quoted - a brief snippet of them"}
+                quoted += 1
         if (not request and prev and prev[1] in ("evidence", "reaction") and decision["role"] in ("context", "fact_check", "joke")
                 and cfg.get("source_followon", True) and not source_visuals.own(job)):
             # owner 2026-12-04: "for this timeline you could have used the clip itself with muted voice and your own narration" -
@@ -342,6 +345,8 @@ def route_plan(job, plan, cfg, log, stop=lambda: False, kind="short", split=Fals
             slot["source_visual"] = request
         decisions[slot["id"]] = slot["director"]
         log(f"Director {kind} {slot['id']}: {decision['role']}; source {'eligible' if request else 'not selected'}; {decision['reason']}")
+    if quoted: log(f"Director {kind}: {quoted} brief snippet(s) of a quoted speaker (Grok 12-16: counted so the rule can be tightened)")
+    plan["director_quoted_snippets"] = quoted
     _save(path, {"version": VERSION, "fingerprint": fingerprint, "beats": decisions})
     plan["director_version"] = VERSION
     return plan

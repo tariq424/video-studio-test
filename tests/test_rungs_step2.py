@@ -67,7 +67,7 @@ class ChartPictures(unittest.TestCase):
     def test_a_near_black_picture_does_not_count(self):
         plan = plan_with_chart(); state = {}
         def black(clip, dest):
-            Image.effect_noise((640, 360), 8).point(lambda x: x // 12).convert("RGB").save(dest, quality=95); return dest
+            Image.effect_noise((640, 360), 8).point(lambda x: x // 40).convert("RGB").save(dest, quality=95); return dest
         with patch.dict(conveyor.RUNGS, {**OTHERS, "makers": lambda c: self._clip(c), "stage": NONE}), \
                 patch.object(conveyor, "_mid_frame", side_effect=black), \
                 patch.object(conveyor, "vo_of", return_value="x"):

@@ -1262,13 +1262,14 @@ def chart_beats(plan):
 CHART_RUNGS = ("stock", "gallery", "makers", "flow", "stage")
 
 
-def near_black(img, mean=28, p99=60):
-    """A frame that is mostly black (mean luminance under `mean`, or 99th percentile under `p99`). Never raises."""
+def near_black(img, mean=8, p999=24):
+    """A truly black frame - the Factory's #43 test (Grok 12-16: proven on 447 real stills; a dusk shot is not black): mean
+    luminance <= `mean` AND the 99.9th percentile <= `p999`. Never raises."""
     try:
         import numpy as np
         from PIL import Image
         a = np.asarray(Image.open(img).convert("L"), dtype=np.float32)
-        return float(a.mean()) < mean or float(np.percentile(a, 99)) < p99
+        return float(a.mean()) <= mean and float(np.percentile(a, 99.9)) <= p999
     except Exception:
         return False
 
