@@ -174,3 +174,64 @@ class MakersSceneCap1216(unittest.TestCase):
         self.assertEqual(seen["timeout"], 30)
         self.assertIn("camera move", how)
         self.assertTrue(any("over its 30 s cap" in str(x) for x in logs), logs)
+
+
+class StockAndEcho1216(unittest.TestCase):
+    """Grok 12-16 from job 141425: echo guard, stock breaker, adaptive seed scene."""
+
+    def test_echoed(self):
+        from app.studio import conveyor
+        shot = "A telephoto shot of a hummingbird in full hover at a clear glass nectar feeder filled with red liquid."
+        self.assertTrue(conveyor.echoed("A telephoto shot of a hummingbird in full hover at a clear glass nectar feeder filled", shot))
+        self.assertFalse(conveyor.echoed("A person hanging upside down from a pole in a gym.", shot))
+        self.assertFalse(conveyor.echoed("bird", shot))
+
+    def test_echo_reasks_blind(self):
+        import time
+        from unittest import mock
+        from app.studio import conveyor
+        shot = "A telephoto shot of a hummingbird in full hover at a clear glass nectar feeder filled with red liquid."
+        calls = []
+        def fake(cfg, image, prompt, timeout):
+            calls.append(prompt)
+            if len(calls) == 1: return '{"score": 2, "seen": "%s"}' % shot
+            if len(calls) == 2: return '{"seen": "a person on a trapeze"}'
+            return '{"score": 0, "seen": "x"}'
+        logs = []
+        with mock.patch.object(conveyor, "_vision", fake):
+            ok, why = conveyor.check({}, "x.jpg", "a line", shot, time.time() + 60, True, logs.append)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("a person on a trapeze", calls[2])
+        self.assertFalse(ok)
+        self.assertIn("trapeze", why)
+
+    def test_stock_breaker(self):
+        from unittest import mock
+        from app.studio import conveyor
+        job = "G:/fake_job_breaker"; conveyor._STOCK_MISSES.pop(job, None)
+        logs = []
+        c = {"cfg": {"stock_breaker_misses": 3}, "job": job, "bid": "b", "koda_tried": True, "pool": {}, "shot": "s", "vo": "v",
+             "log": logs.append}
+        with mock.patch.object(conveyor, "_read", lambda *a, **k: {"b": [{"id": 1}]}), \
+             mock.patch.object(conveyor, "_dir", lambda *a, **k: __import__("pathlib").Path("G:/nowhere")), \
+             mock.patch.object(conveyor, "_stock_try", lambda *a, **k: (None, "none passed")):
+            for _ in range(3): conveyor._r_stock(c)
+            out, why = conveyor._r_stock(c)
+        self.assertIsNone(out); self.assertIn("stock off", why)
+        self.assertTrue(any("STOCK BREAKER" in x for x in logs))
+        conveyor._STOCK_MISSES.pop(job, None)
+
+    def test_seed_scene_off_after_two_timeouts(self):
+        import tempfile, time
+        from unittest import mock
+        from app.studio import conveyor, scene_lib
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            n = {"r": 0}
+            def fake_render(*a, **k): n["r"] += 1; return None, "timed out (render passed the 30 s cap)"
+            c = {"cfg": {"conveyor_seed_scene_share": 1.0}, "deadline": time.time() + 500, "secs": 6, "out": Path(d) / "o.mp4",
+                 "log": lambda *a: None, "idx": 1, "job": Path(d), "scene_cap": 30.0, "vo": "a bird"}
+            with mock.patch.object(scene_lib, "render", fake_render), mock.patch.object(scene_lib, "pick", lambda *a, **k: "seed_fill"), \
+                 mock.patch.object(conveyor, "render_still", lambda *a, **k: "push_in"):
+                for _ in range(4): conveyor.move_picture(dict(c), Path(d) / "p.jpg", "imagebot")
+            self.assertEqual(n["r"], 2)
+            conveyor._SCENE_CAPPED.pop(str(Path(d)), None)

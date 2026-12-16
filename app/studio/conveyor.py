@@ -178,7 +178,9 @@ its narration and the shot the writer first wanted. Reply {{"beats": [{{
    person, place or product ARE specific; expect roughly a third to a half of a news video's beats to be specific,
  "subject": for "specific": the thing the picture must show, 2-6 words ("Mount Fuji", "Xi Jinping at a podium", "a jetliner in
    flight"); for "made": "",
- "queries": three stock footage searches, most specific first, then two broader phrasings or synonyms that still show
+ "queries": three stock footage searches, most specific first, each starting with the subject and its main action
+   ("hummingbird torpor night", "hummingbird hovering feeder") - never a pose, angle or mood word alone ("hanging upside
+   down", "silhouette"), which pulls the wrong clips; then two broader phrasings or synonyms that still show
    the same thing (a stock library matches words, so cast a wide net): ["black cat green eyes sitting on sofa", "black cat
    on couch indoors", "cat resting living room"]; 3-8 words each; things, places, actions - never a person's name,
  "shot": "the picture for this beat as ONE photorealistic 16:9 shot, 60-100 words of flowing description, because the picture
@@ -443,6 +445,20 @@ Answer with JSON only:
  "seen": "one sentence: what the picture shows"}}"""
 
 
+BLIND = """Describe this picture in one plain sentence: what it shows, where, doing what. Answer with JSON only: {"seen": "..."}"""
+REJUDGE = """
+Someone who saw only the picture (not the shot wanted) described it as: "{blind}". Judge the picture by that description."""
+
+
+def echoed(seen, shot):
+    """Grok 12-16 (job 141425: 8 of 88 stock checks returned the shot text itself as "seen" - three different clips all 'A telephoto
+    shot of a hummingbird in full hover at a clear glass nectar feeder'): the 7B vision model sometimes parrots the prompt."""
+    import difflib
+    a = " ".join(str(seen or "").lower().split())[:140]; b = " ".join(str(shot or "").lower().split())[:140]
+    if len(a) < 30 or not b: return False
+    return a in b or difflib.SequenceMatcher(None, a, b[:len(a) + 20]).ratio() > 0.8
+
+
 def _vision(cfg, image, prompt, timeout):
     import base64, requests
     from .footage import vet_ctx
@@ -477,6 +493,13 @@ def check(cfg, image, vo, shot, deadline, strict=True, log=print, subject="", ne
         ask = CHECK.format(vo=str(vo)[:450].replace('"', "'"), shot=str(shot)[:300].replace('"', "'"))
         if subject: ask = ask.replace("\nAnswer with JSON only:", SUBJECT.format(subject=str(subject)[:80].replace('"', "'")) + "\nAnswer with JSON only:")
         j = parse_json(_vision(cfg, image, ask, left - 2)) or {}
+        if echoed(j.get("seen"), shot) and deadline - time.time() > 14:   # re-asked once blind, then judged on that description
+            blind = " ".join(str((parse_json(_vision(cfg, image, BLIND, (deadline - time.time()) / 2 - 1)) or {}).get("seen") or "").split())[:200]
+            if blind:
+                log(f"    vision echoed the shot text; re-asked blind: {blind[:100]}")
+                j2 = parse_json(_vision(cfg, image, ask.replace("\nAnswer with JSON only:", REJUDGE.format(blind=blind.replace('"', "'"))
+                                                                + "\nAnswer with JSON only:"), deadline - time.time() - 2)) or {}
+                if j2: j = dict(j2, seen=blind)
     except Exception as e:
         # owner: a check outage never stops the belt - but the picture is recorded as unverified and checked again once the job
         # has the GPU (review VS-001 / VS-R02); GPU-light mode defers the check instead of loading the model beside another job
@@ -545,6 +568,12 @@ def flow_ready_first(ch, job, bid, cfg=None):
 
 
 _SCENE_CAPPED = {}   # job -> times a makers scene move hit its cap and fell back to the camera move
+_SCENE_TIMES = {}    # job -> seconds of each finished seed-scene render (the median is logged)
+
+
+def scene_median(job):
+    t = sorted(_SCENE_TIMES.get(str(job)) or [])
+    return t[len(t) // 2] if t else None
 
 
 def move_picture(c, pic, label):
@@ -552,19 +581,26 @@ def move_picture(c, pic, label):
     images and used for other renditions" - two beats in three become a Three.js scene-library move (seed_fill / seed_float),
     the third a rigid camera move (variety); a scene render that fails falls back to the camera move. -> (out, how)"""
     share = float(c["cfg"].get("conveyor_seed_scene_share", 0.67))
+    k = str(c.get("job"))
+    if c.get("scene_cap") and _SCENE_CAPPED.get(k, 0) >= int(c["cfg"].get("makers_scene_skip_after", 2)):
+        share = 0   # Grok 12-16: after 2 timeouts in a job, the rest of the makers' beats go straight to the rigid move
     if share > 0 and (c["idx"] * share) % 1.0 < share - 1e-9 or share >= 1:
         try:
             from . import scene_lib
             t = scene_lib.pick(c["vo"], 1, c["idx"], c.get("prev_tpl"))
             cap = float(c.get("scene_cap") or 120)   # makers: 30 s (Grok 12-16: a 75 s scene render per beat was the sink)
+            t0 = time.time()
             out, why = scene_lib.render(t, [pic], c["secs"], W, H, c["out"], c["log"], seed=c["idx"],
                                         timeout=max(20, min(cap, c["deadline"] - time.time())), cfg=c["cfg"])
             if out:
                 c["tpl"] = t
+                _SCENE_TIMES.setdefault(k, []).append(round(time.time() - t0, 1))
                 return out, f"{label}, Three.js {why}"
             if c.get("scene_cap") and "time" in str(why).lower():
-                k = str(c.get("job")); _SCENE_CAPPED[k] = _SCENE_CAPPED.get(k, 0) + 1
-                c["log"](f"    seed scene over its {cap:.0f} s cap; camera move instead ({_SCENE_CAPPED[k]} this job)")
+                _SCENE_CAPPED[k] = _SCENE_CAPPED.get(k, 0) + 1
+                n = int(c["cfg"].get("makers_scene_skip_after", 2))
+                c["log"](f"    seed scene over its {cap:.0f} s cap; camera move instead ({_SCENE_CAPPED[k]} this job"
+                         + (f"; the makers' seed scenes are off for the rest of the job" if _SCENE_CAPPED[k] >= n else "") + ")")
             else:
                 c["log"](f"    seed scene failed ({why}); camera move instead")
         except Exception as e:
@@ -844,11 +880,24 @@ def _r_stock(c):
         out, why = _r_koda(c)
         if out: return out, why
         c.setdefault("meta", {}).setdefault("sub", []).append(f"koda: {str(why)[:80]}")
+        if "rejected" in str(why): c["log"](f"    {why}")   # Grok 12-16: a judged Muse/Koda clip shows in the log, not only in meta
+    k = str(c["job"]); n = int(c["cfg"].get("stock_breaker_misses", 6) or 0)
+    if n and _STOCK_MISSES.get(k, 0) >= n:
+        return None, f"stock off for this job ({_STOCK_MISSES[k]} misses in a row, no hit)"
     cands = (_read(_dir(c["job"]) / "stock_cands.json", {}) or {}).get(c["bid"])
     if cands is None:   # not searched in the pool (a source beat, or the pool was late): the APIs answer in seconds
         cands = wide_search(queries_of(c["pool"], c["shot"]), c["vo"], c["log"])
-    if not cands: return None, "no stock candidates"
-    return _stock_try(c, cands, True, "stock")
+    out, why = _stock_try(c, cands, True, "stock") if cands else (None, "no stock candidates")
+    if out: _STOCK_MISSES[k] = -10 ** 6   # one hit: the source works, the breaker never trips this job
+    else:
+        _STOCK_MISSES[k] = _STOCK_MISSES.get(k, 0) + 1
+        if n and _STOCK_MISSES[k] == n:   # Grok 12-16: loudly, so a broken stock source shows instead of hiding
+            c["log"](f"  STOCK BREAKER: {n} stock misses in a row and no hit this job - stock is off for the rest of it "
+                     "(check the stock APIs and the fit scores above if this was not expected)")
+    return out, why
+
+
+_STOCK_MISSES = {}   # job -> stock misses in a row (Grok 12-16 safety net)
 
 
 def _r_cloud(c):
@@ -1263,6 +1312,10 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
         + ", ".join(f"{NAMES.get(k, k)} {n}" for k, n in sorted(tally.items(), key=lambda x: -x[1])))
     report(job, plan)
     log("  " + coherence(state))
+    med = scene_median(job)
+    if med is not None or _SCENE_CAPPED.get(str(job)):
+        log(f"  seed scenes: {len(_SCENE_TIMES.get(str(job)) or [])} rendered, median {med or 0:.0f} s; "
+            f"{_SCENE_CAPPED.get(str(job), 0)} over the makers' cap (rigid move instead)")
     return state
 
 
