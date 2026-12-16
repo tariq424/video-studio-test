@@ -106,7 +106,8 @@ def test_the_roadmap_is_followed_assets_first_then_one_flow_batch(tmp_path, monk
     plan = {"sections": [{"visuals": [{"id": i, "prompt": f"p {i}", "director": {"vo": vo[i], "role": "context", "source_allowed": False}}
                                       for i in "abc"]}]}
     director.long_assets(tmp_path, plan, {}, None, lambda m: None, lambda: False)
-    assert calls[0][0] == "a" and calls[0][1][0] == "physics_react" and batched == ["b", "c"]
+    ca = [n for b, n in calls if b == "a"]   # beats walk in parallel: find a's walk, not the first one logged
+    assert ca and ca[0][0] == "physics_react" and batched == ["b", "c"]
     rungs = {v["id"]: v["director_rung"] for v in plan["sections"][0]["visuals"]}
     # c: Flow made nothing -> the next rung of its plan, now the shared ladder's Grok (fix39: never forced into a drawn scene)
     assert rungs["a"] == "physics_react" and rungs["b"] == "flow_batch" and rungs["c"] not in ("blender", "threejs", "motion", "card")
