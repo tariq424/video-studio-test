@@ -12,6 +12,7 @@ a change means a new version in TEMPLATES.
 Speed: the Remotion project is bundled ONCE (remotion/_scene_bundle, rebuilt only when SceneLib.tsx / Root.tsx change) and the
 pictures are served from a small local web server for the render, so a beat costs one render, never a webpack build.
 """
+from . import procs
 import functools, hashlib, http.server, json, re, shutil, subprocess, threading, time
 from pathlib import Path
 
@@ -141,7 +142,7 @@ def render(template, images, secs, w, h, out, log=print, seed=0, timeout=TIME_CA
             cmd = [short._npx(), "remotion", "render", str(bdir), "SceneLib", str(out), f"--props={props}",
                    f"--gl={cfg.get('remotion_gl') or 'angle'}", f"--concurrency={int(cfg.get('scene_lib_concurrency', 4))}",
                    "--log=error", "--crf=16", "--x264-preset=veryfast"]
-            p = subprocess.run(cmd, cwd=_rdir(), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=left)
+            p = procs.run_tree(cmd, cwd=_rdir(), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=left)
     except subprocess.TimeoutExpired:
         out.unlink(missing_ok=True); return None, f"timed out (render passed the {timeout:.0f} s cap)"
     finally:

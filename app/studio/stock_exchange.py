@@ -159,6 +159,31 @@ def _filled_in_plan(job):
     return out
 
 
+def _gen_entry(job, kind, bid, shot, vo):
+    """owner 2026-12-16 (rung order, makers: Cloudflare, ImageBot, KODA IMAGE GENERATION, Grok, ChatGPT, Meta): Koda makes a
+    still for a made beat. Asked at planning time so it can be ready when the beat's makers step comes; never waited for.
+    Its own request id (<beat>_gen), so the beat's stock ask stays separate. Capped by koda_max_per_job (her only limit)."""
+    if not (shot or vo): return None
+    job = Path(job); short = kind == "short"
+    prompt = _tidy(STYLE.sub("", shot or vo))[:400]
+    return {"request_id": _rid(job, kind, bid) + "_gen", "beat": bid, "kind": "short" if short else "explainer",
+            "generate": True, "want": "image", "media": "image", "query": compact(prompt), "shot": prompt,
+            "orient": "portrait" if short else "landscape", "people_allowed": False,
+            "ask": (f"Generate one {'9:16 portrait' if short else '16:9 landscape'} photorealistic picture: {prompt}. "
+                    f"No text, no logos, no real known person."),
+            "fallback_used": "makers", "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_kodagen.jpg")}
+
+
+_HARD = re.compile(r"\b(\w+ing|crowd|soldiers?|workers?|people|men|women|children|hands?|fight\w*|race|chase|explo\w+|"
+                   r"collid\w+|crash\w*|figures?|statues?|ritual|ceremony|battle|march\w*|protest\w*|riot\w*)\b", re.I)
+
+
+def gen_priority(e):
+    """Grok Bot review 2026-12-16: Koda's 12 generated pictures go where the free makers (Cloudflare, ImageBot) do worst -
+    figures and action (people doing things, crowds, motion) - not simply the first 12 beats. Higher = asked first."""
+    return len(_HARD.findall(str(e.get("shot") or "")))
+
+
 def plan_requests(job):
     """owner 2026-12-10 ("don't blindly ask for stock ... physics, a germ spread, charts, graphics which can be animated don't
     go to koda"): the beats the media plan judged STOCK, with its search term. No media plan: every picture beat except source
@@ -179,6 +204,9 @@ def plan_requests(job):
         r = _entry(job, b["kind"], b["id"], b["shot"], b["vo"], ([e["query"]] if e and e.get("query") else []) + b["queries"],
                    judged, person=(e or {}).get("person", ""))
         if r: out.append(r)
+        if not b["source"] and (not planned or (e or {}).get("use") not in ("stock", "animate")):   # a MADE beat: Koda may draw it
+            g = _gen_entry(job, b["kind"], b["id"], b["shot"], b["vo"])
+            if g: out.append(g)
     return out
 
 
@@ -243,11 +271,16 @@ def _pull(rp, every=30):
     except Exception: pass
 
 
-def ready(cfg, job, kind, bid, log=print):
+def ready_generated(cfg, job, kind, bid, log=print):
+    """Koda's generated still for this beat, if it is already here and verified -> (path, result), else None. Never waits."""
+    return ready(cfg, job, kind, bid, log, suffix="_gen")
+
+
+def ready(cfg, job, kind, bid, log=print, suffix=""):
     """During the build: Muse's clip for this beat if it is already here and verified -> (path, result), else None. Never waits."""
     try:
         if not on(cfg): return None
-        rp = repo(cfg); job = Path(job); rid = _rid(job, kind, bid)
+        rp = repo(cfg); job = Path(job); rid = _rid(job, kind, bid) + suffix
         led = _read(job); e = led["requests"].get(rid)
         if not e or e.get("closed") or not led.get("sent") or not (rp / ".git").exists(): return None
         _pull(rp)
@@ -323,8 +356,16 @@ def send(cfg, job, log=print):
             if not (rp / ".git").exists():
                 log(f"Stock requests: the exchange repo is not at {rp}; {len(led['requests'])} request(s) kept for later"); return None
             open_ = [e for e in led["requests"].values() if not e.get("closed") and not e.get("batch")]
-            already = sum(1 for e in led["requests"].values() if e.get("batch"))
-            asked, left = _pick(open_, max(0, int(cfg.get("koda_max_per_job", 12)) - already))   # one cap for all batches
+            # owner 2026-12-16: Koda's only limit is image GENERATION (koda_max_per_job, 12); stock asks have none (koda_stock_max 0)
+            gen = [e for e in open_ if e.get("generate")]; open_ = [e for e in open_ if not e.get("generate")]
+            already = sum(1 for e in led["requests"].values() if e.get("batch") and not e.get("generate"))
+            gen_done = sum(1 for e in led["requests"].values() if e.get("batch") and e.get("generate"))
+            from . import limits
+            cap = limits.cap(cfg, "koda_stock_max")
+            asked, left = _pick(open_, len(open_) if cap is None else max(0, cap - already))
+            gcap = max(0, int(cfg.get("koda_max_per_job", 12)) - gen_done) if cfg.get("koda_generate_on", True) else 0
+            gen.sort(key=gen_priority, reverse=True)   # figures / action first (Grok review 12-16)
+            asked += gen[:gcap]; left += gen[gcap:]
             for e in left: e["closed"] = {"status": "not_asked", "why": "over the per-job cap; its beat goes down the rungs",
                                           "at": time.time()}
             if not asked: _write(job, led); return None
@@ -386,10 +427,14 @@ def verify(entry, res):
     if res.get("bytes") and p.stat().st_size != int(res["bytes"]): return False, "byte count differs"
     if res.get("sha256") and _sha256(p) != str(res["sha256"]).lower(): return False, "sha256 differs"
     try:
-        from . import media
-        if not media.ok(p): return False, "the clip does not decode"
-    except Exception:
-        pass
+        if entry.get("generate"):
+            from PIL import Image
+            with Image.open(p) as im: im.verify()
+        else:
+            from . import media
+            if not media.ok(p): return False, "the clip does not decode"
+    except Exception as x:
+        if entry.get("generate"): return False, f"the picture does not decode ({str(x)[:60]})"
     if entry.get("person") and not _shows_face(p):   # a known person's clip must show a person's face (who: Muse's report)
         return False, f"no face on screen; asked for {entry['person']}"
     return True, "verified"
@@ -514,7 +559,9 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
         except (OSError, ValueError):
             pass
         for rid, e in led["requests"].items():
-            if not e.get("closed"): pending.append((job, rid, e))
+            # a generated still is for the build's makers step only: one that comes after the build is not spliced over a
+            # picture that already passed its check
+            if not e.get("closed") and not e.get("generate"): pending.append((job, rid, e))
     if not pending: return 0
     _pulled["t"] = 0; _pull(rp)
     groups = {}

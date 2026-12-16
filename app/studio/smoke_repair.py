@@ -5,7 +5,7 @@ After the smoke scan, each flagged beat whose bug is about the PICTURE (a repeat
 stretch) is re-made from media already on disk: a picture from this job's pool that nothing on screen shows yet, given a
 rigid camera move, spliced through the beat editor (edit.apply_batch: one pass, one undo step). No new fetches, no AI calls.
 A short budget; then only the repaired beats are scanned again. Beats it cannot fix stay in smoke_open for the editor.
-Settings: smoke_repair_on (true), smoke_repair_max (6 beats per video), smoke_repair_budget_s (600)."""
+Settings: smoke_repair_on (true), smoke_repair_max (None = every flagged beat), smoke_repair_budget_s (600)."""
 import json
 import time
 from pathlib import Path
@@ -38,6 +38,16 @@ def _long_enough(it, secs):
     return d >= secs
 
 
+def _koda_spares(job):
+    """Grok Bot review 2026-12-16: a Koda picture that arrived after its beat was filled is a spare for the repair."""
+    out = []
+    for f in sorted((Path(job) / "assets").glob("*_kodagen.jpg")):
+        bid = f.stem[:-len("_kodagen")].replace("short_", "", 1)
+        out.append({"src": f.name, "root": f.parent, "type": "image", "tag": "GENERATED · KODA", "kind": "koda", "beat": bid,
+                    "words": set()})
+    return out
+
+
 def pick(data, job, pub, bid, used, secs=None):
     """A pool picture that no beat shows yet, best word match with the beat; a clip only when it covers `secs`. -> item or None."""
     from . import legal_gate, short_variety as sv
@@ -45,8 +55,8 @@ def pick(data, job, pub, bid, used, secs=None):
     if b is None: return None
     said = _said_words(b)
     pool = []
-    for grab in (lambda: sv._pool(job, pub), lambda: legal_gate._extra_pool(data, job, pub)):   # as legal_gate.fill_empty
-        try: pool += grab()
+    for grab in (lambda: sv._pool(job, pub), lambda: legal_gate._extra_pool(data, job, pub), lambda: _koda_spares(job)):
+        try: pool += grab()   # as legal_gate.fill_empty, plus Koda's generated pictures that came after their beat was filled
         except Exception: pass
     pool = [it for it in pool if sv._dest(it, pub) not in used and (Path(it["root"]) / it["src"]).is_file() and _long_enough(it, secs)]
     if not pool: return None
@@ -86,7 +96,8 @@ def repair(job, cfg, log=print, stop=lambda: False):
     smoke = dict(st.get("smoke_open") or {})
     if not cfg.get("smoke_repair_on", True) or not smoke: return smoke
     deadline = time.monotonic() + float(cfg.get("smoke_repair_budget_s", 600))
-    cap = int(cfg.get("smoke_repair_max", 6))
+    from . import limits
+    cap = limits.cap(cfg, "smoke_repair_max")   # owner 2026-12-16: None = every flagged beat; the time budget stays
     before = st.get("edit_target")
     for name, flagged in sorted(smoke.items(), key=lambda kv: "short" not in kv[0].lower()):   # the Short first (Grok 12-16)
         if stop() or time.monotonic() > deadline:

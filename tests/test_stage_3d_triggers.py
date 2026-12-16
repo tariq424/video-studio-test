@@ -36,7 +36,7 @@ def test_render_sequence_writes_one_style_per_sentence(tmp_path, monkeypatch):
         class R: returncode = 0; stdout = ""; stderr = ""
         return R()
 
-    monkeypatch.setattr(stage_rung.subprocess, "run", fake_run)
+    monkeypatch.setattr(stage_rung.procs, "run_tree", fake_run)   # 2026-12-16: renders kill their whole tree at the deadline
     sc = {"look": "glass", "kicker": "", "title": "", "line": "", "camera": "dolly",
           "objects": [{"kind": "box", "label": "", "color": "", "at": [0, 0], "size": "m", "enter": 0.3, "motion": "rise"}]}
     parts = [("A.", 0.0, 4.0), ("B.", 4.0, 9.0), ("C.", 9.0, 12.0)]

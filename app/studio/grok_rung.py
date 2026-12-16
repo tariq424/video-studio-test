@@ -179,9 +179,10 @@ def make(cfg, job, bid, prompt, work, log, W=W, H=H, seed=None, premade_only=Fal
     if not mediaroutes.available(cfg):
         return None, None, "no media-route profiles (grok is not set up)"
     fit_mp4, fit_jpg, ref = work / "grok_fit.mp4", work / "grok_fit.jpg", work / "grok_ref.jpg"
-    cap, why, t0 = int(cfg.get("grok_clips_max", 12)), [], time.time()
-    want_clip = clips_made(job) < cap and "r16" not in mediaroutes._down
-    if not want_clip and clips_made(job) >= cap: why.append(f"{cap} Grok clips already in this video")
+    from . import limits
+    cap, why, t0 = limits.cap(cfg, "grok_clips_max"), [], time.time()   # owner 2026-12-16: None = no cap
+    want_clip = (cap is None or clips_made(job) < cap) and "r16" not in mediaroutes._down
+    if cap is not None and clips_made(job) >= cap: why.append(f"{cap} Grok clips already in this video")
     seed = Path(seed) if seed and Path(seed).is_file() else None
     if seed and "r15" not in mediaroutes._down:   # a NEW shot of the same subject and look, then animated
         raw = work / "grok_raw.jpg"
@@ -226,7 +227,7 @@ def prebake(cfg, job, items, log, stop=lambda: False, W=W, H=H, plan_file="grok_
         log("Grok prebake: skipped (no media-route profiles)"); return {}
     budget = float(cfg.get("grok_prebake_max_min", 10)) * 60
     t0, out, last, plan = time.time(), {}, {}, {}
-    log(f"Grok prebake: {len(items)} beat(s), before the walk (clips up to {cfg.get('grok_clips_max', 12)}, then stills)")
+    log(f"Grok prebake: {len(items)} beat(s), before the walk (clips: {cfg.get('grok_clips_max') if cfg.get('grok_clips_max') is not None else 'no cap'})")
     for it in items:
         if stop(): break
         if time.time() - t0 > budget:

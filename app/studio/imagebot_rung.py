@@ -173,8 +173,9 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
     fit = work / FIT
     if fit.is_file() and fit.stat().st_size > 5000:
         return fit, "ImageBot picture (made earlier for this beat)"
-    cap = int(cfg.get("imagebot_max", 12))
-    if made(job) >= cap:
+    from . import limits
+    cap = limits.cap(cfg, "imagebot_max")   # owner 2026-12-16: no count caps (None); per-try timeouts stay
+    if cap is not None and made(job) >= cap:
         return None, f"{cap} ImageBot pictures already in this video (imagebot_max)"
     bad = usable(shot)
     if bad:
@@ -276,10 +277,11 @@ def make_clip(cfg, job, bid, shot, log, W=1920, H=1080, seed=None, people=(), st
 def clip_pass(cfg, job, items, log, stop=lambda: False, sleep=time.sleep):
     """items [{"id", "shot", "seed"?, "people"?}] in order. Makes up to imagebot_clips_max clips; ends at the first refusal,
     limit or timeout (Grok can throttle at any time), at the time budget, or on stop(). -> {bid: path}."""
-    cap = int(cfg.get("imagebot_clips_max", 3)); budget = float(cfg.get("imagebot_clip_budget_min", 30)) * 60
+    from . import limits
+    cap = limits.cap(cfg, "imagebot_clips_max"); budget = float(cfg.get("imagebot_clip_budget_min", 30)) * 60
     t0, out, refused = time.time(), {}, 0
     for it in items:
-        if stop() or clips_made(job) >= cap or time.time() - t0 > budget: break
+        if stop() or (cap is not None and clips_made(job) >= cap) or time.time() - t0 > budget: break
         if ready_clip(job, it["id"]): continue
         for _ in range(20):   # a beat is using ImageBot for a still: wait for it (the pass is in the background)
             clip, why = make_clip(cfg, job, it["id"], it["shot"], log, seed=it.get("seed"), people=it.get("people") or (),
@@ -287,7 +289,7 @@ def clip_pass(cfg, job, items, log, stop=lambda: False, sleep=time.sleep):
             if clip or "busy" not in str(why) or stop(): break
             sleep(15)
         if clip:
-            out[it["id"]] = clip; log(f"  {it['id']}: ImageBot clip ready ({why}; {clips_made(job)} of {cap} this video)")
+            out[it["id"]] = clip; log(f"  {it['id']}: ImageBot clip ready ({why}; {clips_made(job)}{'' if cap is None else f' of {cap}'} this video)")
             continue
         log(f"  {it['id']}: imagebot clip: {why}")
         if usable(it["shot"]): continue   # this beat had nothing to draw; the next one may
@@ -307,7 +309,7 @@ def start_clips(cfg, job, items, log, stop=lambda: False):
     import os
     if os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_allow_in_tests"):
         return None
-    log(f"ImageBot clips: up to {cfg.get('imagebot_clips_max', 3)} in the background for {len(items)} candidate beat(s)")
+    log(f"ImageBot clips: {'no cap' if limits.cap(cfg, 'imagebot_clips_max') is None else 'up to ' + str(limits.cap(cfg, 'imagebot_clips_max'))} in the background for {len(items)} candidate beat(s)")
     t = threading.Thread(target=clip_pass, args=(cfg, job, items, log, stop), daemon=True, name="imagebot-clips")
     t.start()
     return t

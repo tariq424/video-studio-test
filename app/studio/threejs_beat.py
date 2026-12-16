@@ -8,6 +8,7 @@ It sits just before the card in both ladders - a beat no picture rung could show
 Styles are FROZEN by version: STYLES maps a style name to its Remotion composition and its version tag; a change to a style's
 look means a new version (and the owner's approval), never an edit in place.
 """
+from . import procs
 import json, subprocess, time
 from pathlib import Path
 
@@ -74,7 +75,7 @@ def render(spec, secs, w, h, out, log=print, style="diorama"):
            "--concurrency=4", "--log=error"]
     t0 = time.time()
     try:
-        p = subprocess.run(cmd, cwd=short._ensure_remotion(log), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        p = procs.run_tree(cmd, cwd=short._ensure_remotion(log), capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=TIME_CAP)
     except subprocess.TimeoutExpired:
         out.unlink(missing_ok=True)

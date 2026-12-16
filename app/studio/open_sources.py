@@ -82,7 +82,9 @@ def asks(cfg, job, beats, log=print, kind="explainer", facts=None):
         except Exception: facts = {}
     ftxt = (facts if isinstance(facts, str) else json.dumps(facts, ensure_ascii=False))[:5000] if facts else "(none recorded: use only what the narration says)"
     btxt = "\n".join(f"{b}: {str(t)[:260]}" for b, t in beats)[:14000]
-    n = int(cfg.get("open_sources_max_asks", 24))
+    from . import limits
+    n = limits.cap(cfg, "open_sources_max_asks")   # owner 2026-12-16: no count cap -> up to one ask per beat
+    if n is None: n = max(24, len(beats))
     def chk(j):
         if not isinstance(j.get("items"), list): raise ValueError("items must be a list")
     with LLM(cfg, log, lambda: False) as llm:

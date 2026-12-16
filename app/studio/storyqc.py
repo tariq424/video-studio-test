@@ -92,7 +92,8 @@ def check(mp4, cfg, job_dir, log=print, vert=True, stop=lambda: False, only=None
         sh = shots(tl, plan)
         story_all = " ".join(dict.fromkeys(x["vo"] for x in sh))[:600]
         if only: sh = [x for x in sh if any(x["a"] < b - 0.05 and x["b"] > a + 0.05 for a, b in only)]
-        sh = sh[:int(cfg.get("story_qc_max_shots", 40))]
+        from . import limits
+        sh = sh[:limits.cap(cfg, "story_qc_max_shots")]   # None = every shot (owner 2026-12-16)
         if not sh: log("  story QC: no timeline for this video; skipped"); return []
         story = story_all   # the whole video's story, also when only a few shots are checked
         work = job_dir / "qc" / "story"; work.mkdir(parents=True, exist_ok=True)

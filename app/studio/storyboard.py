@@ -155,7 +155,7 @@ def plan(cfg, sd, sec, story, log=print, max_shots=None):
     from . import tts, people
     sec = people.with_people(sec, sd)
     prof = style_profile(cfg, sd, log)
-    parts = pieces(sec.get("vo", ""), tts.wpm(cfg))[: int(max_shots or cfg.get("storyboard_max_shots", 6))]
+    parts = pieces(sec.get("vo", ""), tts.wpm(cfg))[: (int(max_shots) if max_shots else __import__("studio.limits", fromlist=["cap"]).cap(cfg, "storyboard_max_shots"))]
     if len(parts) < 2: raise ValueError("narration too short to split")
     p = {"style": prof, "shots": write_prompts(cfg, sec, parts, prof, story, log), "status": "planned"}
     (_dir(sd) / f"{sec['id']}.json").write_text(json.dumps(p, indent=1, ensure_ascii=False), encoding="utf-8")

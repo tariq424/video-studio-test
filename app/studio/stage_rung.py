@@ -20,6 +20,7 @@ import json
 import re
 import shutil
 import subprocess
+from . import procs
 import time
 from pathlib import Path
 
@@ -43,6 +44,28 @@ FALLBACK_TEMPLATE = "paper-beat"
 COLORS = ["ink", "red", "green", "dgreen", "sun", "orange", "teal", "brick", "cream", "blue", "brown", "burlap", "grey", "purple"]
 BACKDROPS = ["plain", "field", "tiles", "sky", "grid"]
 
+
+
+import threading as _sthreading
+import contextlib as _ctx
+_SLOTS = {"n": 0, "sem": None}
+_SLOTS_LOCK = _sthreading.Lock()
+
+
+@_ctx.contextmanager
+def _stage_slot(cfg, slot=""):
+    """One of stage_parallel (2) concurrent STAGE renders; waits at most stage_slot_wait_s (5) for one, then gives up."""
+    n = max(1, int((cfg or {}).get("stage_parallel", 2)))
+    with _SLOTS_LOCK:
+        if _SLOTS["sem"] is None or _SLOTS["n"] != n:
+            _SLOTS["sem"], _SLOTS["n"] = _sthreading.BoundedSemaphore(n), n
+        sem = _SLOTS["sem"]
+    if not sem.acquire(timeout=float((cfg or {}).get("stage_slot_wait_s", 5))):
+        raise RuntimeError(f"STAGE busy: {n} render(s) already running; next rung")
+    try:
+        yield
+    finally:
+        sem.release()
 
 def template_for(style):
     t = CARDS.get(style, {}).get("template", FALLBACK_TEMPLATE)
@@ -327,17 +350,18 @@ def render(cfg, prompt, narration, out_mp4, width=1920, height=1080, duration=6.
         (wd / f"{slug}.json").write_text(json.dumps(content, indent=1, ensure_ascii=False), encoding="utf-8")   # kept for review
         gen.write_text(src, encoding="utf-8")
         timeout = int(cfg.get("stage_timeout_s", 600))
-        from . import gpu_lock
-        with gpu_lock.holder(f"STAGE scene {slot}"):
+        # owner 2026-12-16: STAGE renders 2-3 at a time (stage_parallel), never waits on the GPU lock, and a render that runs
+        # past its deadline is killed with its whole process tree (procs.run_tree). No free slot -> this try is skipped.
+        with _stage_slot(cfg, slot):
             # picture check first: two stills (mid-beat, end) must draw something before the full render is spent
             sd = wd / f"{slug}_stills"
-            r = subprocess.run([node, "tools/render.mjs", *page, "--style", slug, "--stills", f"{duration * 0.5:.2f},{duration - 0.3:.2f}",
+            r = procs.run_tree([node, "tools/render.mjs", *page, "--style", slug, "--stills", f"{duration * 0.5:.2f},{duration - 0.3:.2f}",
                                 "--out", str(sd)], cwd=str(KIT), capture_output=True, text=True, timeout=min(180, timeout))
             stills = sorted(sd.glob("*.jpg")) if sd.exists() else []
             if (r.returncode != 0 or len(stills) < 2) and not (r.stdout or "").strip() and not (r.stderr or "").strip():
                 log(f"  {slot}: the STAGE renderer quit with no output; one retry")   # a clash with a render still shutting down
                 time.sleep(3)
-                r = subprocess.run([node, "tools/render.mjs", *page, "--style", slug, "--stills", f"{duration * 0.5:.2f},{duration - 0.3:.2f}",
+                r = procs.run_tree([node, "tools/render.mjs", *page, "--style", slug, "--stills", f"{duration * 0.5:.2f},{duration - 0.3:.2f}",
                                     "--out", str(sd)], cwd=str(KIT), capture_output=True, text=True, timeout=min(180, timeout))
                 stills = sorted(sd.glob("*.jpg")) if sd.exists() else []
             if r.returncode != 0 or len(stills) < 2:
@@ -349,14 +373,14 @@ def render(cfg, prompt, narration, out_mp4, width=1920, height=1080, duration=6.
                 raise subprocess.TimeoutExpired("render.mjs", timeout)
             vcmd = [node, "tools/render.mjs", *page, "--style", slug, "--video", str(out_mp4.resolve()),
                     "--samples", str(int(cfg.get("stage_samples", 24)))]
-            r = subprocess.run(vcmd, cwd=str(KIT), capture_output=True, text=True, timeout=left)
+            r = procs.run_tree(vcmd, cwd=str(KIT), capture_output=True, text=True, timeout=left)
             if (r.returncode != 0 or not out_mp4.exists()) and not (r.stdout or "").strip() and not (r.stderr or "").strip() \
                     and timeout - (time.time() - t0) > 60:
                 # 2026-12-11 "render failed:" with nothing after it: the renderer quit silently, like the stills step
                 # above (a clash with a render still shutting down). One retry before the next rung.
                 log(f"  {slot}: the STAGE renderer quit with no output (exit {r.returncode}); one retry")
                 time.sleep(3)
-                r = subprocess.run(vcmd, cwd=str(KIT), capture_output=True, text=True, timeout=timeout - (time.time() - t0))
+                r = procs.run_tree(vcmd, cwd=str(KIT), capture_output=True, text=True, timeout=timeout - (time.time() - t0))
         if r.returncode != 0 or not out_mp4.exists():
             raise RuntimeError("render failed: " + (" ".join(((r.stdout or "") + (r.stderr or "")).split()[-30:])[:240]
                                                     or f"the renderer quit with exit code {r.returncode} and no output"))
@@ -468,7 +492,7 @@ def render_plate(cfg, image, out_mp4, width=1920, height=1080, duration=6.0, mov
         gen = KIT / "atlas" / "styles" / f"{slug}.js"
         gen.write_text("window.STAGE_CONTENT = " + json.dumps(content) + ";" + chr(10) + (KIT / "templates" / "plate-atlas.js").read_text(encoding="utf-8"),
                        encoding="utf-8")
-        r = subprocess.run([node, "tools/render.mjs", "--page", "atlas/player.html", "--w", str(int(width)), "--h", str(int(height)),
+        r = procs.run_tree([node, "tools/render.mjs", "--page", "atlas/player.html", "--w", str(int(width)), "--h", str(int(height)),
                             "--style", slug, "--video", str(out_mp4.resolve()), "--samples", "1"],
                            cwd=str(KIT), capture_output=True, text=True, timeout=_plate_timeout(cfg, duration))
         if r.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size < 10000:
@@ -591,7 +615,7 @@ def render_sequence(cfg, parts, out_mp4, width=1920, height=1080, look=None, tit
         gen = KIT / "atlas" / "styles" / f"{slug}.js"; gens.append(gen)
         gen.write_text("\n".join(src), encoding="utf-8")
         out_mp4 = Path(out_mp4)
-        r = subprocess.run([node, "tools/render.mjs", "--page", "atlas/player.html", "--w", str(int(width)), "--h", str(int(height)),
+        r = procs.run_tree([node, "tools/render.mjs", "--page", "atlas/player.html", "--w", str(int(width)), "--h", str(int(height)),
                             "--style", slug, "--video", str(out_mp4.resolve()), "--samples", str(int(cfg.get("stage_samples", 24)))],
                            cwd=str(KIT), capture_output=True, text=True, timeout=int(cfg.get("stage_sequence_timeout_s", 1800)))
         if r.returncode != 0 or not out_mp4.exists():

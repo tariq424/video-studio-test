@@ -93,7 +93,7 @@ def test_no_rung_passes_gives_the_card(tmp_path, monkeypatch):
 
 def test_gallery_rung_only_for_gallery_beats():
     assert "gallery" not in conveyor.chain({}, {})
-    assert conveyor.chain({}, {"gallery": ["a", "b", "c"]})[:3] == ["source", "gallery", "flow"]
+    assert conveyor.chain({}, {"gallery": ["a", "b", "c"]})[:3] == ["source", "stock", "gallery"]   # owner 2026-12-16 order
 
 
 def test_broll_is_a_file_check(tmp_path):
@@ -316,7 +316,7 @@ def test_thin_keeps_about_one_picture_per_22_seconds():
 def test_chain_follows_the_look():
     made = conveyor.chain({}, {"look": "made"})
     spec = conveyor.chain({}, {"look": "specific", "subject": "Mount Fuji"})
-    assert made.index("flow") < made.index("stock") and "stock_similar" not in made
+    assert made.index("stock") < made.index("flow") and "stock_similar" not in made   # 2026-12-16: Flow is background-only, late
     assert spec.index("stock") < spec.index("flow") and "stock_similar" not in spec
     assert conveyor.look_of({"look": "stock"}) == "made" and conveyor.look_of({"look": "specific"}) == "made"   # no subject
 
@@ -390,8 +390,10 @@ def test_flow_picture_becomes_a_seed_scene_or_a_camera_move(tmp_path, monkeypatc
 
 def test_made_chain_has_makers_and_stage_before_the_card():
     made = conveyor.chain({}, {"look": "made"})
-    # Grok Bot review 2026-12-15 (owner: use the STAGE rungs much more): STAGE right after the makers, before Koda and stock
-    assert made.index("flow") < made.index("makers") < made.index("stage") < made.index("koda") < made.index("stock")
+    # owner 2026-12-16: source, stock, gallery, makers, stage, flow, stylized (no Koda stock on made beats)
+    assert made == ["source", "stock", "gallery", "makers", "stage", "flow", "stylized"] or made[:1] == ["source"]
+    assert made.index("stock") < made.index("makers") < made.index("stage") < made.index("flow") < made.index("stylized")
+    assert "koda" not in made
     assert conveyor.NAMES["makers"] and conveyor.CAPS["makers"] == "conveyor_makers_secs"
 
 

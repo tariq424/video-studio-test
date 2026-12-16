@@ -51,22 +51,24 @@ DEFAULTS = {
     "meta_chain_on": True,            # rung 3a: source snapshot -> Copilot describes -> Meta image -> Meta animates it (never a known person)
     "meta_chain_named_people": True,  # the snapshot -> Meta chain may run on beats about named public figures (clip tagged GENERATED;
                                       # the Publisher declares YouTube "Altered content"). False = skip those beats (old behaviour)
-    "meta_chain_max_per_video": 3,    # snapshot -> Meta clips per output (~6 min each)
-    "meta_video_max_per_video": 10,   # Meta video clips per output (owner 2026-12-01: raised from 3; counted over the whole video)
+    "meta_chain_max_per_video": None,    # snapshot -> Meta clips per output (~6 min each)
+    "meta_video_max_per_video": None,   # Meta video clips per output (owner 2026-12-01: raised from 3; counted over the whole video)
     "grok_video_on": True,            # rung 5b: grok.com Imagine video (owner's account, free) after Meta, before Flow
-    "grok_video_max_per_video": 4,    # Grok video clips per output
+    "grok_video_max_per_video": None,    # Grok video clips per output
     "video_seed_required": True,      # owner 2026-12-01: the video rung animates a seed picture (the beat's Flow picture), never text
     "grok_rung_on": True,             # 2026-12-06 owner: Grok clip (else still) right after the Flow batch, before stock (grok_rung.py)
-    "grok_clips_max": 12,
+    "grok_clips_max": None,
     "imagebot_enabled": True,         # owner 2026-12-15: Grok Bot's ImageBot still right after the grok rung (imagebot_rung.py)
-    "imagebot_max": 12,               # ImageBot pictures per video (like grok_clips_max)
+    "imagebot_max": None,               # ImageBot pictures per video (like grok_clips_max)
     "imagebot_video_on": False,       # owner 2026-12-15: ImageBot clips in the background (imagebot_rung.clip_pass); off until the real test clip
-    "imagebot_clips_max": 3,          # clips per video; first refusal / limit / timeout ends the pass (Grok can throttle any time)
+    "imagebot_clips_max": None,          # clips per video; first refusal / limit / timeout ends the pass (Grok can throttle any time)
     "imagebot_clip_timeout": 600,     # one clip (Grok said 5-10 min); no resolution is asked for, ours upscales
     "imagebot_clip_budget_min": 30,   # the whole background pass
     "imagebot_timeout": 180,          # hard limit per picture; a beat never waits longer (an "Allow once" click may be pending)             # Grok clips per explainer; Grok stills after that
+    "stage_parallel": 2,               # owner 2026-12-16: STAGE renders at once (2-3); no GPU-lock wait, tree killed at the deadline
+    "stage_slot_wait_s": 5,            # a STAGE try with no free slot after this long is skipped (beats never wait)
     "smoke_repair_on": True,          # 2026-12-16: smoke-flagged picture bugs re-spliced from media on disk (smoke_repair.py)
-    "smoke_repair_max": 6,            # beats per video
+    "smoke_repair_max": None,            # beats per video
     "smoke_repair_budget_s": 600,     # whole repair pass, all videos
     "voicestudio_num_step": 10,   # owner 2026-12-12 chose 10: same paragraph 84 s at 16 steps (4.3x real time) -> 43 s (2.3x)
     "grok_clip_timeout": 180,   # owner 2026-12-12: every clip that came back took <= 139 s (12-10..12-12); 300 s waits were dead time
@@ -78,7 +80,7 @@ DEFAULTS = {
     "stock_budget_min": 8,            # 2026-12-06: minutes the stock rung may search per job (and it stops early when it finds little)
     "video_rung_timeout": 180,        # one attempt per beat on one service, then the next rung
     "asset_bible_on": True,           # owner 2026-12-01: pre-production reference pictures of recurring entities (one Flow message)
-    "asset_bible_max": 8,
+    "asset_bible_max": None,
     "asset_bible_max_uses": 3,        # times one reference picture may be a beat's picture (variety)
     "animate_flow_pictures": True,    # a Flow batch picture gets ONE seeded Meta/Grok try; a miss keeps its camera move
     "meta_video_on": True,            # rung 5a: meta.ai video (free) for a beat nothing above filled, before Flow
@@ -150,15 +152,16 @@ DEFAULTS = {
     "conveyor_rung_secs": 120, "conveyor_min_motion": 0.35,
     # owner 2026-12-13: made pictures by default, real media only for specific subjects; fewer, longer pictures; one look per video
     "conveyor_beat_secs": 22,          # about one picture beat per this many seconds of narration (0 = keep the script's beats)
-    "conveyor_flow_wait_secs": 900,    # the belt waits this long for the Flow batch before walking the made beats
+    "conveyor_flow_wait_secs": 0,      # owner 2026-12-16: Flow runs in the background only - a made beat never waits for it (was 900)
     "conveyor_bible": True,            # recurring people / places / objects as reference sheets first (one Flow message)
-    "conveyor_bible_max": 6,
+    "conveyor_bible_max": None,
     "conveyor_makers_secs": 300,       # the shared picture ladder (Grok, Bing, ChatGPT, Unreal, Cloudflare ...) as one conveyor rung
     "conveyor_seed_scene_share": 0.67, # share of single pictures rendered as a Three.js seed scene (the rest: a rigid camera move)
-    "conveyor_gallery_max": 6,      # beats a video that get a 3D scene-library template (carousel / curved wall / screen grid)
+    "conveyor_gallery_max": None,      # beats a video that get a 3D scene-library template (carousel / curved wall / screen grid)
     "conveyor_pool_wait_secs": 300,
     "scene_lib_max_secs": 24,
-    "koda_max_per_job": 12,   # owner 2026-12-10: "dont send zillions of stock requests to koda"
+    "koda_max_per_job": 12,   # 2026-12-16: Koda image GENERATION per job (her only limit)
+    "koda_stock_max": None,   # 2026-12-16: Koda stock asks - no cap (owner: only image generation is limited)
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures
     "web_stock": True,   # owner 2026-12-10: stock clips found by a private-window search engine query (web_stock.py), then the APIs             # owner 2026-12-10: beat changes zoom / whip / rotate / flash / slide in over the old shot
@@ -195,7 +198,7 @@ DEFAULTS = {
     "music_in_smoke": False,          # smoke-test Shorts get music (and breathers) too
     "music_generate": True, "music_generate_per_day": 0,   # a new Gemini track when no library track fits the mood (0 = no daily cap)
     "story_qc_on": True,              # QC: every background shot of the finished video checked against the narration (another country, flag, unrelated)
-    "story_qc_max_shots": 40,
+    "story_qc_max_shots": None,
     "short_never_over_3min": True,    # owner 2026-12-06: a built Short over 3:00 loses its breathers, then beats (short.length_cut), until it fits
     "short_fit_3min": False,          # True = drop beats / speed up so a Short stays under 3:00; False = a long Short just runs long
     "story_subject_guard": True,
@@ -218,7 +221,7 @@ DEFAULTS = {
     "cloud_on": True,                 # visual ladder: cloud stills before WanGP (only if a provider is listed below)
     "cloud_providers": [],            # provider names from cloudgen.PROVIDERS, tried in order; [] = none (straight to WanGP)
     "cloud_timeout": 60,              # seconds per provider attempt
-    "cloud_max_per_job": 8,           # cap on cloud attempts per video (expected use: 2-5)
+    "cloud_max_per_job": None,           # cap on cloud attempts per video (expected use: 2-5)
     "video_model": "ltx2_distilled",
     "channel_name": "",
     "smoke_source": "https://youtu.be/xcQ7MhOMLrg",   # "smoke test" with no link: this video (its transcript is cached, so YouTube isn't contacted)
@@ -250,7 +253,7 @@ DEFAULTS = {
     # -> 6 physics module (SIMULATION) -> 7 CapCut (CAPCUT) -> 8 parallax -> 9 illustration / silhouette -> 10 headline card.
     # The 3D reconstruction rung (incl. the generic "object" spinning top) is not part of v2.
     "storyboard_rung": False,         # Shorts rung 3 in storyboard mode (storyboard.py): beats with no stock / source clip that need 2+ pictures
-    "storyboard_max_shots": 6,        # pictures per storyboarded beat (one per ~4 s of narration)
+    "storyboard_max_shots": None,        # pictures per storyboarded beat (one per ~4 s of narration)
     "voice_by_subject": True,         # Kokoro narrator picked per job to suit the subject (tts.VOICE_MENU)
     "ladder_v2": True,                # owner, 2026-11-29: ON everywhere. master switch for the v2 order (Shorts: short.do_fallback; explainers: render.do_stills / do_motion)
     "graphics_secs": 8,               # length of a rendered GRAPHICS clip (6-10 s)
@@ -271,10 +274,10 @@ DEFAULTS = {
     "legal_third_party_share": 0.15, # most of a video's runtime third-party clips may fill (the rest PD / CC / stock / own)
     "gphotos_backup": False,       # owner 2026-12-07: "please don't back up to google photos ever" (cloud_backup.py; was on since 2026-11-09)
     "open_fill_on": True,          # owner 2026-12-08: round 2 - after the walk, one ask (the owner's Gemini sentence) per video; licence-checked PD / CC media spliced IN BETWEEN the shots (open_fill.py)
-    "open_fill_max": 16,           # scenes asked about per video (two per beat at most)
+    "open_fill_max": None,           # scenes asked about per video (two per beat at most)
     "open_sources_on": True,       # owner 2026-12-07: the plan asks Gemini (else DeepSeek web search) for PD / CC media per beat; licence checked at the source; the rungs use them first (open_sources.py)
     "open_sources_per_day": 10,    # Gemini asks a day (one per video)
-    "open_sources_max_asks": 24,   # targeted asks per video
+    "open_sources_max_asks": None,   # targeted asks per video
     "postmortem_on": True,      # owner 2026-12-07: failed rungs are logged; when idle, postmortem.py builds the live RUNG_GUIDELINES.md
     "postmortem_demote": True,  # rungs failing most of the time in recent jobs move down the ladder (postmortem.apply)
     "dvids_on": True,      # owner 2026-12-09: DVIDS on (its key is in the .env); public-domain faces allowed - no key: it returns nothing

@@ -260,7 +260,8 @@ def prefetch(cfg, job, items, kind="explainer", log=print, gemini=None, resolve=
             if isinstance(old, dict) and "plan" in old:
                 log("Round 2 (open media): already gathered in the plan (kept)"); return sum(1 for r in old["plan"] if r.get("item"))
         except (OSError, ValueError): pass
-        sc = plan_scenes(items, int(cfg.get("open_fill_max", 16) or 16))
+        from . import limits
+        sc = plan_scenes(items, limits.cap(cfg, "open_fill_max") if limits.cap(cfg, "open_fill_max") is not None else 10 ** 6)
         if not sc: return 0
         t0 = time.time()
         got = _gather(cfg, job, sc, pub, kind == "short", log, gemini, resolve, key=lambda s: s["id"])
@@ -323,7 +324,9 @@ def _fill(cfg, job, data, pub, kind, log, gemini, resolve):
     try: cache = json.loads(cache_f.read_text(encoding="utf-8"))
     except (OSError, ValueError): cache = None
     planned = isinstance(cache, dict) and "plan" in cache
-    sc = scenes(data, 0, 99) if planned else scenes(data, int(cfg.get("open_fill_max", 16) or 16))   # planned: every shot can meet its slot's row
+    from . import limits
+    _cap = limits.cap(cfg, "open_fill_max")
+    sc = scenes(data, 0, 99) if planned else scenes(data, 10 ** 6 if _cap is None else _cap)   # planned: every shot can meet its slot's row
     if not sc and cache is None: return 0
     t0 = time.time()
     if planned:   # gathered in the plan: only what is on disk is spliced in (no fetching)

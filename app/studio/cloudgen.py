@@ -69,8 +69,9 @@ def generate(cfg, prompt, out, aspect, log, tag="cloud", job=None):
     if not cfg.get("cloud_on", True): return {"ok": False, "provider": None, "why": "cloud stills off", "tries": []}
     provs = providers_of(cfg)
     if not provs: return {"ok": False, "provider": None, "why": "no cloud provider configured", "tries": []}
-    cap = int(cfg.get("cloud_max_per_job", 8))
-    if job is not None and _count(job) >= cap:
+    from . import limits
+    cap = limits.cap(cfg, "cloud_max_per_job")   # owner 2026-12-16: None = no cap
+    if cap is not None and job is not None and _count(job) >= cap:
         return {"ok": False, "provider": None, "why": f"per-video cap of {cap} cloud attempts reached", "tries": []}
     timeout = int(cfg.get("cloud_timeout", 60)); text = prompt_text(prompt, aspect); tries = []; res = None; t0 = time.time()
     for name in provs:

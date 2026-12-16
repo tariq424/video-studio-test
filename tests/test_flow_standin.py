@@ -38,7 +38,8 @@ def test_undelivered_flow_shot_takes_its_standin(tmp_path, monkeypatch):
     monkeypatch.setitem(conveyor._RUN, str(d), _st({"b1"}))   # Flow still running
     _fake_media(monkeypatch)
     t0 = time.time()
-    out, why = conveyor._r_flow(_ctx(d, tmp_path))
+    c = _ctx(d, tmp_path); c["cfg"] = dict(c["cfg"], flow_standins=True)   # 2026-12-16: stand-ins only when switched on
+    out, why = conveyor._r_flow(c)
     assert out and "STAGE stand-in" in why and time.time() - t0 < 2, "no wait for Flow once the stand-in is ready"
 
 
@@ -51,7 +52,7 @@ def test_no_standin_draws_stage_now_once(tmp_path, monkeypatch):
     def render(cfg, shot, vo, out, *a, **k):
         calls.append(1); Path(out).write_bytes(b"y" * 5000); return out
     monkeypatch.setattr(stage_rung, "render", render)
-    c = _ctx(d, tmp_path)
+    c = _ctx(d, tmp_path); c["cfg"] = dict(c["cfg"], flow_standins=True)
     out, why = conveyor._r_flow(c)
     assert out and "STAGE atlas scene" in why and calls == [1]
     out2, why2 = conveyor._r_stage(c)   # the chain's own STAGE rung later: not drawn twice

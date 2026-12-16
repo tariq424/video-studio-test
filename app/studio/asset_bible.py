@@ -215,7 +215,9 @@ def build(cfg, job, plan, log=print, stop=lambda: False):
     from . import story_facts, flow_batch
     from .llm import LLM
     facts = story_facts.line(cfg, job, log) or "(none)"
-    n = int(cfg.get("asset_bible_max", 8))
+    from . import limits
+    n = limits.cap(cfg, "asset_bible_max")   # owner 2026-12-16: no count cap -> as many as the story has (one per beat at most)
+    if n is None: n = max(8, len(beats))
     ask = ASK.format(n=n, facts=facts[:3000], beats="\n".join(f"[{b}] {vo}" for b, vo in beats)[:24000])
     try:
         with LLM(cfg, log, stop) as llm:

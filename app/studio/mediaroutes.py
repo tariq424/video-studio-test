@@ -140,8 +140,9 @@ def chain_rung(cfg, sd, sec, key, log, snapshot, aspect="16:9", ents=()):
     d = Path(sd) / "chain"; d.mkdir(parents=True, exist_ok=True)
     vid, img, txt = d / f"{key}.mp4", d / f"{key}.jpg", d / f"{key}.prompt.txt"
     if media.ok(vid) and img.is_file(): return {"video": vid, "image": img, "prompt": txt.read_text(encoding="utf-8") if txt.is_file() else ""}
-    cap = int(cfg.get("meta_chain_max_per_video", 3))   # ~6 min each: a story with little public footage must not add an hour
-    if len([x for x in d.glob("*.mp4") if media.ok(x)]) >= cap:
+    from . import limits
+    cap = limits.cap(cfg, "meta_chain_max_per_video")   # owner 2026-12-16: no count cap (None); the per-try timeout stays
+    if cap is not None and len([x for x in d.glob("*.mp4") if media.ok(x)]) >= cap:
         log(f"  chain: {cap} snapshot clip(s) already made for this video; next rung"); return None
     from . import people
     people.learn_look(cfg, sd, sec, snapshot, list(ents or []), log)   # before any prompt: the person's look from this real frame
@@ -268,13 +269,14 @@ def video_rung(cfg, sd, sec, key, log, aspect="16:9", image=None):
     # so it never reached two. It is per job now; and a Meta answer takes 62-70 s, so 120 s is enough
     limit = int(cfg.get("video_rung_timeout", 120))
     jk = _job_key(d)
-    for route, name, on, cap in (("r7", "meta", "meta_video_on", int(cfg.get("meta_video_max_per_video", 3))),
-                                 ("r16", "grok", "grok_video_on", int(cfg.get("grok_video_max_per_video", 4)))):
+    from . import limits
+    for route, name, on, cap in (("r7", "meta", "meta_video_on", limits.cap(cfg, "meta_video_max_per_video")),
+                                 ("r16", "grok", "grok_video_on", limits.cap(cfg, "grok_video_max_per_video"))):
         out = d / f"{key}_{name}.mp4"
         if media.ok(out): return out, f"GENERATED · {name.upper()}", f"{name} video"
         if not cfg.get(on, True) or not available(cfg, route): continue
         if _vfails.get((jk, route), 0) >= 2: continue
-        if _made_in_video(d, name) >= cap: continue
+        if cap is not None and _made_in_video(d, name) >= cap: continue
         desc = (sec.get("vo") or sec.get("narration") or "") if isinstance(sec, dict) else str(sec or "")
         t0 = time.time()
         r = run(cfg, route, desc[:600], aspect, out, log, image=seed, timeout=limit)
@@ -293,17 +295,18 @@ def _video_rung_text(cfg, sd, sec, key, log, aspect="16:9"):
     from .flow import visual_prompt
     d = Path(sd) / "flow"; d.mkdir(parents=True, exist_ok=True)
     prompt = None
-    meta_cap = int(cfg.get("meta_video_max_per_video", 3))
+    from . import limits
+    meta_cap = limits.cap(cfg, "meta_video_max_per_video")
     meta_made = len([x for x in d.glob("*_meta.mp4") if media.ok(x)])
-    if cfg.get("meta_video_on", True) and available(cfg, "r7") and (meta_made < meta_cap or media.ok(d / f"{key}_meta.mp4")):
+    if cfg.get("meta_video_on", True) and available(cfg, "r7") and (meta_cap is None or meta_made < meta_cap or media.ok(d / f"{key}_meta.mp4")):
         out = d / f"{key}_meta.mp4"
         if media.ok(out): return out, "GENERATED · META", "meta video"
         prompt = prompt or visual_prompt(cfg, sec, log)
         r = run(cfg, "r7", prompt, aspect, out, log, timeout=600)
         if r and media.ok(out): return out, "GENERATED · META", "meta video"
-    grok_cap = int(cfg.get("grok_video_max_per_video", 4))
+    grok_cap = limits.cap(cfg, "grok_video_max_per_video")
     grok_made = len([x for x in d.glob("*_grok.mp4") if media.ok(x)])
-    if cfg.get("grok_video_on", True) and available(cfg, "r16") and (grok_made < grok_cap or media.ok(d / f"{key}_grok.mp4")):
+    if cfg.get("grok_video_on", True) and available(cfg, "r16") and (grok_cap is None or grok_made < grok_cap or media.ok(d / f"{key}_grok.mp4")):
         out = d / f"{key}_grok.mp4"   # 5b: grok.com Imagine (owner's Grok account, free; owner 2026-11-29)
         if media.ok(out): return out, "GENERATED · GROK", "grok video"
         prompt = prompt or visual_prompt(cfg, sec, log)

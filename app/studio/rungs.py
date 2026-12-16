@@ -33,10 +33,14 @@ DRAWN_FLOOR = ("studio3d", "physics", "motion", "hyperframes", "threejs", "styli
 PICTURE_RUNGS = tuple(n for n in SHARED_RUNG_NAMES if n not in DRAWN_FLOOR and n != "stock")
 
 
-def picture_walk(cfg, text, work, job_dir, width, height, secs, log, skip=(), src_mp4=None, key="slot", trail=None):
+def picture_walk(cfg, text, work, job_dir, width, height, secs, log, skip=(), src_mp4=None, key="slot", trail=None, order=None,
+                 extra=None, info=None):
     """Walk the shared picture rungs (PICTURE_RUNGS minus `skip`, which the caller already tried) for one slot, before any
     drawing. -> (clip, rung name, why) or (None, "", reasons). Every rung is isolated: a failure moves to the next one.
-    trail: a list that gets one {rung, ok, secs, why[, skipped]} per maker tried (Grok Bot review 2026-12-15: log every try)."""
+    trail: a list that gets one {rung, ok, secs, why[, skipped]} per maker tried (Grok Bot review 2026-12-15: log every try).
+    order: rung names to try first, in that order (owner 2026-12-16: the conveyor's makers order); the rest follow as usual.
+    extra: more handlers {name: fn(ctx) -> (clip, still, why)} (the conveyor's koda_image). info: gets "still" - the picture the
+    firing rung made, when it made one (so the caller can give it a Three.js move)."""
     import time
     from pathlib import Path
     from . import qc_repair
@@ -46,16 +50,18 @@ def picture_walk(cfg, text, work, job_dir, width, height, secs, log, skip=(), sr
            "work": work, "images": [], "vo": text}
     from . import rung_guard
     guard = rung_guard.for_job(job_dir)
-    handlers = dict(qc_repair.RUNGS); tried = []
-    for name in PICTURE_RUNGS:
+    handlers = dict(qc_repair.RUNGS); handlers.update(extra or {}); tried = []
+    names = [n for n in (order or ()) if n in handlers] + [n for n in PICTURE_RUNGS if n not in (order or ())]
+    for name in names:
         if name in skip or name not in handlers: continue
 
         def one(fn=handlers[name]):
             try:
-                clip, _img, why = fn(ctx)
+                clip, img, why = fn(ctx)
             except Exception as e:
                 if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
-                clip, why = None, f"error: {type(e).__name__}: {str(e)[:120]}"
+                clip, img, why = None, None, f"error: {type(e).__name__}: {str(e)[:120]}"
+            if clip and info is not None and img: info["still"] = img
             return clip, why
         t0 = time.time()
         res, off = rung_guard.run(guard, name, one, lambda r: "fired" if r[0] else ("skipped" if not_here(r[1]) else "failed"),

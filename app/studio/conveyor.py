@@ -45,8 +45,12 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # historical beat tries the stylized picture before STAGE (chain()).
 # Grok Bot review 2026-12-15 (owner: use the .js / atlas STAGE rungs much more): a made beat tries the STAGE atlas scene right
 # after the picture makers, before Koda's or the keyword stock clip.
-CHAINS = {"made": ["source", "gallery", "flow", "makers", "stage", "koda", "stock", "stylized"],
+# owner 2026-12-16 (decisions relayed by Grok Bot, confirmed "yes go"): made beats walk source, stock, gallery, makers, stage,
+# flow, stylized - Flow runs in the background only and is used when it is there; specific beats keep Koda stock right after source.
+CHAINS = {"made": ["source", "stock", "gallery", "makers", "stage", "flow", "stylized"],
           "specific": ["source", "koda", "stock", "gallery", "flow", "makers", "stage", "stylized"]}
+# owner 2026-12-16: inside makers - Cloudflare, ImageBot, Koda's generated still, Grok, the ChatGPT chain, Meta; the rest after
+MAKERS_ORDER = ("cloud", "imagebot", "koda_image", "grok", "chatgpt_chain", "meta_chain")
 NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
          "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card"}
@@ -206,7 +210,9 @@ def plan_pool(cfg, job, items, log=print, stop=lambda: False):
     if todo:
         from .llm import LLM
         facts = str(cfg.get("story_facts") or "")[:1200]
-        gmax = min(int(cfg.get("conveyor_gallery_max", 6)), max(1, round(len(items) / 9)))   # about one beat in nine, capped
+        from . import limits
+        gc = limits.cap(cfg, "conveyor_gallery_max")   # owner 2026-12-16: no count cap; the one-in-nine variety share stays
+        gmax = max(1, round(len(items) / 9)) if gc is None else min(gc, max(1, round(len(items) / 9)))
         gleft = max(0, gmax - sum(1 for r in have.values() if r.get("gallery")))
         try:
             with LLM(cfg, log, stop) as llm:
@@ -372,7 +378,7 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
             try:   # owner 2026-12-13: one look per video - the recurring people / places / objects first (one Flow message)
                 from . import flow_batch, asset_bible
                 if flow_batch.enabled(c)[0] and c.get("conveyor_bible", True):
-                    bible = asset_bible.build(dict(c, asset_bible_angles=1, asset_bible_max=int(c.get("conveyor_bible_max", 6))),
+                    bible = asset_bible.build(dict(c, asset_bible_angles=1, asset_bible_max=c.get("conveyor_bible_max")),
                                               Path(job), pc, log, stop) or {}
                     project, labels = asset_bible.flow_refs(job, bible)
             except Exception as e:
@@ -382,7 +388,7 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
             st["flow_ids"] = {b["id"] for b in fb}
             threading.Thread(target=_flow_thread, args=(c, job, fb, log, stop, st, project, len(labels) + 1 if labels else 1),
                              daemon=True).start()
-            if fb and c.get("flow_standins", True):
+            if fb and c.get("flow_standins", False):   # owner 2026-12-16: no STAGE stand-ins for Flow shots
                 import contextvars
                 st["standin_thread"] = threading.Thread(target=contextvars.copy_context().run,
                                                         args=(_standin_thread, c, job, fb, log, stop, st), daemon=True,
@@ -647,7 +653,8 @@ def _r_koda(c):
 def _flow_pic(c, fid):
     wd = c["job"] / "build" / "conveyor_flow"; p = wd / f"{fid}.jpg"
     st = _state_of(c["job"])
-    while not p.is_file() and st and fid in st.get("flow_ids", set()) and not st["flow_done"].is_set() and time.time() < c["deadline"] - 45:
+    wait = float(c["cfg"].get("conveyor_flow_wait_secs", 0) or 0) > 0   # owner 2026-12-16: Flow is never waited for (0)
+    while wait and not p.is_file() and st and fid in st.get("flow_ids", set()) and not st["flow_done"].is_set() and time.time() < c["deadline"] - 45:
         if standin_of(c["job"], fid): break   # owner 2026-12-14 "don't pend": the local stand-in is ready, Flow is not awaited
         time.sleep(3)
     return p if p.is_file() else None
@@ -727,7 +734,10 @@ def _r_flow(c):
     if not (c["job"] / "build" / "conveyor_flow" / f"{c['bid']}.jpg").is_file() and not (st and c["bid"] in st.get("flow_ids", set())):
         return None, "not in this video's Flow batch"
     pic = _flow_pic(c, c["bid"])
-    if not pic: return _use_standin(c, "Flow didn't deliver")
+    if not pic:
+        # owner 2026-12-16: a missed Flow shot is no longer a STAGE stand-in - Flow runs in the background and the ladder goes on
+        if c["cfg"].get("flow_standins", False): return _use_standin(c, "Flow didn't deliver")
+        return None, "Flow hasn't delivered this shot (background only; never waited for)"
     from . import flow_batch
     clip = flow_batch.clip_for(pic)
     if clip:
@@ -836,7 +846,7 @@ def _real_media(c):
     return {"need": 3, "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
 
 
-MAKERS_SKIP = ("wangp", "local_i2v_own_frame", "marble", "video", "physics_react", "blender", "meta_chain")
+MAKERS_SKIP = ("wangp", "local_i2v_own_frame", "marble", "video", "physics_react", "blender")   # Meta back in (owner 2026-12-16)
 
 
 def _r_makers(c):
@@ -856,15 +866,34 @@ def _r_makers(c):
             c["ai"] = True
             return c["out"], f"ImageBot clip: {how}"
         c["log"](f"  {c['bid']}: the ImageBot clip was rejected ({str(why0)[:100]}); the makers walk on")
+    info = {}
+    order = tuple(c["cfg"].get("conveyor_makers_order") or MAKERS_ORDER)
     clip, name, why = rungs.picture_walk(c["cfg"], c["shot"], c["tmp"] / "makers", c["job"], W, H, c["secs"], c["log"], skip=skip,
-                                         key=f"conv_{c['bid']}", trail=trail)
+                                         key=f"conv_{c['bid']}", trail=trail, order=order,
+                                         extra={"koda_image": lambda ctx: _koda_image(c, ctx)}, info=info)
     if not clip: return None, f"no maker gave a picture ({str(why)[:160]})"
     ok, why2 = check(c["cfg"], _mid_frame(clip, c["tmp"] / "maker.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],
                      meta=c.setdefault("meta", {}), avoid=_avoid(c))
     if not ok: return None, f"{name} picture rejected: {why2}"
-    _, how = adapt_clip(clip, c["secs"], c["out"], c["log"])
     c["ai"] = True
+    still = info.get("still")
+    if still and Path(still).is_file() and c["cfg"].get("makers_scene_move", True):
+        # owner 2026-12-16: every still from the makers gets a Three.js scene move (camera move if the scene can't render)
+        return move_picture(dict(c, cfg=dict(c["cfg"], conveyor_seed_scene_share=1.0)), Path(still), name)
+    _, how = adapt_clip(clip, c["secs"], c["out"], c["log"])
     return c["out"], f"{name}: {how}"
+
+
+def _koda_image(c, ctx):
+    """Koda's generated still for this beat (asked at planning time, stock_exchange._gen_entry), if it is already here.
+    Never waits. -> (clip, still, why) like the shared rungs."""
+    from . import stock_exchange
+    got = stock_exchange.ready_generated(c["cfg"], c["job"], "long", c["bid"], c["log"])
+    if not got: return None, None, "Koda's generated picture is not here (asked at planning; never waited for)"
+    pic = Path(got[0])
+    out = c["tmp"] / "koda_image.mp4"
+    render_still(pic, c["secs"], out, c["idx"], c.get("prev_move"))
+    return out, pic, "Koda's generated picture"
 
 
 def _r_stage(c, force=False):
@@ -1138,7 +1167,8 @@ def run(cfg, job, plan, log=print, stop=lambda: False, save=None):
         s, v = todo[idx]
         if stop(): raise RuntimeError("cancelled")
         if locked(job, v, state): continue
-        if not waited and look_of(pool.get(v["id"])) == "made" and st and st.get("flow_ids") and not st["flow_done"].is_set():
+        if (not waited and float(cfg.get("conveyor_flow_wait_secs", 0) or 0) > 0   # owner 2026-12-16: 0 = never wait for Flow
+                and look_of(pool.get(v["id"])) == "made" and st and st.get("flow_ids") and not st["flow_done"].is_set()):
             waited = True; w0 = time.time()
             log(f"  conveyor: waiting for the Flow batch before the made beats (up to {float(cfg.get('conveyor_flow_wait_secs', 900)) / 60:.0f} min)")
             from . import gpu_lock   # 2026-12-14 (review VS-005): a web batch needs no GPU - hand it back while we wait

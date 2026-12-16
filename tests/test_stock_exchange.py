@@ -272,7 +272,7 @@ def test_muse_gets_a_capped_count_in_small_batches(tmp_path, monkeypatch):
     monkeypatch.setattr(sx, "_git", lambda rp_, *a: git.append(a) or P())
     monkeypatch.setattr(sx, "repo", lambda cfg: rp)
     monkeypatch.setattr(sx, "on", lambda cfg: True)
-    sx.send({}, job, log=lambda m: None)
+    sx.send({"koda_stock_max": 12}, job, log=lambda m: None)   # a cap still works when one is set (default: none, 2026-12-16)
     files = sorted((rp / "stock_requests").glob("*.json"))
     sent = [r for f in files for r in json.loads(f.read_text(encoding="utf-8"))["requests"]]
     assert len(files) == 2 and len(sent) == 12 and all(len(json.loads(f.read_text())["requests"]) <= 6 for f in files)
