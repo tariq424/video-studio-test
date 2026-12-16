@@ -680,7 +680,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         from . import media_plan   # owner 2026-12-10: the plan's judgement (stock on top / animate / AI), else stock early
         names = media_plan.order(names, vo, media_plan.use(job, "short", bid))
         if bid in flow_missed_now(): names = js_after_flow(names)
-        if bid in flow_pics and media_plan.use(job, "short", bid) != "animate" and cfg.get("short_flow_first", True):
+        if bid in flow_pics and (media_plan.use(job, "short", bid) or {}).get("use") != "animate" and cfg.get("short_flow_first", True):
             names = flow_before_dynamic(names)   # Grok 12-16: b1 lost 5.5 min on physics/3D/motion before its ready Flow picture
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
         gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU

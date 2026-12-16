@@ -22,3 +22,28 @@ class BomResults1216(unittest.TestCase):
                 got = sx.ready({}, job, "long", "s0_2", logs.append)
             self.assertIsNotNone(got, logs)
             self.assertFalse(any("not read" in x for x in logs), logs)
+
+
+class BarAndSeed1216(unittest.TestCase):
+    def test_made_beats_accept_two_of_three(self):
+        from app.studio import conveyor
+        c = {"cfg": {}, "pool": {"look": "made"}}
+        with mock.patch.object(conveyor, "look_of", lambda row: "made"), mock.patch.object(conveyor, "_avoid", lambda c: ""):
+            self.assertEqual(conveyor._real_media(c)["need"], 2)
+
+    def test_seed_scene_only_for_animate_beats(self):
+        import time
+        from app.studio import conveyor, scene_lib, media_plan
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
+            n = {"r": 0}
+            def fake_render(*a, **k): n["r"] += 1; return Path(d) / "s.mp4", "seed_fill"
+            c = {"cfg": {"conveyor_seed_scene_share": 1.0}, "deadline": time.time() + 500, "secs": 6, "out": Path(d) / "o.mp4",
+                 "log": lambda *a: None, "idx": 1, "job": Path(d), "bid": "s0_2", "vo": "a bird"}
+            with mock.patch.object(scene_lib, "render", fake_render), mock.patch.object(scene_lib, "pick", lambda *a, **k: "seed_fill"), \
+                 mock.patch.object(conveyor, "render_still", lambda *a, **k: "push_in"):
+                with mock.patch.object(media_plan, "use", lambda *a: {"use": "stock"}):
+                    out, how = conveyor.move_picture(dict(c), Path(d) / "p.jpg", "imagebot")
+                self.assertEqual(n["r"], 0); self.assertIn("camera move", how)
+                with mock.patch.object(media_plan, "use", lambda *a: {"use": "animate"}):
+                    out, how = conveyor.move_picture(dict(c), Path(d) / "p.jpg", "imagebot")
+                self.assertEqual(n["r"], 1)

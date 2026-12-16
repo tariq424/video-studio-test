@@ -338,9 +338,11 @@ def test_specific_subject_must_be_shown(tmp_path, monkeypatch):
 
 def test_made_beat_stock_needs_the_line_itself(tmp_path, monkeypatch):
     img = tmp_path / "f.jpg"; img.write_bytes(b"x"); dl = time.time() + 60
-    _vision_says(monkeypatch, '{"score": 2, "seen": "a person typing on a laptop"}')
-    c = {"pool": {"look": "made"}}
+    _vision_says(monkeypatch, '{"score": 1, "seen": "a person typing on a laptop"}')
+    c = {"pool": {"look": "made"}, "cfg": {}}   # Grok spec 12-16: 2 of 3 is enough (was 3); a mood-only 1 still fails
     assert conveyor.check({}, img, "the editor runs offline", "x", dl, **conveyor._real_media(c))[0] is False
+    _vision_says(monkeypatch, '{"score": 2, "seen": "a person typing on a laptop"}')
+    assert conveyor.check({}, img, "the editor runs offline", "x", dl, **conveyor._real_media(c))[0] is True
     assert conveyor.check({}, img, "the editor runs offline", "x", dl)[0] is True   # a made picture: the right kind is enough
 
 
@@ -378,13 +380,14 @@ def test_flow_picture_becomes_a_seed_scene_or_a_camera_move(tmp_path, monkeypatc
     monkeypatch.setattr(conveyor, "render_still", lambda pic, secs, out, idx, prev=None: "push")
     hows = []
     for idx in range(6):
-        c = {"cfg": {}, "idx": idx, "vo": "x", "secs": 8.0, "out": tmp_path / f"o{idx}.mp4", "deadline": time.time() + 100,
+        c = {"cfg": {"seed_scene_animate_only": False}, "idx": idx, "vo": "x", "secs": 8.0, "out": tmp_path / f"o{idx}.mp4", "deadline": time.time() + 100,
              "log": lambda *a: None, "prev_tpl": made[-1] if made else None}
         hows.append(move_how := conveyor.move_picture(c, pic, "Flow seed picture")[1])
     assert sum("Three.js" in h for h in hows) == 4 and sum("camera move" in h for h in hows) == 2   # two in three
     assert all(a != b for a, b in zip(made, made[1:]))
     monkeypatch.setattr(scene_lib, "render", lambda *a, **k: (None, "failed to render"))
-    c = {"cfg": {}, "idx": 0, "vo": "x", "secs": 8.0, "out": tmp_path / "o.mp4", "deadline": time.time() + 100, "log": lambda *a: None}
+    c = {"cfg": {"seed_scene_animate_only": False}, "idx": 0, "vo": "x", "secs": 8.0, "out": tmp_path / "o.mp4",
+         "deadline": time.time() + 100, "log": lambda *a: None}
     assert "camera move" in conveyor.move_picture(c, pic, "Flow seed picture")[1]   # a failed scene falls back
 
 

@@ -166,7 +166,7 @@ class MakersSceneCap1216(unittest.TestCase):
             seen["timeout"] = timeout; return None, "timed out (render passed the 30 s cap)"
         with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
             logs = []
-            c = {"cfg": {"conveyor_seed_scene_share": 1.0}, "deadline": time.time() + 500, "secs": 6, "out": Path(d) / "o.mp4",
+            c = {"cfg": {"conveyor_seed_scene_share": 1.0, "seed_scene_animate_only": False}, "deadline": time.time() + 500, "secs": 6, "out": Path(d) / "o.mp4",
                  "log": logs.append, "idx": 1, "job": Path(d), "scene_cap": 30.0, "vo": "a bird"}
             with mock.patch.object(scene_lib, "render", fake_render), mock.patch.object(scene_lib, "pick", lambda *a, **k: "seed_fill"), \
                  mock.patch.object(conveyor, "render_still", lambda *a, **k: "push_in"):
@@ -228,7 +228,7 @@ class StockAndEcho1216(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TEMP")) as d:
             n = {"r": 0}
             def fake_render(*a, **k): n["r"] += 1; return None, "timed out (render passed the 30 s cap)"
-            c = {"cfg": {"conveyor_seed_scene_share": 1.0}, "deadline": time.time() + 500, "secs": 6, "out": Path(d) / "o.mp4",
+            c = {"cfg": {"conveyor_seed_scene_share": 1.0, "seed_scene_animate_only": False}, "deadline": time.time() + 500, "secs": 6, "out": Path(d) / "o.mp4",
                  "log": lambda *a: None, "idx": 1, "job": Path(d), "scene_cap": 30.0, "vo": "a bird"}
             with mock.patch.object(scene_lib, "render", fake_render), mock.patch.object(scene_lib, "pick", lambda *a, **k: "seed_fill"), \
                  mock.patch.object(conveyor, "render_still", lambda *a, **k: "push_in"):

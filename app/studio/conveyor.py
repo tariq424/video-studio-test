@@ -576,12 +576,23 @@ def scene_median(job):
     return t[len(t) // 2] if t else None
 
 
+def animate_beat(c):
+    """The media plan marked this beat "animate" (its picture should move as a scene, not a camera move)."""
+    try:
+        from . import media_plan
+        return (media_plan.use(c.get("job"), "long", c.get("bid")) or {}).get("use") == "animate"
+    except Exception:
+        return False
+
+
 def move_picture(c, pic, label):
     """A checked still -> the beat's clip. owner 2026-12-13: ".js renditions because they are quicker ... Flow could just make seed
     images and used for other renditions" - two beats in three become a Three.js scene-library move (seed_fill / seed_float),
     the third a rigid camera move (variety); a scene render that fails falls back to the camera move. -> (out, how)"""
     share = float(c["cfg"].get("conveyor_seed_scene_share", 0.67))
     k = str(c.get("job"))
+    if c["cfg"].get("seed_scene_animate_only", True) and not animate_beat(c):
+        share = 0   # Grok spec 12-16: the ~78 s seed scene runs only for a beat the media plan marked "animate"
     if c.get("scene_cap") and _SCENE_CAPPED.get(k, 0) >= int(c["cfg"].get("makers_scene_skip_after", 2)):
         share = 0   # Grok 12-16: after 2 timeouts in a job, the rest of the makers' beats go straight to the rigid move
     if share > 0 and (c["idx"] * share) % 1.0 < share - 1e-9 or share >= 1:
@@ -931,7 +942,8 @@ def _real_media(c):
     last resort and must show what the line itself is about (fit 3) - keyword B-roll is what read as random (2026-12-13)."""
     row = c.get("pool") or {}
     if look_of(row) == "specific": return {"subject": row.get("subject") or "", "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
-    return {"need": 3, "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
+    # Grok spec 12-16 ("speed over polish", replaces need=3): 2 of 3 = right subject, fits the line, nothing contradicting it
+    return {"need": int(c["cfg"].get("made_real_media_need", 2)), "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
 
 
 MAKERS_SKIP = ("wangp", "local_i2v_own_frame", "marble", "video", "physics_react", "blender")   # Meta back in (owner 2026-12-16)
