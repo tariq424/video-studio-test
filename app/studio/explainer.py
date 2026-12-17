@@ -24,9 +24,10 @@ def _link(src, pub, sub):
     """Hard-link (or copy) a job file into build/public/<sub>/ -> path relative to public."""
     src = Path(src); d = pub / sub; d.mkdir(parents=True, exist_ok=True)
     dst = d / src.name
-    if not dst.exists():
-        try: os.link(src, dst)
-        except Exception: shutil.copy2(src, dst)
+    for a, b in ((src, dst), (Path(str(src) + ".lines.json"), Path(str(dst) + ".lines.json"))):   # + a card's drawn lines
+        if b.exists() or (a is not src and not a.exists()): continue
+        try: os.link(a, b)
+        except Exception: shutil.copy2(a, b)
     return f"{sub}/{src.name}"
 
 

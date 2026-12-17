@@ -160,6 +160,9 @@ CATALOG = {
                    "puts any framed card clip back on its still picture (fit still); the video fades out over its last second"),
     "card-text-edge": ("2026-12-16 job 20261216_141425: card text cut off at the frame edge on the final frame",
                        "scan: the title and end beats' frames are checked with conveyor.text_at_edge; flagged for the editor"),
+    "card-words": ("2026-12-16 job 20261216_141425: the end card read 'Hummingbirds Are / Tiny, Angry, / Physics-Defying' - "
+                   "'Machines' cut by a hard 3-line limit", "cards._fit shrinks the font, then allows one more line; the card's "
+                   "drawn lines are checked against its title (card_words) and repaired like card-text-edge"),
     "vo-slice": ("2026-12-16 job 20261216_141425 s3: after thinning, equal slots put the torpor picture under the tongue lines "
                  "it was never judged for", "conveyor.thin spans start at each picture's own line (line_starts); "
                  "conveyor.vo_slices checks every thinned picture's slot still says its planned line"),
@@ -356,6 +359,27 @@ def card_shot(b, bg):
     if b.get("id") == "title" or "title_card" in names: return "title"
     m = sv.CARD.search(names)
     return ("end" if m and "end" in m.group(0).lower() else "title") if m else None
+
+
+def card_words(data, pub):
+    """Grok 12-16 (141425's end card lost 'Machines'): every word of a card's title is on the card - read from the
+    <card>.lines.json its maker writes. -> {beat id: [("card-words", detail)]}."""
+    import re
+    bad = {}
+    norm = lambda t: [w for w in re.findall(r"[a-z0-9]+", str(t).lower())]
+    for b in data.get("beats") or []:
+        for i, bg in enumerate(b.get("bgs") or []):
+            if not card_shot(b, bg): continue
+            for rel in (bg.get("still"), bg.get("src")):
+                note = Path(pub) / f"{rel}.lines.json" if rel else None
+                if not note or not note.is_file(): continue
+                try: n = json.loads(note.read_text(encoding="utf-8"))
+                except (OSError, ValueError): break
+                drawn = set(norm(" ".join(n.get("lines") or [])))
+                miss = [w for w in norm(n.get("title")) if w not in drawn]
+                if miss: bad.setdefault(b.get("id"), []).append(("card-words", f"shot {i}: card dropped {' '.join(miss)}"))
+                break
+    return bad
 
 
 def card_text_edge(mp4, data, log=print):
@@ -798,6 +822,12 @@ def scan(mp4, data, log=print, only=None, report=True):
             bad.setdefault(bid, []).append((cid, f"shot {i}: {detail}"))
     for bid, ps in card_text_edge(mp4, data, log).items():   # Grok 12-16 (job 141425): card text off the frame
         if not only or bid in only: bad.setdefault(bid, []).extend(ps)
+    try:   # ... and every word of the card's title on it
+        pub = mp4.parent.parent / ("short" if _tall(data) else "build") / "public"
+        for bid, ps in card_words(data, pub).items():
+            if not only or bid in only: bad.setdefault(bid, []).extend(ps)
+    except Exception as x:
+        log(f"  card-words check skipped ({str(x)[:100]})")
     for bid, ps in bad.items():
         log(f"  smoke scan {bid}: " + "; ".join(f"[{c}] {d}" for c, d in ps))
     log(f"  smoke scan: {len(shots)} shot(s) checked, " + (f"{len(bad)} beat(s) need a splice: {', '.join(bad)}" if bad else "all clean"))
