@@ -186,13 +186,15 @@ def _bounds(wt, n, D):
     return b
 
 
-def slot_bounds(wt, vis, D, first=False):
+def slot_bounds(wt, vis, D, first=False, log=None, sid=""):
     """The section's slot boundaries. Grok 12-16 (job 141425: thin() kept 5 of s3's 12 pictures and EQUAL slots put the torpor
     shot under the tongue lines): visuals that carry "span" [a, b] (fractions of the section's words, set by conveyor.thin)
     run from the start of their own line to the start of the next kept picture's line; otherwise the older equal split."""
     lo = 1 if (first and vis and vis[0].get("id") == "_title") else 0
     spans = [v.get("span") for v in vis[lo:]]
     if not wt or not spans or any(not (isinstance(x, (list, tuple)) and len(x) == 2) for x in spans):
+        if log and any(isinstance(x, (list, tuple)) for x in spans):   # Grok 12-16: a quiet fallback hides the bug it guards
+            log(f"  slots: {sid or 'section'} falls back to the equal split ({'no word times' if not wt else 'a picture without a span'})")
         bnd = _bounds(wt, len(vis), D)
         if first and len(vis) > 1 and bnd[1] > TITLE_SECS:   # the title for ~3 s, then the hook's pictures share the rest
             n = len(vis)
@@ -204,7 +206,9 @@ def slot_bounds(wt, vis, D, first=False):
         i = min(n - 1, max(0, int(round(float(spans[k][0]) * n))))
         b.append(max(b[-1] + 0.8, starts[i]))
     b.append(D)
-    if len(b) >= 2 and b[-2] >= D - 0.5: return _bounds(wt, len(vis), D)   # degenerate: the older split
+    if len(b) >= 2 and b[-2] >= D - 0.5:   # degenerate: the older split
+        if log: log(f"  slots: {sid or 'section'} falls back to the equal split (spans crowd the end of the narration)")
+        return _bounds(wt, len(vis), D)
     return b
 
 
@@ -286,6 +290,22 @@ def _cards(job, plan, log):
     except Exception as e:
         log(f"  end card failed ({str(e)[:80]}); the plain end card is used"); out.append("")
     return out
+
+
+def remake_card(job, plan, which, out, scale=0.8):
+    """Grok 12-16 (smoke repair, card-text-edge): the title or end card drawn again with smaller text inside the safe margins,
+    over the same picture _cards used. -> out"""
+    from . import cards, source_visuals
+    job = Path(job)
+    vis = [v for s in plan["sections"] for v in s.get("visuals", [])]
+    if which == "title":
+        first = next((m for m in (slot_media(job, v) for v in vis[:4]) if m), None)
+        try: credit = source_visuals.based_on(job)
+        except Exception: credit = ""
+        return cards.title_card(plan.get("title") or "", cards.frame_of(first), out, plan.get("subtitle") or "", credit=credit,
+                                scale=scale)
+    last = next((m for m in (slot_media(job, v) for v in reversed(vis[-4:])) if m), None)
+    return cards.end_card(plan.get("title") or "", cards.frame_of(last, 2.0), out, scale=scale)
 
 
 def _credit_source(job, v, bg):
@@ -495,7 +515,7 @@ def build(job, plan, cfg, log, stop=lambda: False):
         D = LEAD + vd + TAIL + pause
         vis = list(s["visuals"])
         if si == 0: vis = [{"id": "_title", "type": "chart", **({"card": title_card} if title_card else {})}] + vis
-        bnd = slot_bounds(wt, vis, D, first=si == 0)
+        bnd = slot_bounds(wt, vis, D, first=si == 0, log=log, sid=s.get("id"))
         # 2026-12-04 (Katt explainer s1): each source clip got only its own length and pushed the freed time onto the visuals
         # AFTER it, so after five clips the last one (a 6 s STAGE clip) had to cover 57 s - slowed, frozen, then a text card.
         # Now every visual has a playable length (a clip: its length at the slowest allowed rate; a still or graphic: no

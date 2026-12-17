@@ -88,6 +88,98 @@ def _edit_ids(job, k, b, details):
     return [x["id"] for x in lay if x.get("vi") in want]
 
 
+CARD_BUG = "card-text-edge"
+
+
+def _codes(fs):
+    return {f[0] if isinstance(f, (list, tuple)) else (f.get("bug") if isinstance(f, dict) else f) for f in fs or []}
+
+
+def card_beats(flags):
+    """{beat: flags} -> [beats with card text off the frame] (Grok 12-16: repaired here, never with a pool picture)."""
+    return [bid for bid, fs in (flags or {}).items() if CARD_BUG in _codes(fs)]
+
+
+def _card_fixes(job, k, pub, b, step):
+    """One repair step on beat b's card shots, in the timeline. step "still": a framed card clip back on its own still (fit
+    still, no camera move). step "smaller": the card drawn again with smaller text inside the safe margins (explainer only).
+    -> [shot indexes changed]"""
+    from . import beat_smoke
+    changed = []
+    for i, bg in enumerate(b.get("bgs") or []):
+        which = beat_smoke.card_shot(b, bg)
+        if not which: continue
+        if step == "still":
+            still = str(bg.get("still") or "")
+            if bg.get("type") == "video" and still and (Path(pub) / still).is_file():
+                nb = {x: bg[x] for x in ("from", "slot", "credit", "side_credit") if x in bg}
+                nb.update(type="image", src=still, fit="still", tag=str(bg.get("tag") or "GENERATED").replace(" · CAMERA", ""))
+                b["bgs"][i] = nb; changed.append(i)
+        elif step == "smaller" and k == "long":
+            from . import explainer
+            from .pipeline import Job
+            rel = f"charts/_{which}_card_s80.jpg"
+            explainer.remake_card(job, Job(job).plan(), which, Path(pub) / rel, scale=0.8)
+            nb = {x: bg[x] for x in ("from", "slot", "credit", "side_credit") if x in bg}
+            nb.update(type="image", src=rel, fit="still", tag="GENERATED · CARD")
+            b["bgs"][i] = nb; changed.append(i)
+    return changed
+
+
+def _resplice(job, k, mp4, data, units, cfg, log, fade_end=False):
+    """Render the timeline's frames [a, e) of each unit and splice them into the output (the editor's own splice); the old
+    frames are kept in edit/card_old_<a>.mp4. The last unit of a video with an end beat fades out as ffassembly does."""
+    from . import edit, media, ffassembly
+    job = Path(job); ed = job / "edit"; ed.mkdir(exist_ok=True)
+    k = "short" if k == "short" else "explainer"   # edit.TL's timeline keys
+    edit.ensure_keyframes(job, log, k)
+    total = edit.tl_frames(job, k)[1]
+    for a, e in units:
+        raw, seg = ed / "card_raw.mp4", ed / "card_seg.mp4"
+        n = e - a
+        edit._render(job, "Teaser", data, raw, cfg, log, frames=(a, e - 1), scale=1.0, audio=False)
+        vf = (["-vf", f"fade=t=out:st={max(0.0, n / edit.FPS_S - ffassembly.END_FADE_S):.3f}:d={ffassembly.END_FADE_S}"]
+              if fade_end and e >= total else [])
+        media.ff("-i", raw, "-an", *vf, *edit.ENC_S, "-frames:v", n, "-force_key_frames", edit._seg_kf(job, k, a, e),
+                 "-forced-idr", 1, seg)
+        if edit._nframes(seg) != n: raise RuntimeError(f"rendered {edit._nframes(seg)} frames for the card, expected {n}")
+        edit._splice(job, k, Path(mp4), a, e, seg, log, keep_old=ed / f"card_old_{a}.mp4")
+        for x in (raw, seg): Path(x).unlink(missing_ok=True)
+    edit._stamp_keyframes(job, k)
+
+
+def repair_cards(job, k, pub, tj, mp4, bids, cfg, log, wait=300):
+    """Grok 12-16 (job 141425's end card spun off the frame): each card beat is put back on its own still and scanned again;
+    as a last step the card is drawn again with smaller text. -> [beats fixed]. A beat still failing stays flagged."""
+    from . import beat_smoke, edit, gpu_lock
+    job = Path(job); fixed = []
+    for bid in bids:
+        for step in ("still", "smaller"):
+            data = json.loads(Path(tj).read_text(encoding="utf-8"))
+            b = next((x for x in data.get("beats") or [] if x.get("id") == bid), None)
+            if b is None: break
+            idx = _card_fixes(job, k, pub, b, step)
+            if not idx:
+                log(f"  card repair {bid}: nothing to do for step '{step}'"); continue
+            shots = [(fa, fe) for x, i, _, fa, fe in beat_smoke._shots(data) if x == bid and i in idx]
+            tk = "short" if k == "short" else "explainer"
+            units = sorted({(a, e) for u, a, e in edit.tl_frames(job, tk)[0] for fa, fe in shots if a <= fa < e})
+            if not units:
+                log(f"  card repair {bid}: no frame range for the card; left flagged"); break
+            try:
+                with gpu_lock.holder(desc=f"card-repair:{job.name}:{bid}", timeout=wait):
+                    _resplice(job, k, mp4, data, units, cfg, log, fade_end=any(x.get("id") == "end" for x in data["beats"]))
+                    Path(tj).write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+            except Exception as e:
+                if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
+                log(f"  card repair {bid} ({step}) failed ({type(e).__name__}: {str(e)[:160]})"); break
+            left = beat_smoke.scan(mp4, data, log, only={bid}, report=False)
+            if CARD_BUG not in _codes(left.get(bid)):
+                log(f"  card repair {bid}: fixed ({step})"); fixed.append(bid); break
+            log(f"  card repair {bid}: text still at the edge after '{step}'")
+    return fixed
+
+
 def repair(job, cfg, log=print, stop=lambda: False):
     """Re-splice the picture-bug beats of every output video. -> {video name: [beats still flagged]} (the new smoke_open)."""
     from . import edit, review, gpu_lock, beat_smoke, short_variety as sv
@@ -108,6 +200,7 @@ def repair(job, cfg, log=print, stop=lambda: False):
         flags = flagged if isinstance(flagged, dict) else {bid: [] for bid in flagged}
         bids = repairable(flags) if isinstance(flagged, dict) else list(flagged)
         details = {b: [f[1] if isinstance(f, (list, tuple)) and len(f) > 1 else "" for f in v] for b, v in flags.items()}
+        full = None
         try:
             if not isinstance(flagged, dict):   # pipeline keeps only beat ids: measure again to know which bugs
                 full = beat_smoke.scan(mp4, json.loads(tj.read_text(encoding="utf-8")), log, only=set(bids), report=False)
@@ -115,6 +208,18 @@ def repair(job, cfg, log=print, stop=lambda: False):
                 details = {b: [d for _, d in v] for b, v in full.items()}
         except Exception as e:
             log(f"  smoke repair {name}: re-scan failed ({str(e)[:120]}); trying every flagged beat")
+        try:   # Grok 12-16: card text off the frame is repaired on its own (still first, then smaller text), never a pool picture
+            cflags = full if isinstance(full, dict) else flags
+            cb = card_beats(cflags)
+            if cb and tj.exists() and mp4.exists() and not stop():
+                fixed = repair_cards(job, k, pub, tj, mp4, cb, cfg, log, float(cfg.get("smoke_repair_gpu_wait_s", 300)))
+                still_bad = [b for b in cb if b not in fixed]
+                if isinstance(smoke[name], dict): smoke[name] = {b: v for b, v in smoke[name].items() if b not in fixed}
+                else: smoke[name] = [b for b in smoke[name] if b not in fixed]
+                if still_bad: log(f"  smoke repair {name}: card text still at the edge on {', '.join(still_bad)}; left flagged")
+        except Exception as e:
+            if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
+            log(f"  card repair {name} skipped ({type(e).__name__}: {str(e)[:160]})")
         bids = bids[:cap]
         if not bids or not tj.exists() or not mp4.exists(): continue
         try:

@@ -348,23 +348,35 @@ def _frame_png(mp4, t, out):
     return Path(out).is_file()
 
 
+def card_shot(b, bg):
+    """A title / end / chart card shot (or one made from such a still): 'title', 'end' or None."""
+    from . import short_variety as sv
+    names = " ".join(Path(str(bg.get(k) or "")).name for k in ("src", "still")).lower()
+    if b.get("id") == "end" or "end_card" in names or "end card" in names: return "end"
+    if b.get("id") == "title" or "title_card" in names: return "title"
+    m = sv.CARD.search(names)
+    return ("end" if m and "end" in m.group(0).lower() else "title") if m else None
+
+
 def card_text_edge(mp4, data, log=print):
-    """Grok 12-16: the title and end beats' text never runs off the frame - checked mid-beat and on the last frame before the
-    fade. -> {beat id: [("card-text-edge", detail)]}."""
+    """Grok 12-16: a title or end card's text never runs off the frame - checked mid-shot, and the end card also on its last
+    frame before the fade. -> {beat id: [("card-text-edge", "shot i: ...")]}."""
     import tempfile
     from . import conveyor
     bad = {}
     try:
         total = max((float(b.get("start") or 0) + float(b.get("dur") or 0) for b in data.get("beats") or []), default=0.0)
+        beats = {b.get("id"): b for b in data.get("beats") or []}
         with tempfile.TemporaryDirectory() as d:
-            for b in data.get("beats") or []:
-                if b.get("id") not in ("title", "end"): continue
-                a = float(b.get("start") or 0); e = a + float(b.get("dur") or 0)
-                ts = [(a + e) / 2] + ([min(e, total) - 1.2] if b.get("id") == "end" else [])
+            for bid, i, bg, fa, fe in _shots(data):
+                which = card_shot(beats.get(bid) or {}, bg)
+                if not which: continue
+                a, e = fa / FPS, fe / FPS
+                ts = [(a + e) / 2] + ([min(e, total) - 1.2] if which == "end" else [])
                 for t in ts:
-                    f = Path(d) / f"{b['id']}_{t:.1f}.png"
+                    f = Path(d) / f"{bid}_{i}_{t:.1f}.png"
                     if _frame_png(mp4, t, f) and conveyor.text_at_edge(f):
-                        bad.setdefault(b["id"], []).append(("card-text-edge", f"text cut at the frame edge at {t:.1f}s"))
+                        bad.setdefault(bid, []).append(("card-text-edge", f"shot {i}: {which} card text cut at the frame edge at {t:.1f}s"))
     except Exception as x:
         log(f"  card-text check skipped ({str(x)[:100]})")
     return bad
@@ -784,9 +796,8 @@ def scan(mp4, data, log=print, only=None, report=True):
     for bid, i, bg, a, e in shots:
         for cid, detail in measure(diffs, lumas, a - a0, min(e - a0, len(diffs)), bg):
             bad.setdefault(bid, []).append((cid, f"shot {i}: {detail}"))
-    if not only or only & {"title", "end"}:
-        for bid, ps in card_text_edge(mp4, data, log).items():
-            if not only or bid in only: bad.setdefault(bid, []).extend(ps)
+    for bid, ps in card_text_edge(mp4, data, log).items():   # Grok 12-16 (job 141425): card text off the frame
+        if not only or bid in only: bad.setdefault(bid, []).extend(ps)
     for bid, ps in bad.items():
         log(f"  smoke scan {bid}: " + "; ".join(f"[{c}] {d}" for c, d in ps))
     log(f"  smoke scan: {len(shots)} shot(s) checked, " + (f"{len(bad)} beat(s) need a splice: {', '.join(bad)}" if bad else "all clean"))

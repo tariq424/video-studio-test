@@ -91,11 +91,88 @@ class CardGuard(unittest.TestCase):
         with mock.patch.object(S, "_frame_png", side_effect=lambda m, t, f: seen.append(round(t, 1)) or True), \
              mock.patch.object(C, "text_at_edge", side_effect=lambda f: "end" in Path(f).name):
             bad = S.card_text_edge("x.mp4", data, log=lambda m: None)
+        self.assertEqual(seen, [])     # no card shots: nothing to check
+        data["beats"][0]["bgs"] = [{"type": "image", "src": "charts/_title_card.jpg", "from": 0}]
+        data["beats"][2]["bgs"] = [{"type": "video", "src": "media/xa/framed__end_card_1.mp4", "still": "charts/_end_card.jpg", "from": 0}]
+        data["beats"][1]["bgs"] = [{"type": "image", "src": "bird.jpg", "from": 0}]
+        with mock.patch.object(S, "_frame_png", side_effect=lambda m, t, f: seen.append(round(t, 1)) or True), \
+             mock.patch.object(C, "text_at_edge", side_effect=lambda f: "end" in Path(f).name):
+            bad = S.card_text_edge("x.mp4", data, log=lambda m: None)
         self.assertEqual(seen, [1.5, 16.0, 17.8])     # title mid, end mid, end's last frame before the fade
         self.assertEqual(set(bad), {"end"})
         self.assertEqual(bad["end"][0][0], "card-text-edge")
         for cid in ("card-moved", "card-text-edge", "vo-slice"):
             self.assertIn(cid, S.CATALOG)
+
+
+class CardRepair(unittest.TestCase):
+    """Grok 12-16: card text at the edge is repaired - back on its still, scan, then smaller text; flagged only if both fail."""
+    def _setup(self, d):
+        pub = Path(d) / "build" / "public"; (pub / "charts").mkdir(parents=True)
+        (pub / "charts" / "_end_card.jpg").write_bytes(b"x")
+        tj = pub / "teaser.json"
+        import json
+        tj.write_text(json.dumps({"beats": [{"id": "s1", "start": 0, "dur": 10, "bgs": [{"type": "image", "src": "b.jpg", "from": 0}]},
+                                            {"id": "end", "start": 10, "dur": 6, "bgs": [{"type": "video", "from": 0,
+                                             "src": "media/xa/framed__end_card_1.mp4", "still": "charts/_end_card.jpg",
+                                             "moves": ["spin"]}]}]}), encoding="utf-8")
+        return pub, tj
+
+    def _run(self, d, scans):
+        from unittest import mock
+        from app.studio import smoke_repair as R, beat_smoke as S, edit as E, gpu_lock
+        import contextlib
+        pub, tj = self._setup(d)
+        spliced = []
+        with mock.patch.object(R, "_resplice", side_effect=lambda job, k, mp4, data, units, cfg, log, fade_end=False: spliced.append((units, fade_end, [b["bgs"] for b in data["beats"] if b["id"] == "end"][0][0]))), \
+             mock.patch.object(E, "tl_frames", return_value=([("s1_0", 0, 300), ("end", 300, 480)], 480)), \
+             mock.patch.object(S, "scan", side_effect=scans), \
+             mock.patch.object(gpu_lock, "holder", side_effect=lambda **kw: contextlib.nullcontext()), \
+             mock.patch("app.studio.explainer.remake_card", side_effect=lambda job, plan, which, out, scale=0.8: Path(out).write_bytes(b"y")), \
+             mock.patch("app.studio.pipeline.Job") as J:
+            J.return_value.plan.return_value = {"title": "T", "sections": []}
+            fixed = R.repair_cards(Path(d), "long", pub, tj, Path(d) / "x.mp4", ["end"], {}, lambda m: None)
+        return fixed, spliced, tj
+
+    def test_still_fixes_it(self):
+        import tempfile, json
+        with tempfile.TemporaryDirectory() as d:
+            fixed, spliced, tj = self._run(d, [{}])
+            self.assertEqual(fixed, ["end"])
+            self.assertEqual(len(spliced), 1)
+            units, fade, bg = spliced[0]
+            self.assertEqual((units, fade, bg["src"], bg["fit"]), ([(300, 480)], True, "charts/_end_card.jpg", "still"))
+            self.assertEqual(json.loads(tj.read_text(encoding="utf-8"))["beats"][1]["bgs"][0]["type"], "image")
+
+    def test_then_smaller_text(self):
+        import tempfile
+        bad = {"end": [("card-text-edge", "shot 0: x")]}
+        with tempfile.TemporaryDirectory() as d:
+            fixed, spliced, _ = self._run(d, [bad, {}])
+            self.assertEqual(fixed, ["end"])
+            self.assertEqual([s[2]["src"] for s in spliced], ["charts/_end_card.jpg", "charts/_end_card_s80.jpg"])
+
+    def test_flagged_when_both_fail(self):
+        import tempfile
+        bad = {"end": [("card-text-edge", "shot 0: x")]}
+        with tempfile.TemporaryDirectory() as d:
+            fixed, spliced, _ = self._run(d, [bad, bad])
+            self.assertEqual(fixed, [])
+            self.assertEqual(len(spliced), 2)
+
+    def test_card_scale_draws_smaller(self):
+        import tempfile
+        from PIL import Image
+        from app.studio import cards
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "bg.jpg"; Image.new("RGB", (1920, 1080), (90, 90, 90)).save(src)
+            for sc in (1.0, 0.8):
+                cards.W, cards.H = 1920, 1080
+                cards.end_card("Hummingbirds Are Tiny Angry Physics Defying Machines", src, Path(d) / f"e{sc}.jpg", scale=sc)
+                cards.title_card("Hummingbirds Are Tiny Angry Physics Defying Machines", src, Path(d) / f"t{sc}.jpg",
+                                 size=(1920, 1080), scale=sc)
+            from app.studio import conveyor
+            for n in ("e0.8.jpg", "t0.8.jpg"): self.assertFalse(conveyor.text_at_edge(Path(d) / n), n)
 
 
 if __name__ == "__main__":

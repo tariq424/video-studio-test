@@ -102,33 +102,52 @@ def conveyable(v):
     return v.get("stock_src") != "yours"
 
 
+_NUMS = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8",
+         "nine": "9", "ten": "10", "percent": "", "per": ""}
+
+
 def _norm_words(text):
+    """Words for matching a line in its narration: lower case, no punctuation, number words as digits ('1%' = 'one percent')."""
     import re
-    return [re.sub(r"[^a-z0-9]", "", w.lower()) for w in str(text or "").split()]
+    out = []
+    for w in str(text or "").replace("%", " percent").replace("-", " ").split():
+        w = re.sub(r"[^a-z0-9]", "", w.lower())
+        w = _NUMS.get(w, w)
+        if w: out.append(w)
+    return out
 
 
-def line_starts(words, vis):
+def line_starts(words, vis, log=None, sid=""):
     """[fraction of the section's words where visual i's own line starts]. Each line (director.vo, else vo) is found in order in
-    the narration by its first words; when any line can't be found in order, every visual gets its index share i / n."""
+    the narration by its first 6 words, else its first 4 (Grok 12-16). A visual whose line isn't found - or that has none (a
+    chart, a card) - sits between its found neighbours; only when no line is found at all does every visual get i / n."""
     n0 = max(1, len(vis)); share = [i / n0 for i in range(len(vis))]
     nw = _norm_words(" ".join(words)); N = len(nw)
     if not N: return share
     out, pos = [], 0
-    for v in vis:   # a visual with no line of its own (a chart, a card) sits between its neighbours
+    for v in vis:
         d = v.get("director") if isinstance(v.get("director"), dict) else {}
-        head = [w for w in _norm_words(d.get("vo_line") or d.get("vo") or v.get("vo") or "") if w][:6]
-        if not head: out.append(None); continue
-        k = next((x for x in range(pos, N - len(head) + 1) if nw[x:x + len(head)] == head), None)
-        if k is None: return share
+        line = _norm_words(d.get("vo_line") or d.get("vo") or v.get("vo") or "")
+        if not line: out.append(None); continue
+        k = None
+        for h in (6, 4):
+            head = line[:h]
+            k = next((x for x in range(pos, N - len(head) + 1) if nw[x:x + len(head)] == head), None)
+            if k is not None: break
+        if k is None:
+            if log: log(f"  conveyor: LINE NOT FOUND {v.get('id')} in {sid or 'its section'} - placed between its neighbours")
+            out.append(None); continue
         out.append(k / N); pos = k + 1
-    if all(x is None for x in out): return share
-    out[0] = 0.0 if out[0] is None else out[0]
+    if all(x is None for x in out):
+        if log and any(isinstance(v.get("director"), dict) for v in vis):
+            log(f"  conveyor: no line of {sid or 'the section'} found in its narration - equal shares")
+        return share
+    out[0] = 0.0
     for i, x in enumerate(out):
         if x is None:
             j = next((k for k in range(i + 1, len(out)) if out[k] is not None), None)
             hi, at = (out[j], j) if j is not None else (1.0, len(out))
             out[i] = out[i - 1] + (hi - out[i - 1]) / (at - i + 1)
-    out[0] = 0.0
     return out
 
 
@@ -184,7 +203,7 @@ def thin(cfg, plan, log=print):
         # to the start of the next kept one (explainer.slot_bounds), and is judged against that whole span
         kept = [i for i in range(len(vis)) if i not in pics or i in keep]
         words = str(s.get("vo") or "").split(); n0 = len(vis); N = len(words)
-        at = line_starts(words, vis)   # where each picture's own line starts (fraction of the words), else its index share
+        at = line_starts(words, vis, log, s.get("id"))   # where each picture's own line starts (fraction of the words), else its index share
         for j, i in enumerate(kept):
             a = 0.0 if j == 0 else at[i]
             b = at[kept[j + 1]] if j + 1 < len(kept) else 1.0
