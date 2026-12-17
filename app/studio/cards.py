@@ -117,17 +117,27 @@ def _lower_third(d, W, H, text, y=None):
         d.text((x, y), ln, font=f, fill=(230, 224, 214)); y += 44
 
 
+def _fit(d, text, size, width, most, floor=0.6):
+    """(font, lines) with every word of text on at most `most` lines: the font shrinks (to floor x size) before a line is
+    dropped. 141425's end card lost 'Machines' to a hard 3-line cut."""
+    k = 1.0
+    while True:
+        f = _font(max(10, int(size * k))); lines = _wrap(d, text, f, width)
+        if len(lines) <= most or k <= floor: return f, lines[:most]
+        k -= 0.05
+
+
 def title_card(title, still, out, subtitle="", size=None, credit="", scale=1.0):
     """scale < 1 (Grok 12-16, smoke repair card-text-edge): smaller text, wider margins."""
     W, H = size or (globals()["W"], globals()["H"])
     im = _bg(still, (W, H))
     d = ImageDraw.Draw(im)
     _lower_third(d, W, H, credit)
-    f = _font(int(96 * scale)); fs = _font(int(44 * scale))
+    fs = _font(int(44 * scale))
     margin = (360 if W > H else 160) + int((1 - scale) * W * 0.5)
-    lines = _wrap(d, title, f, W - margin)[:3 if W > H else 6]
+    f, lines = _fit(d, title, int(96 * scale), W - margin, 3 if W > H else 6)
     sub = _wrap(d, subtitle, fs, W - 500)[:2] if subtitle else []
-    step = int(120 * scale)
+    step = int(getattr(f, "size", 96 * scale) * 1.25)
     y = H // 2 - len(lines) * step // 2 - len(sub) * 30
     for ln in lines:
         d.text(((W - d.textlength(ln, font=f)) / 2, y), ln, font=f, fill=(244, 239, 230))
@@ -146,11 +156,12 @@ def end_card(title, still, out, scale=1.0):
     im = _bg(still)
     d = ImageDraw.Draw(im)
     x = 140 + int((1 - scale) * 400)
-    f1, f3 = _font(int(64 * scale)), _font(int(52 * scale))
+    f3 = _font(int(52 * scale))
+    f1, lines = _fit(d, title, int(64 * scale), int((W // 2 - 200) * scale), 3)
     y = 300
-    for ln in _wrap(d, title, f1, int((W // 2 - 200) * scale))[:3]:
+    for ln in lines:
         d.text((x, y), ln, font=f1, fill=(244, 239, 230))
-        y += int(80 * scale)
+        y += int(getattr(f1, "size", 64 * scale) * 1.25)
     y += 40
     label = "Subscribe"
     tw = d.textlength(label, font=f3)

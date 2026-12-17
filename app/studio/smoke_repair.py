@@ -137,7 +137,10 @@ def _resplice(job, k, mp4, data, units, cfg, log, fade_end=False):
     for a, e in units:
         raw, seg = ed / "card_raw.mp4", ed / "card_seg.mp4"
         n = e - a
-        edit._render(job, "Teaser", data, raw, cfg, log, frames=(a, e - 1), scale=1.0, audio=False)
+        import copy
+        props = copy.deepcopy(data)   # media served over http from Video Studio, as every editor render (edit._urlify_props)
+        edit._urlify_props(props, edit._tl_pub(job, k), k)
+        edit._render(job, "Teaser", props, raw, cfg, log, frames=(a, e - 1), scale=1.0, audio=False)
         vf = (["-vf", f"fade=t=out:st={max(0.0, n / edit.FPS_S - ffassembly.END_FADE_S):.3f}:d={ffassembly.END_FADE_S}"]
               if fade_end and e >= total else [])
         media.ff("-i", raw, "-an", *vf, *edit.ENC_S, "-frames:v", n, "-force_key_frames", edit._seg_kf(job, k, a, e),

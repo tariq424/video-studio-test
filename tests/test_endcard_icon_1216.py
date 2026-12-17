@@ -175,5 +175,42 @@ class CardRepair(unittest.TestCase):
             for n in ("e0.8.jpg", "t0.8.jpg"): self.assertFalse(conveyor.text_at_edge(Path(d) / n), n)
 
 
+class CardResplice(unittest.TestCase):
+    def test_render_gets_http_media_and_the_end_fades(self):
+        """141425 live run: the card render got relative paths and Remotion 404'd on vid/s7_2.mp4."""
+        import tempfile
+        from unittest import mock
+        from app.studio import smoke_repair as R, edit as E, media, review
+        seen, ff = {}, []
+        def render(job, comp, props, out, cfg, log, frames=None, scale=1.0, audio=True):
+            seen["props"] = props; seen["frames"] = frames
+        with tempfile.TemporaryDirectory() as d:
+            data = {"audio": "voice.wav", "beats": [{"id": "end", "start": 0, "dur": 6,
+                                                     "bgs": [{"type": "image", "src": "charts/_end_card.jpg", "from": 0}]}]}
+            with mock.patch.object(E, "ensure_keyframes"), mock.patch.object(E, "tl_frames", return_value=([], 480)), \
+                 mock.patch.object(E, "_render", side_effect=render), mock.patch.object(E, "_nframes", return_value=180), \
+                 mock.patch.object(E, "_seg_kf", return_value="0"), mock.patch.object(E, "_splice"), \
+                 mock.patch.object(E, "_stamp_keyframes"), mock.patch.object(media, "ff", side_effect=lambda *a: ff.append(a)), \
+                 mock.patch.object(review, "files_url", return_value="http://127.0.0.1:42020/files/j/build/public"):
+                R._resplice(Path(d), "long", Path(d) / "x.mp4", data, [(300, 480)], {}, lambda m: None, fade_end=True)
+        self.assertTrue(seen["props"]["beats"][0]["bgs"][0]["src"].startswith("http"))
+        self.assertEqual(data["beats"][0]["bgs"][0]["src"], "charts/_end_card.jpg")   # the saved timeline stays relative
+        self.assertEqual(seen["frames"], (300, 479))
+        self.assertTrue(any("fade=t=out:st=5.000:d=1.0" in str(x) for x in ff[0]))
+
+
+class CardWholeTitle(unittest.TestCase):
+    def test_long_title_keeps_every_word(self):
+        from PIL import Image, ImageDraw
+        from app.studio import cards
+        d = ImageDraw.Draw(Image.new("RGB", (1920, 1080)))
+        t = "Hummingbirds Are Tiny, Angry, Physics-Defying Machines"
+        f, lines = cards._fit(d, t, 64, 1920 // 2 - 200, 3)
+        self.assertEqual(" ".join(lines), t)
+        self.assertLess(f.size, 64)
+        f, lines = cards._fit(d, "Short title", 64, 760, 3)
+        self.assertEqual((f.size, lines), (64, ["Short title"]))
+
+
 if __name__ == "__main__":
     unittest.main()
