@@ -117,14 +117,26 @@ def _lower_third(d, W, H, text, y=None):
         d.text((x, y), ln, font=f, fill=(230, 224, 214)); y += 44
 
 
-def _fit(d, text, size, width, most, floor=0.6):
-    """(font, lines) with every word of text on at most `most` lines: the font shrinks (to floor x size) before a line is
-    dropped. 141425's end card lost 'Machines' to a hard 3-line cut."""
+def _fit(d, text, size, width, most, floor=0.6, log=print):
+    """(font, lines) with every word of text on at most `most` lines: the font shrinks (to floor x size), then one more line
+    is allowed, before anything is dropped - and a drop is logged. 141425's end card lost 'Machines' to a hard 3-line cut."""
     k = 1.0
     while True:
         f = _font(max(10, int(size * k))); lines = _wrap(d, text, f, width)
-        if len(lines) <= most or k <= floor: return f, lines[:most]
+        if len(lines) <= most: return f, lines
+        if k <= floor + 1e-9: break
         k -= 0.05
+    if len(lines) <= most + 1:
+        log(f"  card: '{str(text)[:60]}' needs a {most + 1}th line at {k:.2f}x"); return f, lines
+    log(f"  card: '{str(text)[:60]}' does not fit {most + 1} lines at {k:.2f}x - words dropped (the card scan flags it)")
+    return f, lines[:most + 1]
+
+
+def _lines_note(out, text, lines):
+    """<card>.lines.json: the title and the lines actually drawn (beat_smoke checks no word was dropped)."""
+    import json
+    try: Path(str(out) + ".lines.json").write_text(json.dumps({"title": str(text or ""), "lines": list(lines)}), encoding="utf-8")
+    except OSError: pass
 
 
 def title_card(title, still, out, subtitle="", size=None, credit="", scale=1.0):
@@ -148,7 +160,7 @@ def title_card(title, still, out, subtitle="", size=None, credit="", scale=1.0):
         d.text(((W - d.textlength(ln, font=fs)) / 2, y), ln, font=fs, fill=(214, 180, 106))
         y += 58
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    im.save(out, quality=94)
+    im.save(out, quality=94); _lines_note(out, title, lines)
     return Path(out)
 
 
@@ -168,7 +180,7 @@ def end_card(title, still, out, scale=1.0):
     d.rounded_rectangle([x, y, x + tw + 90, y + 96], radius=48, fill=(204, 0, 0))
     d.text((x + 45, y + 18), label, font=f3, fill=(255, 255, 255))
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    im.save(out, quality=94)
+    im.save(out, quality=94); _lines_note(out, title, lines)
     return Path(out)
 
 

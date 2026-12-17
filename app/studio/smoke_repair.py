@@ -89,6 +89,7 @@ def _edit_ids(job, k, b, details):
 
 
 CARD_BUG = "card-text-edge"
+CARD_BUGS = {CARD_BUG, "card-words"}   # text off the frame, or a title word missing from the card
 
 
 def _codes(fs):
@@ -97,7 +98,7 @@ def _codes(fs):
 
 def card_beats(flags):
     """{beat: flags} -> [beats with card text off the frame] (Grok 12-16: repaired here, never with a pool picture)."""
-    return [bid for bid, fs in (flags or {}).items() if CARD_BUG in _codes(fs)]
+    return [bid for bid, fs in (flags or {}).items() if CARD_BUGS & _codes(fs)]
 
 
 def _card_fixes(job, k, pub, b, step):
@@ -115,11 +116,12 @@ def _card_fixes(job, k, pub, b, step):
                 nb = {x: bg[x] for x in ("from", "slot", "credit", "side_credit") if x in bg}
                 nb.update(type="image", src=still, fit="still", tag=str(bg.get("tag") or "GENERATED").replace(" · CAMERA", ""))
                 b["bgs"][i] = nb; changed.append(i)
-        elif step == "smaller" and k == "long":
+        elif step in ("redraw", "smaller") and k == "long":
             from . import explainer
             from .pipeline import Job
-            rel = f"charts/_{which}_card_s80.jpg"
-            explainer.remake_card(job, Job(job).plan(), which, Path(pub) / rel, scale=0.8)
+            sc = 1.0 if step == "redraw" else 0.8   # redraw: the same size, every word fitted (cards._fit)
+            rel = f"charts/_{which}_card_{'fit' if step == 'redraw' else 's80'}.jpg"
+            explainer.remake_card(job, Job(job).plan(), which, Path(pub) / rel, scale=sc)
             nb = {x: bg[x] for x in ("from", "slot", "credit", "side_credit") if x in bg}
             nb.update(type="image", src=rel, fit="still", tag="GENERATED · CARD")
             b["bgs"][i] = nb; changed.append(i)
@@ -131,8 +133,7 @@ def _resplice(job, k, mp4, data, units, cfg, log, fade_end=False):
     frames are kept in edit/card_old_<a>.mp4. The last unit of a video with an end beat fades out as ffassembly does."""
     from . import edit, media, ffassembly
     job = Path(job); ed = job / "edit"; ed.mkdir(exist_ok=True)
-    k = "short" if k == "short" else "explainer"   # edit.TL's timeline keys
-    edit.ensure_keyframes(job, log, k)
+    k = "short" if k == "short" else "explainer"   # edit.TL's timeline keys (keyframes are prepared by the caller, off the GPU lock)
     total = edit.tl_frames(job, k)[1]
     for a, e in units:
         raw, seg = ed / "card_raw.mp4", ed / "card_seg.mp4"
@@ -157,7 +158,7 @@ def repair_cards(job, k, pub, tj, mp4, bids, cfg, log, wait=300):
     from . import beat_smoke, edit, gpu_lock
     job = Path(job); fixed = []
     for bid in bids:
-        for step in ("still", "smaller"):
+        for step in ("still", "redraw", "smaller"):
             data = json.loads(Path(tj).read_text(encoding="utf-8"))
             b = next((x for x in data.get("beats") or [] if x.get("id") == bid), None)
             if b is None: break
@@ -170,6 +171,9 @@ def repair_cards(job, k, pub, tj, mp4, bids, cfg, log, wait=300):
             if not units:
                 log(f"  card repair {bid}: no frame range for the card; left flagged"); break
             try:
+                # Factory trial 2 (12-16): the one-time keyframe prep (~5 min of CPU ffmpeg) ran under the GPU lock and held a
+                # live job's judge for 397 s - it runs before the lock now; only the Remotion render holds it
+                edit.ensure_keyframes(job, log, tk)
                 with gpu_lock.holder(desc=f"card-repair:{job.name}:{bid}", timeout=wait):
                     _resplice(job, k, mp4, data, units, cfg, log, fade_end=any(x.get("id") == "end" for x in data["beats"]))
                     Path(tj).write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -177,9 +181,9 @@ def repair_cards(job, k, pub, tj, mp4, bids, cfg, log, wait=300):
                 if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
                 log(f"  card repair {bid} ({step}) failed ({type(e).__name__}: {str(e)[:160]})"); break
             left = beat_smoke.scan(mp4, data, log, only={bid}, report=False)
-            if CARD_BUG not in _codes(left.get(bid)):
+            if not CARD_BUGS & _codes(left.get(bid)):
                 log(f"  card repair {bid}: fixed ({step})"); fixed.append(bid); break
-            log(f"  card repair {bid}: text still at the edge after '{step}'")
+            log(f"  card repair {bid}: card text still cut or missing after '{step}'")
     return fixed
 
 
