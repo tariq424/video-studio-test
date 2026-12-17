@@ -41,3 +41,10 @@ def test_the_page_lets_you_add_a_job_while_one_runs():
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
     assert "if(RUNJOB||STARTING)return" not in html
     assert "Add to queue" in html and "waiting · " in html
+
+
+def test_job_cards_use_status_colour_classes():
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "function stCls(x)" in html
+    assert ".job.st-run" in html and ".job.st-ok" in html and ".job.st-bad" in html
+    assert '${stCls(x)}' in html or " ${stCls(x)}" in html
