@@ -213,9 +213,10 @@ def test_the_emoji_sits_where_remotion_draws_it_in_a_short(tmp_path):
     assert 470 <= y0 <= 515, y0
 
 
-def test_the_emoji_in_a_wide_video_keeps_the_wide_spot(tmp_path):
+def test_the_emoji_in_a_wide_video_sits_in_the_bottom_band(tmp_path):
+    # Grok 12-16 (job 141425: the camera emoji at y 835, over the picture): the bottom band, H - ICON_BAND_16x9 (170)
     x0, x1, y0, y1 = _emoji_box(tmp_path, 1920, 1080)
-    assert 780 <= y0 <= 825 and 1920 - x1 >= 60, (y0, x1)
+    assert 910 <= y0 <= 955 and y1 < 1080 and 1920 - x1 >= 60, (y0, y1, x1)
 
 
 def test_a_stills_prerendered_camera_move_is_cut_not_drawn():
