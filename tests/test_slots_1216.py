@@ -23,7 +23,7 @@ class Slots1216(unittest.TestCase):
             if j: self.assertAlmostEqual(a, ids[j] / 12, places=3)   # starts at its OWN line
             self.assertAlmostEqual(b, ids[j + 1] / 12 if j + 1 < len(ids) else 1.0, places=3)
             self.assertEqual(v["director"]["vo_line"], f"line {ids[j]}")
-            self.assertTrue(v["director"]["vo"].startswith(f"w{int(279 * a)}"))
+            self.assertTrue(v["director"]["vo"].startswith(f"w{int(round(279 * a))} "))
 
     def test_the_torpor_shot_cannot_land_under_the_tongue_lines(self):
         s = _section(); plan = {"sections": [s]}

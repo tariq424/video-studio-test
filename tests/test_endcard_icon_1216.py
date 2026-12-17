@@ -63,5 +63,40 @@ class CardsNeverMoved(unittest.TestCase):
             self.assertNotIn("moves", data["beats"][0]["bgs"][0])
 
 
+class CardGuard(unittest.TestCase):
+    def test_framed_end_card_goes_back_to_its_still(self):
+        import tempfile
+        from app.studio import beat_smoke as S
+        with tempfile.TemporaryDirectory() as d:
+            pub = Path(d); (pub / "end_card_x.png").write_bytes(b"x")
+            data = {"beats": [{"id": "end", "dur": 6, "bgs": [{"type": "video", "src": "media/xa/framed_end_card_x_1.mp4",
+                                                                "still": "end_card_x.png", "moves": ["spin"], "from": 0,
+                                                                "tag": "GENERATED · CAMERA"}]},
+                              {"id": "s1", "dur": 6, "bgs": [{"type": "video", "src": "media/xa/framed_bird_1.mp4",
+                                                               "still": "bird.jpg", "moves": ["push"], "from": 0}]}]}
+            (pub / "bird.jpg").write_bytes(b"x")
+            done = []
+            S._cards_still(data, pub, done)
+            end = data["beats"][0]["bgs"][0]
+            self.assertEqual((end["type"], end["src"], end["fit"], end["tag"]), ("image", "end_card_x.png", "still", "GENERATED"))
+            self.assertEqual(data["beats"][1]["bgs"][0]["type"], "video")   # a picture beat keeps its move
+            self.assertEqual([x[1] for x in done], ["card-moved"])
+
+    def test_card_text_edge_checks_title_and_end_only(self):
+        from unittest import mock
+        from app.studio import beat_smoke as S, conveyor as C
+        data = {"beats": [{"id": "title", "start": 0, "dur": 3}, {"id": "s1", "start": 3, "dur": 10},
+                          {"id": "end", "start": 13, "dur": 6}]}
+        seen = []
+        with mock.patch.object(S, "_frame_png", side_effect=lambda m, t, f: seen.append(round(t, 1)) or True), \
+             mock.patch.object(C, "text_at_edge", side_effect=lambda f: "end" in Path(f).name):
+            bad = S.card_text_edge("x.mp4", data, log=lambda m: None)
+        self.assertEqual(seen, [1.5, 16.0, 17.8])     # title mid, end mid, end's last frame before the fade
+        self.assertEqual(set(bad), {"end"})
+        self.assertEqual(bad["end"][0][0], "card-text-edge")
+        for cid in ("card-moved", "card-text-edge", "vo-slice"):
+            self.assertIn(cid, S.CATALOG)
+
+
 if __name__ == "__main__":
     unittest.main()

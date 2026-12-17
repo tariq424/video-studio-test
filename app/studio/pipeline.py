@@ -1212,6 +1212,12 @@ class Studio:
                         from . import beat_smoke
                         beat_smoke.silent_hook(final, log); beat_smoke.av_drift(final, log); beat_smoke.dark_stretch(final, log)
                     except Exception: pass
+                    try:   # Grok 12-16 (job 141425 s3): every thinned picture still plays under the line it was judged for
+                        from . import conveyor
+                        vs = conveyor.vo_slices(cfg, j.dir, plan, log)
+                        if vs: j.save(vo_slice_open=vs)
+                    except Exception as e_:
+                        log(f"  smoke: [vo-slice] skipped ({type(e_).__name__}: {str(e_)[:120]})")
                     j.save(output=str(final)); _length_check(j, final, (s.get("minutes") or 0) * 60, "Long video", log)
                     try:   # owner, 2026-11-18: every video gets a designed thumbnail, the explainer too
                         from . import thumb916

@@ -155,6 +155,14 @@ CATALOG = {
                         "the replacement"),
     "chart-negative": ("2026-12-05 AI reckoning s2_1 'The Sell-Off': drawdowns (-12/-40/-70 %) drawn on a 0..1 axis, an empty "
                        "chart that passed", "guarded in charts.render (the bar axis spans min..max through zero)"),
+    "card-moved": ("2026-12-16 job 20261216_141425 (Hummingbirds): the end card played as a framed 'spin' clip and the video "
+                   "ended mid-spin; title/end card text cut at the frame edge", "legal_gate.static_bg keeps cards still; guard "
+                   "puts any framed card clip back on its still picture (fit still); the video fades out over its last second"),
+    "card-text-edge": ("2026-12-16 job 20261216_141425: card text cut off at the frame edge on the final frame",
+                       "scan: the title and end beats' frames are checked with conveyor.text_at_edge; flagged for the editor"),
+    "vo-slice": ("2026-12-16 job 20261216_141425 s3: after thinning, equal slots put the torpor picture under the tongue lines "
+                 "it was never judged for", "conveyor.thin spans start at each picture's own line (line_starts); "
+                 "conveyor.vo_slices checks every thinned picture's slot still says its planned line"),
     "chart-dark": ("2026-12-15 Grok Bot review of job 20261212_222706: 20 of 113 slots were charts on the near-black #0d1117 "
                    "page (87-96 % dark) - the black cards the owner kept seeing", "explainer._lit_chart: a chart is drawn "
                    "see-through over the card backdrop (previous picture blurred, else a lit gradient), never on the dark page"),
@@ -314,6 +322,52 @@ def _restore_stills(b, pub, done):
         nb.update(type="video", src=str(clip.relative_to(pub)).replace("\\", "/"), rate=1.0, fit="frame")
         b["bgs"][i] = nb
         done.append((b.get("id"), "recovered-still", f"{bg['src']} back to its clip {nb['src']}"))
+
+
+def _cards_still(data, pub, done):
+    """A title or end card that was given a camera move (a framed_* clip of a card still) plays its still picture instead."""
+    from . import short_variety as sv
+    for b in data.get("beats") or []:
+        for i, bg in enumerate(b.get("bgs") or []):
+            still = str(bg.get("still") or "")
+            if bg.get("type") != "video" or not still or not bg.get("moves"): continue
+            if not (b.get("id") in ("title", "end") or sv.CARD.search(Path(still).name) or "charts/" in still.replace("\\", "/")):
+                continue
+            if not (Path(pub) / still).is_file(): continue
+            nb = {k: bg[k] for k in ("from", "slot", "credit", "side_credit") if k in bg}
+            nb.update(type="image", src=still, fit="still", tag=str(bg.get("tag") or "GENERATED").replace(" · CAMERA", ""))
+            b["bgs"][i] = nb
+            done.append((b.get("id"), "card-moved", f"{Path(bg['src']).name} ({'/'.join(bg.get('moves') or [])}) back to its still {still}"))
+
+
+def _frame_png(mp4, t, out):
+    import subprocess
+    from . import media
+    subprocess.run([media._bin("ffmpeg"), "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, t):.2f}", "-i", str(mp4),
+                    "-frames:v", "1", str(out)], capture_output=True, timeout=60)
+    return Path(out).is_file()
+
+
+def card_text_edge(mp4, data, log=print):
+    """Grok 12-16: the title and end beats' text never runs off the frame - checked mid-beat and on the last frame before the
+    fade. -> {beat id: [("card-text-edge", detail)]}."""
+    import tempfile
+    from . import conveyor
+    bad = {}
+    try:
+        total = max((float(b.get("start") or 0) + float(b.get("dur") or 0) for b in data.get("beats") or []), default=0.0)
+        with tempfile.TemporaryDirectory() as d:
+            for b in data.get("beats") or []:
+                if b.get("id") not in ("title", "end"): continue
+                a = float(b.get("start") or 0); e = a + float(b.get("dur") or 0)
+                ts = [(a + e) / 2] + ([min(e, total) - 1.2] if b.get("id") == "end" else [])
+                for t in ts:
+                    f = Path(d) / f"{b['id']}_{t:.1f}.png"
+                    if _frame_png(mp4, t, f) and conveyor.text_at_edge(f):
+                        bad.setdefault(b["id"], []).append(("card-text-edge", f"text cut at the frame edge at {t:.1f}s"))
+    except Exception as x:
+        log(f"  card-text check skipped ({str(x)[:100]})")
+    return bad
 
 
 def _same_pose(b, pub, done):
@@ -482,6 +536,7 @@ def guard(data, pub, log=print):
         source_edits(data, pub, done)
     except Exception as e_:
         log(f"  source edits: skipped ({type(e_).__name__}: {str(e_)[:100]})")
+    _cards_still(data, pub, done)   # Grok 12-16 (job 141425 ended on a spinning end card): cards never move
     if job is not None:   # owner 2026-12-07: every shot's source and license archived next to the job
         try:
             from . import legal_gate
@@ -729,6 +784,9 @@ def scan(mp4, data, log=print, only=None, report=True):
     for bid, i, bg, a, e in shots:
         for cid, detail in measure(diffs, lumas, a - a0, min(e - a0, len(diffs)), bg):
             bad.setdefault(bid, []).append((cid, f"shot {i}: {detail}"))
+    if not only or only & {"title", "end"}:
+        for bid, ps in card_text_edge(mp4, data, log).items():
+            if not only or bid in only: bad.setdefault(bid, []).extend(ps)
     for bid, ps in bad.items():
         log(f"  smoke scan {bid}: " + "; ".join(f"[{c}] {d}" for c, d in ps))
     log(f"  smoke scan: {len(shots)} shot(s) checked, " + (f"{len(bad)} beat(s) need a splice: {', '.join(bad)}" if bad else "all clean"))

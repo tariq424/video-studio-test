@@ -102,6 +102,66 @@ def conveyable(v):
     return v.get("stock_src") != "yours"
 
 
+def _norm_words(text):
+    import re
+    return [re.sub(r"[^a-z0-9]", "", w.lower()) for w in str(text or "").split()]
+
+
+def line_starts(words, vis):
+    """[fraction of the section's words where visual i's own line starts]. Each line (director.vo, else vo) is found in order in
+    the narration by its first words; when any line can't be found in order, every visual gets its index share i / n."""
+    n0 = max(1, len(vis)); share = [i / n0 for i in range(len(vis))]
+    nw = _norm_words(" ".join(words)); N = len(nw)
+    if not N: return share
+    out, pos = [], 0
+    for v in vis:   # a visual with no line of its own (a chart, a card) sits between its neighbours
+        d = v.get("director") if isinstance(v.get("director"), dict) else {}
+        head = [w for w in _norm_words(d.get("vo_line") or d.get("vo") or v.get("vo") or "") if w][:6]
+        if not head: out.append(None); continue
+        k = next((x for x in range(pos, N - len(head) + 1) if nw[x:x + len(head)] == head), None)
+        if k is None: return share
+        out.append(k / N); pos = k + 1
+    if all(x is None for x in out): return share
+    out[0] = 0.0 if out[0] is None else out[0]
+    for i, x in enumerate(out):
+        if x is None:
+            j = next((k for k in range(i + 1, len(out)) if out[k] is not None), None)
+            hi, at = (out[j], j) if j is not None else (1.0, len(out))
+            out[i] = out[i - 1] + (hi - out[i - 1]) / (at - i + 1)
+    out[0] = 0.0
+    return out
+
+
+def vo_slices(cfg, job, plan, log=print, least=0.5):
+    """Grok 12-16 smoke check: a picture is judged against director.vo_line (the line it was planned for); the slot it plays in
+    must still say that line. -> {beat id: share of the line's words heard in its slot} for the beats under `least`."""
+    from . import explainer as X
+    job = Path(job); bad = {}
+    for si, s in enumerate(plan.get("sections", [])):
+        vis = list(s.get("visuals") or [])
+        if not any(isinstance(v.get("director"), dict) and v["director"].get("vo_line") for v in vis): continue
+        try:
+            wt, _ = X.section_words(cfg, job, s, log)
+            vd = X.spoken_dur(job / "voice" / f"{s['id']}.wav", wt)
+        except Exception as e:
+            log(f"  smoke: [vo-slice] {s.get('id')} skipped ({str(e)[:80]})"); continue
+        pause = float(cfg.get("explainer_pause_secs", 2.5)) if si < len(plan["sections"]) - 1 else 0.0
+        D = X.LEAD + vd + X.TAIL + pause
+        full = ([{"id": "_title"}] if si == 0 else []) + vis
+        bnd = X.slot_bounds(wt, full, D, first=si == 0)
+        for i, v in enumerate(full):
+            line = (v.get("director") or {}).get("vo_line") if isinstance(v.get("director"), dict) else None
+            if not line: continue
+            heard = {w for w0, a, _ in wt if bnd[i] - 0.3 <= X.LEAD + float(a) < bnd[i + 1] for w in _norm_words(w0)}
+            want = [w for w in _norm_words(line) if len(w) > 3]
+            if not want: continue
+            got = sum(1 for w in want if w in heard) / len(want)
+            if got < least: bad[v["id"]] = round(got, 2)
+    log("  smoke: [vo-slice] " + ", ".join(f"{k} hears {v:.0%} of its line" for k, v in bad.items()) if bad
+        else "  smoke: every thinned picture plays under its own line")
+    return bad
+
+
 def thin(cfg, plan, log=print):
     """owner 2026-12-13: "cut down on number of stills and vids and do camera moves with narration on top". Each section keeps
     about one picture beat per conveyor_beat_secs (22 s) of narration - evenly spread, charts and cards untouched - so every
@@ -123,16 +183,18 @@ def thin(cfg, plan, log=print):
         # Grok 12-16 (job 141425 s3): a kept picture keeps ITS OWN place in the narration - it runs from the start of its own line
         # to the start of the next kept one (explainer.slot_bounds), and is judged against that whole span
         kept = [i for i in range(len(vis)) if i not in pics or i in keep]
-        words = str(s.get("vo") or "").split(); n0 = len(vis)
+        words = str(s.get("vo") or "").split(); n0 = len(vis); N = len(words)
+        at = line_starts(words, vis)   # where each picture's own line starts (fraction of the words), else its index share
         for j, i in enumerate(kept):
-            a = 0.0 if j == 0 else i / n0
-            b = kept[j + 1] / n0 if j + 1 < len(kept) else 1.0
+            a = 0.0 if j == 0 else at[i]
+            b = at[kept[j + 1]] if j + 1 < len(kept) else 1.0
             vis[i]["span"] = [round(a, 4), round(b, 4)]
             if words and conveyable(vis[i]):
                 d = vis[i].get("director")
                 if not isinstance(d, dict): d = vis[i]["director"] = {}
                 d["vo_line"] = d.get("vo") or ""   # the line it was first planned for (kept for the smoke check)
-                d["vo"] = " ".join(words[int(len(words) * a):max(int(len(words) * a) + 1, int(len(words) * b))])
+                w0 = int(round(a * N)); w1 = max(w0 + 1, int(round(b * N)))   # the same rounding as explainer.slot_bounds
+                d["vo"] = " ".join(words[w0:w1])
         # Grok spec 12-16: a folded beat's parent (the nearest kept picture) - its Koda delivery is offered there
         s["visuals_folded"] = {vis[i]["id"]: vis[min(keep, key=lambda k: (abs(k - i), k))]["id"] for i in pics if i not in keep}
         s["visuals"] = [v for i, v in enumerate(vis) if i not in pics or i in keep]
