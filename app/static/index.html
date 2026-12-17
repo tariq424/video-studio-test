@@ -17,6 +17,7 @@ button{background:var(--acc);color:#111;border:0;border-radius:8px;padding:9px 1
 button.sec{background:transparent;color:var(--fg);border:1px solid var(--line)}button:disabled{opacity:.5;cursor:default}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .job{padding:10px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px;cursor:pointer}#jobs{max-height:70vh;overflow-y:auto}.job.sel{border-color:var(--acc)}
+/* owner 2026-12-04: running orange, finished green, stopped/failed red */.job.st-run{background:#fff1dc;border-color:#f0a040}.job.st-ok{background:#e9f6ea;border-color:#9fd3a4}.job.st-bad{background:#fde8e8;border-color:#e8a0a0}.job.st-run.sel,.job.st-ok.sel,.job.st-bad.sel{border-color:var(--acc);border-width:2px}
 .stages{display:flex;gap:4px;flex-wrap:wrap;margin:10px 0}.st{font-size:12px;padding:3px 8px;border-radius:6px;background:var(--inset);border:1px solid var(--line);color:var(--mut)}
 .st.done{color:#fff;background:#1a9e6b;border-color:#1a9e6b}.st.cur{color:#111;background:var(--acc);border-color:var(--acc);font-weight:700}
 pre{background:var(--inset);border:1px solid var(--line);border-radius:8px;padding:10px;max-height:320px;overflow:auto;font-size:12.5px;white-space:pre-wrap}
@@ -241,7 +242,8 @@ function elapsed(x){if(!x.created)return '';const live=LIVE_ST.includes(x.status
 function waitText(x){if(x.status=='queued'&&!x.queue_pos)x=(JOBS_LAST||[]).find(y=>y.id==x.id)||x;if(x.status!='queued'||!x.queue_pos)return '';const n=x.queue_pos,o=n==1?'next':`${n}${n==2?'nd':n==3?'rd':'th'} in line`;
  return `waiting · ${o}`+(x.waiting_for?` · starts after ${esc(String(x.waiting_for.title).slice(0,40))}`:'')}
 function vlen(x){if(LIVE_ST.includes(x.status))return '';const a=[],fmtTs=v=>{v=Math.round(v);return Math.floor(v/60)+':'+String(v%60).padStart(2,'0')};if(x.video_secs)a.push((x.short_video_secs?'explainer ':'video ')+fmtTs(x.video_secs));if(x.short_video_secs)a.push('Short '+fmtTs(x.short_video_secs));return a.join(' · ')}
-function jobRow(x){const t=elapsed(x),w=waitText(x),L=vlen(x);return `<div class="job ${x.id==sel?'sel':''}" onclick="selectJob('${x.id}')"><b>${esc(jt(x))}</b><div class="mut" style="font-size:12px">${x.id} · ${w?`<span data-testid="job-waiting" style="color:var(--acc)">${w}</span>`:(x.cancelled&&x.status=='stopped'?'cancelled':x.status)+' · '+x.stage}${t?` · <span data-elapsed="${x.id}">${t}</span>`:''}${L?` · <span data-testid="job-video-length">${L}</span>`:''}</div></div>`}
+function jobRow(x){const t=elapsed(x),w=waitText(x),L=vlen(x);return `<div class="job ${x.id==sel?'sel':''} ${stCls(x)}" onclick="selectJob('${x.id}')"><b>${esc(jt(x))}</b><div class="mut" style="font-size:12px">${x.id} · ${w?`<span data-testid="job-waiting" style="color:var(--acc)">${w}</span>`:(x.cancelled&&x.status=='stopped'?'cancelled':x.status)+' · '+x.stage}${t?` · <span data-elapsed="${x.id}">${t}</span>`:''}${L?` · <span data-testid="job-video-length">${L}</span>`:''}</div></div>`}
+function stCls(x){return x.status=='running'?'st-run':x.status=='finished'?'st-ok':['error','stopped','cancelled','failed','blocked'].includes(x.status)?'st-bad':''}
 let JQ='';function jSearch(){JQ=($('jq').value||'').trim().toLowerCase();loadJobs()}
 let JWAIT={all:[],q:'',idx:0};
 function jWaitSearch(){JWAIT.q=($('jwaitq').value||'').trim().toLowerCase();JWAIT.idx=0;jWaitPaint()}
