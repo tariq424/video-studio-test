@@ -120,6 +120,19 @@ def thin(cfg, plan, log=print):
         if len(pics) <= want: continue
         keep = {pics[int((k + 0.5) * len(pics) / want)] for k in range(want)}
         s["visuals_thinned"] = [vis[i]["id"] for i in pics if i not in keep]
+        # Grok 12-16 (job 141425 s3): a kept picture keeps ITS OWN place in the narration - it runs from the start of its own line
+        # to the start of the next kept one (explainer.slot_bounds), and is judged against that whole span
+        kept = [i for i in range(len(vis)) if i not in pics or i in keep]
+        words = str(s.get("vo") or "").split(); n0 = len(vis)
+        for j, i in enumerate(kept):
+            a = 0.0 if j == 0 else i / n0
+            b = kept[j + 1] / n0 if j + 1 < len(kept) else 1.0
+            vis[i]["span"] = [round(a, 4), round(b, 4)]
+            if words and conveyable(vis[i]):
+                d = vis[i].get("director")
+                if not isinstance(d, dict): d = vis[i]["director"] = {}
+                d["vo_line"] = d.get("vo") or ""   # the line it was first planned for (kept for the smoke check)
+                d["vo"] = " ".join(words[int(len(words) * a):max(int(len(words) * a) + 1, int(len(words) * b))])
         # Grok spec 12-16: a folded beat's parent (the nearest kept picture) - its Koda delivery is offered there
         s["visuals_folded"] = {vis[i]["id"]: vis[min(keep, key=lambda k: (abs(k - i), k))]["id"] for i in pics if i not in keep}
         s["visuals"] = [v for i, v in enumerate(vis) if i not in pics or i in keep]
@@ -173,9 +186,7 @@ def slot_secs(cfg, job, plan, log=print):
             D = X.LEAD + vd + X.TAIL + pause
             vis = list(s.get("visuals") or [])
             if si == 0: vis = [{"id": "_title"}] + vis
-            bnd = X._bounds(wt, len(vis), D)
-            if si == 0 and len(vis) > 1 and bnd[1] > X.TITLE_SECS:
-                n = len(vis); bnd = [0.0, X.TITLE_SECS] + [X.TITLE_SECS + (D - X.TITLE_SECS) * k / (n - 1) for k in range(1, n - 1)] + [D]
+            bnd = X.slot_bounds(wt, vis, D, first=si == 0)
             for i, v in enumerate(vis):
                 if v["id"] != "_title": out[v["id"]] = max(1.5, bnd[i + 1] - bnd[i])
         except Exception as e:

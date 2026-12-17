@@ -186,6 +186,28 @@ def _bounds(wt, n, D):
     return b
 
 
+def slot_bounds(wt, vis, D, first=False):
+    """The section's slot boundaries. Grok 12-16 (job 141425: thin() kept 5 of s3's 12 pictures and EQUAL slots put the torpor
+    shot under the tongue lines): visuals that carry "span" [a, b] (fractions of the section's words, set by conveyor.thin)
+    run from the start of their own line to the start of the next kept picture's line; otherwise the older equal split."""
+    lo = 1 if (first and vis and vis[0].get("id") == "_title") else 0
+    spans = [v.get("span") for v in vis[lo:]]
+    if not wt or not spans or any(not (isinstance(x, (list, tuple)) and len(x) == 2) for x in spans):
+        bnd = _bounds(wt, len(vis), D)
+        if first and len(vis) > 1 and bnd[1] > TITLE_SECS:   # the title for ~3 s, then the hook's pictures share the rest
+            n = len(vis)
+            bnd = [0.0, TITLE_SECS] + [TITLE_SECS + (D - TITLE_SECS) * k / (n - 1) for k in range(1, n - 1)] + [D]
+        return bnd
+    starts = [LEAD + a for _, a, _ in wt]; n = len(starts)
+    b = [0.0] + ([min(TITLE_SECS, D / 2)] if lo else [])
+    for k in range(1, len(spans)):
+        i = min(n - 1, max(0, int(round(float(spans[k][0]) * n))))
+        b.append(max(b[-1] + 0.8, starts[i]))
+    b.append(D)
+    if len(b) >= 2 and b[-2] >= D - 0.5: return _bounds(wt, len(vis), D)   # degenerate: the older split
+    return b
+
+
 MIN_RATE = 0.6   # the slowest a clip is played (Teaser rate floor); past that it freezes
 
 
@@ -473,10 +495,7 @@ def build(job, plan, cfg, log, stop=lambda: False):
         D = LEAD + vd + TAIL + pause
         vis = list(s["visuals"])
         if si == 0: vis = [{"id": "_title", "type": "chart", **({"card": title_card} if title_card else {})}] + vis
-        bnd = _bounds(wt, len(vis), D)
-        if si == 0 and len(vis) > 1 and bnd[1] > TITLE_SECS:   # the title for ~3 s, then the hook's pictures share the rest
-            n = len(vis)
-            bnd = [0.0, TITLE_SECS] + [TITLE_SECS + (D - TITLE_SECS) * k / (n - 1) for k in range(1, n - 1)] + [D]
+        bnd = slot_bounds(wt, vis, D, first=si == 0)
         # 2026-12-04 (Katt explainer s1): each source clip got only its own length and pushed the freed time onto the visuals
         # AFTER it, so after five clips the last one (a 6 s STAGE clip) had to cover 57 s - slowed, frozen, then a text card.
         # Now every visual has a playable length (a clip: its length at the slowest allowed rate; a still or graphic: no
