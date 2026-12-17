@@ -72,8 +72,9 @@ def groups(wt, max_words=24):
         res[i]["end"] = max(res[i]["end"], res[i + 1]["start"])
     return res
 
-EMOJI_PROMPT = """Below are the on-screen captions of an explainer video, numbered. Pick an emoji icon for most of them (about three in four; these are full sentences),
-one that illustrates the caption's key word or idea (e.g. money -> 💰, AI -> 🤖, brain -> 🧠, space -> 🚀, danger -> ⚠️,
+EMOJI_PROMPT = """Below are the on-screen captions of an explainer video, numbered. Pick an emoji icon only for a caption whose MAIN
+SUBJECT is a thing an emoji shows (Grok 12-16: "high-speed video shows both mechanisms" is about a hummingbird's tongue - a camera
+there is wrong; a word said in passing never gets one). Leave the others out; fewer is better. The emoji illustrates that main subject (e.g. money -> 💰, AI -> 🤖, brain -> 🧠, space -> 🚀, danger -> ⚠️,
 school -> 🎓, time -> ⏰, growth -> 📈, energy -> ⚡, eye -> 👁️, lock/security -> 🔒, globe -> 🌍, law -> ⚖️, chip -> 💾, robot -> 🦾,
 plane -> ✈️, factory -> 🏭, data -> 📊, warning -> 🚨, idea -> 💡). Never the same emoji twice in a row.
 Use common, unambiguous emoji only. No flags, no faces of specific people.

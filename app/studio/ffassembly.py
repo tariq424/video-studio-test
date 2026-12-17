@@ -444,7 +444,7 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
     if data.get("progress") is not False:
         extra += ["-f", "lavfi", "-i", f"color=c=0xFFC83D:s={W}x10:r={FPS}"]
         flt += f";[{last}][{n_in}:v]overlay=x='-w+w*t/{total:.3f}':y=0:shortest=1[c2]"; last = "c2"
-    flt += f";[{last}]null[v]"
+    flt += end_fade(data, total, last)
     media.ff(*ins, "-i", pub / (data.get("audio") or "voice.wav"), *extra, "-filter_complex", flt, "-map", "[v]", "-map", f"{k}:a",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k",
              "-t", f"{total:.3f}", "-movflags", "+faststart", joined, timeout=7200)
@@ -532,10 +532,21 @@ def _credit_png(text, wd):
 ICON_DY, ICON_DX = 0.238, 0.083
 
 
+ICON_BAND_16x9 = 170   # Grok 12-16 / overlays-at-bottom: Teaser.tsx ICON_BAND_16x9 (was H - 300, mid-right over the picture)
+END_FADE_S = 1.0       # Grok 12-16 (job 141425 ended mid-spin): the video fades out over its last second, never ends on motion
+
+
+def end_fade(data, total, last):
+    """-> the filter tail that labels [v]: a fade to black over the last END_FADE_S when the video has an end beat, else null."""
+    if any(b.get("id") == "end" for b in data.get("beats") or []):
+        return f";[{last}]fade=t=out:st={max(0.0, total - END_FADE_S):.3f}:d={END_FADE_S}[v]"
+    return f";[{last}]null[v]"
+
+
 def icon_place(ic):
     """-> (font px, right gap px, top px) of an icon's PNG on the W x H frame, matching Teaser.tsx Icon."""
     tall = H > W; fs = 84 if tall else 80
-    top = (470 if ic.get("top") else 1290) if tall else H - 300
+    top = (470 if ic.get("top") else 1290) if tall else H - ICON_BAND_16x9   # bottom band, level with the captions
     return fs, (36 if tall else 60) + round(fs * ICON_DX) - 1, top + round(fs * ICON_DY) - 1
 
 

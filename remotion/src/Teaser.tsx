@@ -29,11 +29,13 @@ const Tag: React.FC<{ tag: string; hideFrom: number }> = ({ tag, hideFrom }) => 
   );
 };
 
-// emoji above the caption (a small pop-in), for the caption it belongs to
+// emoji beside the caption (a small pop-in), for the caption it belongs to. Grok 12-16 / owner overlays-at-bottom: in 16:9 it sits
+// in the bottom band at the right, level with the captions (was height-300: mid-right, over the picture - job 141425 at 6:05)
+export const ICON_BAND_16x9 = 170;
 const Icon: React.FC<{ e: string; dur: number; top?: boolean }> = ({ e, dur, top }) => {
   const f = useCurrentFrame(); const { fps, width, height } = useVideoConfig(); const t = f / fps; const tall = height > width;
   const k = interpolate(t, [0, 0.18], [0.6, 1], { extrapolateRight: "clamp" }); const o = interpolate(t, [0, 0.12, dur - 0.15, dur], [0, 1, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
-  return <div style={{ position: "absolute", right: tall ? 36 : 60, top: tall ? (top ? LIFT_ICON_Y : 1290) : height - 300, textAlign: "right", fontSize: tall ? 84 : 80, opacity: o,
+  return <div style={{ position: "absolute", right: tall ? 36 : 60, top: tall ? (top ? LIFT_ICON_Y : 1290) : height - ICON_BAND_16x9, textAlign: "right", fontSize: tall ? 84 : 80, opacity: o,
     transform: `scale(${k})`, transformOrigin: "right center", fontFamily: "'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif", filter: "drop-shadow(0 6px 14px rgba(0,0,0,0.6))" }}>{e}</div>;
 };
 
