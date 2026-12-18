@@ -1345,6 +1345,33 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             except Exception as e:
                 log(f"  {bid}: snippet not joined ({str(e)[:80]}); our own picture alone")
                 legal["used"] -= snippet["secs"]
+        if res and str(res).endswith(".mp4"):
+            from . import video_qc
+            if video_qc.enforce_on(cfg):
+                ch = flow_ready_first(chain(cfg, pool_row), job, bid, cfg)
+                more = ch[ch.index(rung) + 1:] if rung in ch else []
+                action, _q = video_qc.gate_beat(cfg, job, bid=bid, clip=res, prompt=shot, vo=vo,
+                                                real=(origin_of(rung, why) == "real"), people=named, rung=rung,
+                                                more_rungs=more, log=log, stop=stop)
+                if action == "allow":
+                    if c.pop("qc_retry_armed", None):
+                        try:
+                            from . import revisit
+                            revisit.plant(job, beat_id=bid, stage="video_qc", rung="video_qc", failure_class="deterministic",
+                                          reason="QC soft reject; kept next rung clip")
+                        except Exception:
+                            pass
+                elif action == "floor":
+                    tries[-1].update(ok=False, why="video QC REJECT (wrong subject) - floor")
+                    log(f"  {bid}: {rung}: video QC wrong subject; floor")
+                    res = None
+                    break
+                elif action in ("reject_soft", "reject_hard", "absent"):
+                    tries[-1].update(ok=False, why=f"video QC {action} - next rung")
+                    log(f"  {bid}: {rung}: video QC {action}; next rung")
+                    if action == "reject_soft" and not c.get("qc_retry_armed"):
+                        c["qc_retry_armed"] = True
+                    res = None
         if res:
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))

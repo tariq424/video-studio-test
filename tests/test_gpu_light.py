@@ -13,6 +13,12 @@ sys.path.insert(0, str(APP))
 from studio import conveyor, gpu_lock  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_enforce_video_qc(monkeypatch):
+    from studio import video_qc
+    monkeypatch.setattr(video_qc, "gate_beat", lambda *a, **k: ("allow", {}))
+
+
 @pytest.fixture
 def other_holder(tmp_path, monkeypatch):
     """Another process (standing in for the Factory) holds the machine-wide GPU lock."""
