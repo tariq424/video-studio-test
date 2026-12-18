@@ -35,6 +35,10 @@ _STOP = set(("a an the and or but so of to in on at for with from by as is was w
              "he his him she her they them their we our you your i my me has have had do does did will would can could").split())
 _NUMW = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
          "ten": "10", "eleven": "11", "twelve": "12", "thirteen": "13", "hundred": "100", "thousand": "1000"}
+# Excluded from shared-number evidence (incl. spoken one..twelve after normalization).
+_SMALL_NUM_MAX = 12
+_YEAR_LO, _YEAR_HI = 1900, 2099
+_ANAPHOR_START = re.compile(r"^(?:It'?s|It|They|This|That|Those|These)\b", re.I)
 
 _CLAIM_STEMS = (
     "predat", "dump", "relocat", "reservoir", "influenza", "avian", "flu", "crop", "broccoli", "lettuce", "bean",
@@ -50,6 +54,11 @@ def _stem(w):
         if len(w) > 4 and w.endswith(suf):
             return w[:-len(suf)]
     return w
+
+
+_OVERLAP_NUM_STEMS = {_stem(w) for w in (
+    *_ONES, *_TENS, "hundred", "thousand", "million", "billion", "trillion", "nineteen", "twenty", "zero", "oh",
+)}
 
 
 def _parse_spoken_int(words, i):
@@ -198,6 +207,67 @@ def _content_words(t):
     return {_stem(x) for x in toks if x and x not in _STOP and len(x) > 1}
 
 
+def _overlap_words(word_set):
+    return {w for w in word_set if w not in _OVERLAP_NUM_STEMS}
+
+
+def _int_num(tok):
+    try:
+        return int(float(str(tok).replace(",", "")))
+    except (TypeError, ValueError):
+        return None
+
+
+def _significant_nums(nums):
+    out = set()
+    for n in nums:
+        v = _int_num(n)
+        if v is None:
+            continue
+        if v <= _SMALL_NUM_MAX:
+            continue
+        if _YEAR_LO <= v <= _YEAR_HI:
+            continue
+        out.add(str(v))
+    return out
+
+
+def _novel_word_ratio(new_words, prior_words):
+    if not new_words:
+        return 0.0
+    return len(new_words - prior_words) / len(new_words)
+
+
+def _starts_anaphor(sent):
+    return bool(_ANAPHOR_START.match(str(sent or "").strip()))
+
+
+def _elaborates_prior(anaphor_sent, antecedent_sent):
+    aw = _overlap_words(_content_words(anaphor_sent))
+    bw = _overlap_words(_content_words(antecedent_sent))
+    if not aw:
+        return True
+    return _jaccard(aw, bw) >= 0.38
+
+
+def _pair_introduces_new(sent_a, sent_b, prior_sigs):
+    prior_words = set()
+    for ps in prior_sigs:
+        prior_words |= ps.get("owords", ps["words"])
+    combo = _overlap_words(_content_words(sent_a)) | _overlap_words(_content_words(sent_b))
+    if len(combo - prior_words) >= 4:
+        return True
+    return _novel_word_ratio(combo, prior_words) >= 0.42
+
+
+def _clean_vo(text):
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    t = re.sub(r"\s+([.!?])", r"\1", t)
+    t = re.sub(r"([.!?])\s*([.!?])+", r"\1", t)
+    t = re.sub(r"(?<=[a-z])\.\s+\.", ".", t, flags=re.I)
+    return t.strip()
+
+
 def _bigrams(words):
     ws = sorted(words)
     if len(ws) < 2:
@@ -226,14 +296,17 @@ def _crop_hits(words):
 
 def _sent_sig(sent):
     cw = _content_words(sent)
-    return {"norm": _norm_match(sent), "nums": _number_set(sent), "words": cw, "bigrams": _bigrams(cw),
-            "entities": _entities(sent)}
+    ow = _overlap_words(cw)
+    return {
+        "norm": _norm_match(sent), "nums": _number_set(sent), "words": cw, "owords": ow,
+        "bigrams": _bigrams(ow), "entities": _entities(sent),
+    }
 
 
 def sentences_redundant(new_sent, prior_sigs, *, near_word=0.58, near_bi=0.42):
     """True when new_sent largely repeats something in prior_sigs (cross-section or earlier in section)."""
     ns = _sent_sig(new_sent)
-    if len(ns["words"]) < 4 and not ns["nums"]:
+    if len(ns["owords"]) < 4 and not _significant_nums(ns["nums"]):
         return False
     for ps in prior_sigs:
         if ns["norm"] == ps["norm"]:
@@ -243,26 +316,40 @@ def sentences_redundant(new_sent, prior_sigs, *, near_word=0.58, near_bi=0.42):
         if len(ps["norm"].split()) >= 6 and ps["norm"] in ns["norm"]:
             return True
         shared_nums = ns["nums"] & ps["nums"]
-        wj = _jaccard(ns["words"], ps["words"])
+        significant = _significant_nums(shared_nums)
+        nw, pw = ns["owords"], ps.get("owords", ps["words"])
+        wj = _jaccard(nw, pw)
         bj = _jaccard(ns["bigrams"], ps["bigrams"])
-        overlap_words = ns["words"] & ps["words"]
-        if shared_nums:
-            significant = {n for n in shared_nums if n not in ("0", "1") or len(shared_nums) >= 2}
-            if significant:
-                if wj >= 0.18 or len(overlap_words) >= 3:
-                    return True
-                if _claim_overlap(ns["words"], ps["words"]) >= 1:
-                    return True
+        overlap_words = nw & pw
+        if significant:
+            claims = _claim_overlap(ns["words"], ps["words"])
+            low_novel = _novel_word_ratio(nw, pw) < 0.38
+            if low_novel and (wj >= 0.18 or len(overlap_words) >= 3):
+                return True
+            if low_novel and claims >= 1 and wj >= 0.10:
+                return True
+            if claims >= 2 and (wj >= 0.12 or len(overlap_words) >= 2):
+                return True
+            if claims >= 1 and len(overlap_words) >= 2 and wj >= 0.20 and _novel_word_ratio(nw, pw) < 0.65:
+                return True
+        shared_years = {n for n in shared_nums if (v := _int_num(n)) and _YEAR_LO <= v <= _YEAR_HI}
+        if shared_years and not significant:
+            if wj >= 0.30 and len(overlap_words) >= 3:
+                return True
+            if wj >= 0.25 and _claim_overlap(ns["words"], ps["words"]) >= 2:
+                return True
         if len(_crop_hits(ns["words"]) & _crop_hits(ps["words"])) >= 4:
             return True
-        if wj >= near_word and (shared_nums or bj >= 0.25):
+        sig_any = significant or _significant_nums(shared_nums)
+        if wj >= near_word and (sig_any or bj >= 0.25):
             return True
         if bj >= near_bi and wj >= 0.30:
             return True
-        if len(shared_nums) >= 1 and bj >= 0.30:
+        if significant and bj >= 0.30 and _novel_word_ratio(nw, pw) < 0.45:
             return True
-        if len(shared_nums) >= 1 and len(overlap_words) >= 2 and _claim_overlap(ns["words"], ps["words"]) >= 1:
-            return True
+        if significant and len(overlap_words) >= 2 and _claim_overlap(ns["words"], ps["words"]) >= 1:
+            if _novel_word_ratio(nw, pw) < 0.42:
+                return True
         ent = ns["entities"] & ps["entities"]
         if ent and wj >= 0.22 and _claim_overlap(ns["words"], ps["words"]) >= 1:
             return True
@@ -273,7 +360,8 @@ def sentences_redundant(new_sent, prior_sigs, *, near_word=0.58, near_bi=0.42):
         if "predat" in ns["norm"] or "predat" in ps["norm"]:
             if nat and any(x in ns["words"] | ps["words"] for x in ("check", "zero", "almost")):
                 return True
-        if _is_commentary_take(new_sent) and (shared_nums or _claim_overlap(ns["words"], ps["words"]) >= 1) and wj >= 0.08:
+        comm_sig = significant or _significant_nums(shared_nums)
+        if _is_commentary_take(new_sent) and (comm_sig or _claim_overlap(ns["words"], ps["words"]) >= 1) and wj >= 0.08:
             return True
     return False
 
@@ -291,40 +379,55 @@ def sanitize_script(plan, log=print):
     for si, s in enumerate(secs):
         sents = _vo_sentences(s["vo"])
         kept, local = [], []
-        for j, sent in enumerate(sents):
+        j = 0
+        while j < len(sents):
+            sent = sents[j]
             exact_prior = prior + local
-            is_opening_hook = si == 0 and j == 0
-            if sentences_redundant(sent, exact_prior):
-                sn = _sent_sig(sent)["norm"]
-                exact_dup = any(sn == p["norm"] for p in exact_prior)
+            is_opening_hook = si == 0 and j == 0 and not kept
+            drop = sentences_redundant(sent, exact_prior)
+            sn = _sent_sig(sent)["norm"]
+            exact_dup = any(sn == p["norm"] for p in exact_prior)
+            if drop and j + 1 < len(sents) and _starts_anaphor(sents[j + 1]):
+                if not exact_dup and _pair_introduces_new(sent, sents[j + 1], exact_prior):
+                    drop = False
+            if drop:
                 if is_opening_hook and not exact_dup:
-                    kept.append(sent)
-                    sig = _sent_sig(sent)
-                    local.append(sig)
-                    prior.append(sig)
+                    drop = False
+            if drop:
+                if j + 1 < len(sents) and _starts_anaphor(sents[j + 1]) and _elaborates_prior(sents[j + 1], sent):
+                    if _is_commentary_take(sent):
+                        log(f"  {s.get('id')}: dropped commentary repeating earlier narration: \"{sent[:70]}\"")
+                    else:
+                        log(f"  {s.get('id')}: dropped cross-section repeat: \"{sent[:70]}\"")
+                    dropped += 1
+                    follow = sents[j + 1]
+                    log(f"  {s.get('id')}: dropped dangling follow-up: \"{follow[:70]}\"")
+                    dropped += 1
+                    j += 2
                     continue
                 if _is_commentary_take(sent):
                     log(f"  {s.get('id')}: dropped commentary repeating earlier narration: \"{sent[:70]}\"")
-                    dropped += 1
-                    continue
-                log(f"  {s.get('id')}: dropped cross-section repeat: \"{sent[:70]}\"")
+                else:
+                    log(f"  {s.get('id')}: dropped cross-section repeat: \"{sent[:70]}\"")
                 dropped += 1
+                j += 1
                 continue
             kept.append(sent)
             sig = _sent_sig(sent)
             local.append(sig)
             prior.append(sig)
+            j += 1
         if not kept and sents:
-            for sent in sents:
-                if not sentences_redundant(sent, prior):
-                    kept.append(sent)
-                    prior.append(_sent_sig(sent))
-            if not kept:
-                dropped += len(sents)
+            if len(sents) > 1:
+                kept = [sents[0]]
+                prior.append(_sent_sig(kept[0]))
+            else:
                 s["vo"] = ""
                 continue
         if kept != sents:
-            s["vo"] = " ".join(kept)
+            s["vo"] = _clean_vo(" ".join(kept))
+        else:
+            s["vo"] = _clean_vo(s.get("vo") or "")
     if dropped:
         log(f"script sanitizer: dropped {dropped} duplicate sentence(s)")
     return dropped

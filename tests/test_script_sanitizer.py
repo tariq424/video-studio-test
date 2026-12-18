@@ -68,6 +68,73 @@ def test_pasted_text_brief_no_podcast_framing():
     assert "podcast" not in plan["source_spoken"].lower()
 
 
+def test_small_number_one_does_not_false_match():
+    plan = {"sections": [
+        {"id": "s1", "vo": "Gardeners worry about one seedling trampled by roaming birds."},
+        {"id": "s2", "vo": "The one rule everyone agrees on: residents are asked not to feed feral chickens."},
+    ]}
+    n = sanitize_script(plan, log=lambda m: None)
+    assert "one rule everyone agrees on" in plan["sections"][1]["vo"].lower()
+    assert "not to feed feral chickens" in plan["sections"][1]["vo"].lower()
+
+
+def test_shared_stat_with_major_new_facts_kept():
+    plan = {"sections": [{
+        "id": "s1",
+        "vo": (
+            "Officials cull more than 1,300 feral chickens a month. "
+            "So the plan is to stop feeding them, then trap them, sedate them, and shoot them with air rifles at scale, "
+            "removing more than thirteen hundred birds a month."
+        ),
+    }]}
+    n = sanitize_script(plan, log=lambda m: None)
+    assert "air rifles" in plan["sections"][0]["vo"].lower()
+    assert "trap them" in plan["sections"][0]["vo"].lower()
+
+
+def test_year_only_overlap_keeps_new_timeline_sentence():
+    plan = {"sections": [
+        {"id": "s1", "vo": "By late twenty twenty-five, the government had moved from counting chickens to culling them."},
+        {"id": "s2", "vo": "In December twenty twenty-five, the response widened."},
+    ]}
+    sanitize_script(plan, log=lambda m: None)
+    assert "december" in plan["sections"][1]["vo"].lower()
+    assert "response widened" in plan["sections"][1]["vo"].lower()
+
+
+def test_drop_repeat_does_not_leave_dangling_its():
+    plan = {"sections": [{
+        "id": "root",
+        "vo": (
+            "Farmer Tom Wadson points to a specific habit: people dump the birds somewhere else. "
+            "It's a quiet, ongoing relocation program that turns one household's nuisance into neighborhood-wide breeding stock."
+        ),
+    }]}
+    prior_line = (
+        "People who do not want chickens simply relocate them to another neighborhood, spreading the problem."
+    )
+    cross = {"sections": [
+        {"id": "a", "vo": prior_line},
+        {"id": "root", "vo": plan["sections"][0]["vo"]},
+    ]}
+    sanitize_script(cross, log=lambda m: None)
+    vo = cross["sections"][1]["vo"].lower()
+    if "it's a quiet" in vo or "it is a quiet" in vo:
+        assert "wadson" in vo or "dump" in vo
+
+
+def test_section_never_emptied_and_no_double_period():
+    plan = {"sections": [{
+        "id": "b9",
+        "vo": "Officials remove 1,300 birds monthly. rolled down a hole. Honestly, the policy is harsh.",
+    }]}
+    sanitize_script(plan, log=lambda m: None)
+    vo = plan["sections"][0]["vo"]
+    assert vo.strip()
+    assert "  ." not in vo
+    assert ". ." not in vo
+
+
 def test_sanitize_idempotent():
     plan = {"sections": [
         {"id": "s1", "vo": "Wilhelm Marr coined the term in 1879. He wrote a pamphlet."},
