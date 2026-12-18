@@ -24,6 +24,60 @@ GPU_STAGES = {"charts", "voice", "captions", "conveyor", "presenter", "motion", 
 YT_ID = re.compile(r"(?:youtu\.be/|youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/))([A-Za-z0-9_-]{11})")
 
 
+_PASTED_GENERIC = frozenset({"", "pasted notes", "notes"})
+_TOPIC_BOILERPLATE = re.compile(
+    r"^(?:here is (?:the )?(?:unified )?narrative|unified narrative|below is|the following is)\b",
+    re.I,
+)
+
+
+def is_generic_pasted_title(title):
+    """True when the stored title is the default pasted-text placeholder, not a real user or source name."""
+    return (title or "").strip().lower() in _PASTED_GENERIC
+
+
+def _clean_topic_line(line, max_len=80):
+    line = re.sub(r"\s+", " ", (line or "").strip())
+    if not line:
+        return ""
+    if len(line) <= max_len:
+        return line
+    cut = line[:max_len].rfind(" ")
+    return ((line[:cut] if cut > 40 else line[:max_len]).rstrip() + "…")
+
+
+def topic_from_pasted_notes(job_dir):
+    """First meaningful line from pasted notes when no script title exists yet."""
+    src = Path(job_dir) / "src"
+    for name in ("pasted.txt", "notes.txt"):
+        p = src / name
+        if not p.is_file():
+            continue
+        for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = re.sub(r"\s+", " ", raw).strip()
+            if len(line) < 8 or _TOPIC_BOILERPLATE.match(line):
+                continue
+            return _clean_topic_line(line)
+    return ""
+
+
+def display_title(j):
+    """Title for API/UI: resolve pasted-notes placeholders from plans or notes without writing state.json."""
+    title = (j.state.get("title") or "").strip()
+    if title and not is_generic_pasted_title(title):
+        return title
+    pl = j.plan()
+    if pl and (pl.get("title") or "").strip():
+        return pl["title"].strip()
+    sp = j.short_plan()
+    if sp and (sp.get("title") or "").strip():
+        return sp["title"].strip()
+    topic = topic_from_pasted_notes(j.dir)
+    if topic:
+        return topic
+    return title or "Pasted notes"
+
+
 def provisional_title(url="", src_title="", upload_name=""):
     """A readable job title from the moment the job exists, so a job that fails before its transcript never shows a bare URL
     (owner, 2026-11-29). The real title replaces it once the source is read."""
@@ -391,7 +445,8 @@ class Studio:
     def list(self):
         out = []
         for d in self.jobs_dir().iterdir():
-            if d.is_dir() and (d / "state.json").exists(): s = Job(d).state; s["id"] = d.name; out.append(s)
+            if d.is_dir() and (d / "state.json").exists():
+                j = Job(d); s = j.state; s["id"] = d.name; s["title"] = display_title(j); out.append(s)
         # owner 2026-12-02: a job sent while another renders waits in the queue and says so: its place in line (the worker's
         # order: editor work, then Newsroom, then hand jobs, each oldest first) and the job it is waiting for
         cur = self.current
@@ -1018,6 +1073,8 @@ class Studio:
                 from . import director
                 director.route_plan(j.dir, plan, cfg, log, stop, kind="long")
                 j.save_plan(plan)
+                if is_generic_pasted_title(j.state.get("title")) and (plan.get("title") or "").strip():
+                    j.save(title=plan["title"].strip())
             elif st == "short_script":
                 if s.get("provider"): cfg["script_provider"] = s["provider"]
                 meta = json.loads((j.dir / "src" / "meta.json").read_text(encoding="utf-8"))

@@ -172,7 +172,7 @@ if(location.port!=='42020'){const tp=$('testpill');if(tp)tp.style.display='';}
 function openEditPopup(id){window.open('/?job='+encodeURIComponent(id)+'&popup=edit','vsedit','width=1280,height=900');}
 // owner, 2026-11-19: the beat editor - one beat in its own window (scrubber, narration, prompts, rungs, your file, Discard / Splice)
 function openBeat(bid){window.open(`/beat/${encodeURIComponent(sel)}/${encodeURIComponent(bid)}?kind=${ED.kind=='short'?'short':'long'}`,'vsbeat_'+bid,'width=1240,height=940')}
-window.addEventListener('message',(e)=>{if(e.data&&e.data.vsEdited){sel=e.data.vsEdited;editing=false;planCache=null;lastKey='';loadJobs();}});
+window.addEventListener('message',(e)=>{if(e.data&&e.data.vsEdited){sel=e.data.vsEdited;editing=false;planCache=null;vsResetDetailUi();loadJobs();}});
 async function j(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(await r.text());return r.json()}
 function toggleSettings(){const s=$('settings');s.style.display=s.style.display=='none'?'block':'none';loadSettings()}
 async function flagsUI(){try{const s=await j('/api/settings');if($('s_clips'))$('s_clips').style.display=s.own_clips?'':'none'}catch(e){}}
@@ -226,7 +226,8 @@ async function createJob(){if(STARTING)return;const queuedBehind=!!RUNJOB;STARTI
  try{const r=await sendJob(fd);const d=await r.json();if(!r.ok)throw new Error(d.error||'failed');sel=d.id;if(EMBED)parent.postMessage({vsJob:d.id},'*');$('url').value='';$('upp').value='';$('ptx').value='';$('upf').value='';if($('clipf')){$('clipf').value='';$('clipp').value='';$('cliph').value=''}$('cmsg').textContent=queuedBehind?'Queued: it starts by itself when the running job ends.':'';STARTING=false;loadJobs()}catch(e){$('cmsg').textContent=e.message;STARTING=false;$('makebtn').disabled=false}}
 async function openJob(){const id=($('openid').value||'').trim();if(!id)return;try{await j(`/api/jobs/${id}`)}catch(e){alert('No job '+id);return}selectJob(id)}
 // a click on a job far down the list opened it off-screen at the top of the page ("clicking has no effect"): bring it into view
-function selectJob(id){sel=id;editing=false;planCache=null;lastKey='';loadJobs().then(()=>{const d=$('detail');if(!d)return;const b=d.getBoundingClientRect();if(b.top<0||b.top>innerHeight*0.6)d.scrollIntoView({behavior:'smooth',block:'start'})})}
+function vsResetDetailUi(){lastDetailMeta='';lastLogSig='';lastKey='';const d=$('detail');if(d){delete d.dataset.vsSig;delete d.dataset.jobId}}
+function selectJob(id){sel=id;editing=false;planCache=null;vsResetDetailUi();loadJobs().then(()=>{const d=$('detail');if(!d)return;const b=d.getBoundingClientRect();if(b.top<0||b.top>innerHeight*0.6)d.scrollIntoView({behavior:'smooth',block:'start'})})}
 // Jobs list (owner, 2026-11-22: "otherwise it is a very long trudge"): the 10 newest - plus any job still running or queued - on top;
 // everything older folds into Archived. The fold remembers whether you opened it, and opens itself when the selected job is in it.
 const RECENT=10;
@@ -251,31 +252,69 @@ function jWaitStep(d){JWAIT.idx+=d;jWaitPaint()}
 function jWaitPaint(){const q=JWAIT.q,all=JWAIT.all;
  const list=q?all.filter(x=>[x.title,x.url,x.id,waitText(x)].join(' ').toLowerCase().includes(q)):all;
  $('jwait').hidden=!all.length;$('jwaitn').textContent=`(${all.length})`;
- if(!list.length){$('jwaitbody').innerHTML=`<div class="mut">No waiting job matches “${esc(q)}”.</div>`;return}
+ if(!list.length){const em=`<div class="mut">No waiting job matches “${esc(q)}”.</div>`,es=hk(em);if(es!==lastWaitSig){vsMorph($('jwaitbody'),em);lastWaitSig=es}return}
  const head=list.slice(0,2),rest=list.slice(2);let h=head.map(jobRow).join('');
  if(rest.length){JWAIT.idx=((JWAIT.idx%rest.length)+rest.length)%rest.length;
   h+=`<div class="row" style="justify-content:space-between;margin:4px 0 6px"><button class="sec" onclick="jWaitStep(-1)">‹ Prev</button><span class="mut">${JWAIT.idx+1} of ${rest.length} more${q?' matching':''}</span><button class="sec" onclick="jWaitStep(1)">Next ›</button></div>`+jobRow(rest[JWAIT.idx])}
- $('jwaitbody').innerHTML=h}
+ const wsig=hk(h);if(wsig!==lastWaitSig){vsMorph($('jwaitbody'),h);lastWaitSig=wsig}}
 function jArchSearch(){JARCH.q=($('jarchq').value||'').trim().toLowerCase();JARCH.idx=0;jArchPaint()}
 function jArchStep(d){JARCH.idx+=d;jArchPaint()}
 function jArchPaint(){const q=JARCH.q,all=JARCH.all;
  const list=q?all.filter(x=>[x.title,x.url,x.id,x.status,x.stage].join(' ').toLowerCase().includes(q)):all;
  $('jarch').hidden=!all.length;$('jarchn').textContent=`(${all.length})`;
- if(!list.length){$('jarchbody').innerHTML=`<div class="mut">No archived job matches “${esc(q)}”.</div>`;return}
+ if(!list.length){const em=`<div class="mut">No archived job matches “${esc(q)}”.</div>`,es=hk(em);if(es!==lastArchSig){vsMorph($('jarchbody'),em);lastArchSig=es}return}
  JARCH.idx=((JARCH.idx%list.length)+list.length)%list.length;
- $('jarchbody').innerHTML=`<div class="row" style="justify-content:space-between;margin-bottom:6px"><button class="sec" onclick="jArchStep(-1)">‹ Prev</button><span class="mut">${JARCH.idx+1} of ${list.length}${q?' matching':''}</span><button class="sec" onclick="jArchStep(1)">Next ›</button></div>`+jobRow(list[JARCH.idx])}
+ const ah=`<div class="row" style="justify-content:space-between;margin-bottom:6px"><button class="sec" onclick="jArchStep(-1)">‹ Prev</button><span class="mut">${JARCH.idx+1} of ${list.length}${q?' matching':''}</span><button class="sec" onclick="jArchStep(1)">Next ›</button></div>`+jobRow(list[JARCH.idx]);
+ const asig=hk(ah);if(asig!==lastArchSig){vsMorph($('jarchbody'),ah);lastArchSig=asig}}
 async function loadJobs(){const js=await j('/api/jobs');JOBS_LAST=js;runUI(js);
  if(!js.length){$('jobs').innerHTML='No jobs yet.';JARCH.all=[];jArchPaint();JWAIT.all=[];jWaitPaint();if(sel)loadDetail();return}
  const live=x=>!['finished','error','stopped','cancelled'].includes(x.status),top=(x,i)=>i<RECENT||live(x);
  const waiting=x=>x.status=='queued'&&x.queue_pos;JWAIT.all=js.filter(waiting).sort((a,b)=>a.queue_pos-b.queue_pos);jWaitPaint();
  const shown=js.filter((x,i)=>top(x,i)&&!waiting(x)).sort((a,b)=>(b.status=='running')-(a.status=='running')),hit=x=>[x.title,x.url,x.id,x.status,x.stage].join(' ').toLowerCase().includes(JQ);
- $('jobs').innerHTML=JQ?(shown.filter(hit).map(jobRow).join('')||`<div class="mut">No job in this list matches “${esc(JQ)}” (older jobs: Archived).</div>`):shown.map(jobRow).join('');
+ const jh=JQ?(shown.filter(hit).map(jobRow).join('')||`<div class="mut">No job in this list matches “${esc(JQ)}” (older jobs: Archived).</div>`):shown.map(jobRow).join('');
+ const jsig=hk(jh);if(jsig!==lastJobsSig){vsMorph($('jobs'),jh);lastJobsSig=jsig;}
  JARCH.all=js.filter((x,i)=>!top(x,i)&&!waiting(x));jArchPaint();
  if(sel)loadDetail()}
 function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function jt(x){if(x.title)return x.title;const u=x.url||"";const m=u.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/))([A-Za-z0-9_-]{11})/);if(m)return "YouTube video "+m[1];try{if(u)return "Video from "+new URL(u.includes("//")?u:"https://"+u).host}catch(e){}return x.id||"Untitled video"}
 let JOBS_LAST=[];setInterval(()=>{for(const x of JOBS_LAST){if(!LIVE_ST.includes(x.status))continue;const e=document.querySelectorAll(`[data-elapsed="${x.id}"]`);e.forEach(n=>n.textContent=elapsed(x))}},1000);
-let lastKey='';
+let lastKey='',lastDetailMeta='',lastLogSig='',lastJobsSig='',lastWaitSig='',lastArchSig='';
+function detailMetaKey(s){const p=s.prog||{},d=s.done||[];return [sel,s.status,s.stage,s.pause_req?1:0,s.error||'',s.mode||'',s.kind||'',p.n||0,p.of||0,p.stage||'',p.out||'',d.join(','),s.plan_summary?1:0,s.short_summary?1:0,s.trace?1:0,s.thumbnail?1:0,JSON.stringify(s.length_warnings||[]),s.resource_warning||'',s.short_output||'',s.output||'',s.edit_target||''].join('|')}
+function vsFileV(rel){return '?v='+hk(rel)}function vsBareSrc(src){return String(src||'').replace(/\?.*$/,'')}
+function vsNodeKey(n){if(n.nodeType!==1)return'';if(n.id)return'#'+n.id;const m=(n.getAttribute('onclick')||'').match(/selectJob\('([^']+)'\)/);if(m)return'job:'+m[1];return n.tagName+':'+(n.className||'')}
+function vsSyncLog(pre,lines){if(!pre)return;const arr=lines||[],joined=arr.join('\n'),nearBot=pre.scrollHeight-pre.scrollTop-pre.clientHeight<24,oldN=+(pre.dataset.lines||0);
+ if(arr.length>oldN&&oldN>0){const head=arr.slice(0,oldN).join('\n');if(pre.textContent===head||pre.textContent===head+'\n'){const add=arr.slice(oldN).join('\n');pre.appendChild(document.createTextNode((pre.textContent.endsWith('\n')||!pre.textContent?'':'\n')+add))}else pre.textContent=joined}else if(pre.textContent!==joined)pre.textContent=joined;pre.dataset.lines=String(arr.length);if(nearBot)pre.scrollTop=pre.scrollHeight}
+function vsCopyAttrs(a,b){if(a.tagName==='VIDEO')return;for(const n of [...b.attributes]){const v=n.value;if(a.getAttribute(n.name)!==v)a.setAttribute(n.name,v)}}
+function vsUpdateVideo(a,b){const ns=b.getAttribute('src')||'',os=a.getAttribute('src')||'';if(vsBareSrc(ns)===vsBareSrc(os))return;const ct=a.currentTime,pa=a.paused,wasReady=a.readyState>=2;a.setAttribute('src',ns);if(wasReady)a.currentTime=ct;if(!pa)a.play().catch(()=>{})}
+function vsMorphEl(a,b){if(a.nodeType!==1||b.nodeType!==1)return;if(a.id==='log'){vsSyncLog(a,(b.textContent||'').split('\n'));return}if((a.id==='sdoc'||a.id==='doc'||a.id==='rvp'||a.id==='dbp'||a.id==='ed')&&!b.innerHTML.trim()&&a.childNodes.length)return;if(a.tagName==='VIDEO'&&b.tagName==='VIDEO'){vsCopyAttrs(a,b);vsUpdateVideo(a,b);return}vsCopyAttrs(a,b);vsMorphKids(a,b)}
+function vsMorphKids(a,b){let oc=a.firstChild,nc=b.firstChild;while(nc){if(!oc){a.appendChild(nc.cloneNode(true));nc=nc.nextSibling;continue}if(oc.nodeType===3&&nc.nodeType===3){if(oc.textContent!==nc.textContent)oc.textContent=nc.textContent;oc=oc.nextSibling;nc=nc.nextSibling;continue}if(oc.nodeType===1&&nc.nodeType===1){const ok=vsNodeKey(oc),nk=vsNodeKey(nc);if((ok&&nk&&ok===nk)||(oc.tagName===nc.tagName&&oc.id&&nc.id&&oc.id===nc.id)){vsMorphEl(oc,nc);oc=oc.nextSibling;nc=nc.nextSibling;continue}}const nn=nc.cloneNode(true);a.insertBefore(nn,oc);a.removeChild(oc);oc=nn.nextSibling;nc=nc.nextSibling}while(oc){const nx=oc.nextSibling;a.removeChild(oc);oc=nx}}
+function vsMorph(parent,html){if(!parent)return false;const sig=hk(html);if(parent.dataset.vsSig===sig)return false;const ref=document.createElement('div');ref.innerHTML=html;const detOpen={};parent.querySelectorAll('details').forEach(d=>{detOpen[d.id||d.querySelector('summary')?.textContent||'']=d.open});const sel=window.getSelection(),snap=sel&&sel.rangeCount&&!sel.isCollapsed?{a:sel.anchorNode,ao:sel.anchorOffset,fo:sel.focusNode,foo:sel.focusOffset}:null;vsMorphKids(parent,ref);parent.dataset.vsSig=sig;parent.querySelectorAll('details').forEach(d=>{const k=d.id||d.querySelector('summary')?.textContent||'';if(k in detOpen)d.open=detOpen[k]});if(snap&&snap.a&&parent.contains(snap.a))try{const r=document.createRange();r.setStart(snap.a,snap.ao);r.setEnd(snap.fo,snap.foo);sel.removeAllRanges();sel.addRange(r)}catch(e){}return true}
+function fileRel(path){return path.replace(/\\/g,'/').split('/').slice(-2).join('/')}
+function videoShell(rel,extra){const u=`/files/${sel}/${rel}${vsFileV(rel)}`;return `<video id="ov" controls ${extra||''} src="${u}" ontimeupdate="edTick()" onloadedmetadata="scDraw()" onplay="scTick()" onpause="scTick()"></video><div id="scrub"></div><div id="edbar"></div><div id="edp"></div>`}
+const PLAYER_BELOW_NOTE=`<p class="mut" data-testid="player-below">The video and its scrubber are below Archived jobs.</p>`;
+function detailPlayerRel(s){const useShort=s.short_output&&!(s.output&&s.edit_target=='long');const relSrc=useShort?s.short_output:s.output;return relSrc?fileRel(relSrc):''}
+function detailPlayerBare(s){const rel=detailPlayerRel(s);return rel?vsBareSrc(`/files/${sel}/${rel}`):''}
+function playerVideoBelow(){return $('jplaybody')?.querySelector('video#ov')||null}
+function samePlayerBelow(s){const want=detailPlayerBare(s);const ov=playerVideoBelow();return !!(want&&ov&&vsBareSrc(ov.getAttribute('src')||'')===want)}
+function jplaysrcPlayerHtml(s){const rel=detailPlayerRel(s);if(!rel)return '';if(samePlayerBelow(s))return PLAYER_BELOW_NOTE;
+ if(s.short_output&&!(s.output&&s.edit_target=='long'))return `<p>Finished Short: <code>${esc(s.short_output)}</code><br><span class="mut">YouTube description with credits: output/youtube_short_description.txt</span></p><div class="row" style="align-items:flex-start"><div>${videoShell(rel,'style="max-width:360px"').replace('<div id="edp"></div>','')}</div><div id="thumbp" style="flex:1;min-width:260px"></div></div><div id="edp"></div>`;
+ if(s.output&&(!s.short_output||s.edit_target=='long'))return `<p>Finished video: <code>${esc(s.output)}</code></p>${videoShell(rel,'').replace('<div id="edp"></div>','')}<div id="edp"></div>`;return ''}
+function buildActiveDetailHtml(s,done){const mtxt={both:`long ${s.minutes} min + Short ${fmt(Math.round(s.short_secs||165))}`,short:`${s.smoke?'Smoke test · ':''}Short ${fmt(Math.round(s.short_secs||165))}`,long:`long ${s.minutes} min`}[s.mode||'long'],mtxt2=s.kind=='interview'?'Interview edit · Short + longer cut':mtxt;
+ let h=`<h2>${esc(jt(s))}</h2><div class="mut">${mtxt2} · <b data-testid="job-status" data-status="${esc(s.status)}" data-stage="${esc(s.stage)}">${statusText(s)}</b>${s.error?` · <span style="color:var(--bad)">${esc(s.error)}</span>`:''}</div>${outputsHtml(s)}${(s.length_warnings||[]).map(w=>`<div data-testid="length-warning" style="color:var(--bad);font-size:13px">Length miss: ${esc(w)}</div>`).join('')}${s.resource_warning?`<div data-testid="resource-warning" style="color:var(--bad);font-size:13px">Low resources: ${esc(s.resource_warning)}</div>`:''}`;
+ h+=`<div class="stages">${(s.kind=='interview'?['interview']:(s.stages||stages)).map(t=>`<span class="st ${done.includes(t)?'done':(s.stage==t?'cur':'')}">${t}</span>`).join('')}</div><div class="row">`;
+ if(s.status=='awaiting_review'){h+=`<button onclick="act('approve')">Approve & render</button>`;if(s.plan_summary)h+=`<button class="sec" onclick="editPlan()">Edit long script</button>`;if(s.short_summary)h+=`<button class="sec" onclick="editShort()">Edit Short script</button>`}
+ if(['running','queued'].includes(s.status)){h+=`<button class="sec" onclick="act('stop')">Stop</button>`;h+=s.pause_req?`<span class="mut" data-testid="job-pausing">Pausing at the next safe point…</span>`:`<button class="sec" data-testid="job-pause" onclick="act('pause')">Pause now</button>`}
+ if(['error','stopped'].includes(s.status))h+=`<button onclick="act('resume')">Resume</button>`;h+=`</div>`;
+ if(s.status=='error'&&s.stage=='transcript')h+=`<details open style="margin-top:12px"><summary>Paste transcript (continues without YouTube)</summary><textarea id="jptx" rows="8" style="width:100%" placeholder="Paste the video's transcript here"></textarea><button onclick="pasteTx()">Use this transcript and continue</button> <span id="jptxm" class="mut"></span></details>`;
+ h+=`<div id="jplaysrc">${jplaysrcPlayerHtml(s)}</div>`;
+ if(s.trace)h+=`<p class="mut" style="font-size:13px">Debug trace: <a data-testid="debug-trace" href="/files/${sel}/trace.md${vsFileV('trace.md')}" target="_blank">trace.md</a> (in the job folder)</p>`;
+ h+=`<div id="dbp"></div><div id="rvp"></div><div id="sdoc"></div><div id="doc"></div><div id="ed"></div><details ${s.status=='error'?'open':''} style="margin-top:18px"><summary class="mut">Technical log</summary><pre id="log">${esc((s.log||[]).join('\n'))}</pre></details>`;return h}
+function movePlayerBelow(s){const ps=$('jplaysrc'),jb=$('jplaybody');if(!ps)return;const ovInSrc=ps.querySelector('video#ov');const jtLen=(L=>L?' · '+L:'')(vlen((JOBS_LAST||[]).find(y=>y.id==sel)||s));const setTitle=()=>{$('jplayt').textContent=jt(s)+jtLen};
+ if(ovInSrc&&detailPlayerRel(s)){const want=detailPlayerBare(s),existing=playerVideoBelow();setTitle();$('jplay').hidden=false;
+  if(existing&&vsBareSrc(existing.getAttribute('src')||'')===want){vsMorph(ps,PLAYER_BELOW_NOTE);return}
+  jb.innerHTML='';jb.append(...ps.childNodes);vsMorph(ps,PLAYER_BELOW_NOTE)}else if(playerVideoBelow()&&detailPlayerRel(s)){setTitle();$('jplay').hidden=false;if(ps.querySelector('[data-testid="player-below"]')||!ovInSrc)vsMorph(ps,PLAYER_BELOW_NOTE)}else if(ovInSrc){setTitle();$('jplay').hidden=false;jb.innerHTML='';jb.append(...ps.childNodes);vsMorph(ps,PLAYER_BELOW_NOTE)}else if(ps.children.length&&!ps.querySelector('[data-testid="player-below"]'))ps.remove()}
+function afterDetailRender(s,done){const l=$('log');if(l)vsSyncLog(l,s.log||[]);DBG_PAUSED=s.status=='paused';if(s.status=='paused'||s.status=='awaiting_visuals')showReview().then(showDebug);if(s.thumbnail)showThumb(s);if(s.status=='finished'&&(s.short_output||s.output))edInit();if(s.status!='awaiting_visuals'){if(s.plan_summary&&done.includes('script'))showScript(s);if(s.short_summary&&done.includes('short_script'))showShort(s)}}
+window.__vsUi={vsMorph,vsSyncLog,vsMorphEl,vsUpdateVideo,detailMetaKey,buildActiveDetailHtml,vsBareSrc,vsNodeKey,movePlayerBelow,samePlayerBelow,jplaysrcPlayerHtml};
 // one status line per output (Short / Explainer): finished (with file), working (stage, beat n of N), or waiting
 const STAGE_NAME={transcript:'transcript',script:'script',short_script:'script',review:'script review',short_stock:'stock footage',short_voice:'narration',
  short_fallback:'visuals',short_review:'visual review',short_render:'rendering',charts:'charts',voice:'narration',captions:'captions',broll:'stock footage',
@@ -288,43 +327,24 @@ function outputsHtml(s){const iv=s.kind=='interview',p=iv?Object.assign({},s.pro
   rows.push(`<div data-testid="output-${key}" style="font-size:13.5px">${name}: ${t}</div>`)};
  if(m=='short'||m=='both')one('Short','short',s.short_output);
  if(m=='long'||m=='both')one(iv?'Longer cut':'Explainer','explainer',s.output);
- return rows.length?`<div style="margin:6px 0">${rows.join('')}</div>`:''}
-function hk(x){let h=0;x=String(x||'');for(let i=0;i<x.length;i++)h=(h*31+x.charCodeAt(i))|0;return (h>>>0).toString(36)}   // thumbnail cache key
+ return rows.length?`<div data-testid="job-outputs" style="margin:6px 0">${rows.join('')}</div>`:''}
+function hk(x){let h=0;x=String(x||'');for(let i=0;i<x.length;i++)h=(h*31+x.charCodeAt(i))|0;return (h>>>0).toString(36)}   // thumbnail cache key (used by vsMorph signatures too)
 function tq(c){return '?v='+hk((c.key||'')+'|'+(c.thumb||''))}
-async function loadDetail(){if(editing)return;const s=await j('/api/jobs/'+sel);const done=s.done||[];
- const key=sel+'|'+s.status+'|'+s.stage+'|'+((s.prog||{}).n||0);
- if((s.status=='awaiting_review'||s.status=='awaiting_visuals'||s.status=='paused'||s.status=='finished'||(s.status=='error'&&s.stage=='transcript'))&&key==lastKey)return;   // don't redraw while you read/paste
- lastKey=key;
+async function loadDetail(){if(editing)return;const s=await j('/api/jobs/'+sel);const done=s.done||[];const metaKey=detailMetaKey(s),logSig=hk((s.log||[]).join('\n'));
+ const readOnly=s.status=='awaiting_review'||s.status=='awaiting_visuals'||s.status=='paused'||s.status=='finished'||(s.status=='error'&&s.stage=='transcript');
+ if(readOnly&&metaKey===lastDetailMeta&&logSig===lastLogSig)return;   // don't redraw while you read/paste
+ lastKey=sel+'|'+s.status+'|'+s.stage+'|'+((s.prog||{}).n||0);
  const fin=(s.output||s.short_output)&&!['running','queued','paused','awaiting_visuals','awaiting_review'].includes(s.status);
- if(POPUP){if(fin){$('popTitle').textContent=jt(s);const useShort=s.short_output&&!(s.output&&s.edit_target=='long');const relSrc=useShort?s.short_output:s.output;if(relSrc){const rel=relSrc.replace(/\\/g,'/').split('/').slice(-2).join('/');$('detail').innerHTML=`<video id="ov" controls src="/files/${sel}/${rel}?t=${Date.now()}" ontimeupdate="edTick()" onloadedmetadata="scDraw()" onplay="scTick()" onpause="scTick()"></video><div id="scrub"></div><div id="edbar"></div><div id="edp"></div>`;edInit();return}}else{$('detail').innerHTML='<p class="mut">This job is not finished yet.</p>';return}}
- if(!POPUP&&fin){const mode=s.mode||'long';const cardMt={both:`long ${s.minutes} min + Short ${fmt(Math.round(s.short_secs||165))}`,short:`${s.smoke?'Smoke test · ':''}Short ${fmt(Math.round(s.short_secs||165))}`,long:`long ${s.minutes} min`}[mode];const kindTxt={both:'Long + Short',short:'Short',long:'Explainer'}[mode];const cardInfo=s.minutes?cardMt:(s.kind==='interview'?'Interview edit':kindTxt);$('detail').innerHTML=`<div class="job" style="display:flex;gap:16px;align-items:center"><div style="flex:1;min-width:0"><b>${esc(jt(s))}</b><div class="mut" style="font-size:12px">${s.minutes?kindTxt+' · ':''}${cardInfo}</div><button style="margin-top:10px" onclick="openEditPopup('${sel}')">Edit in popup ↗</button>${['error','stopped'].includes(s.status)&&s.stage!='done'?` <button style="margin-top:10px" data-testid="finished-card-resume" onclick="act('resume')" title="This job stopped at ${esc(s.stage||'')}; Resume continues from there (finished work is kept)">Resume</button> <span class="mut" style="font-size:12px">stopped at ${esc(s.stage||'')}</span>`:''}</div><div id="thumbp" style="width:180px;flex:0 0 auto"></div></div>`;if(s.thumbnail)showThumb(s);
-  // owner 2026-12-02: a finished job plays in the right panel, below Archived, with its scrubber
-  {const useShort=s.short_output&&!(s.output&&s.edit_target=='long'),relSrc=useShort?s.short_output:s.output;$('jplaybody').innerHTML='';$('jplay').hidden=!relSrc;
-   if(relSrc){const rel=relSrc.replace(/\\/g,'/').split('/').slice(-2).join('/');$('jplayt').textContent=jt(s)+((L=>L?' · '+L:'')(vlen((JOBS_LAST||[]).find(y=>y.id==sel)||s)));
-    $('jplaybody').innerHTML=`<video id="ov" controls ${useShort?'style="max-width:360px"':''} src="/files/${sel}/${rel}?t=${Date.now()}" ontimeupdate="edTick()" onloadedmetadata="scDraw()" onplay="scTick()" onpause="scTick()"></video><div id="scrub"></div><div id="edbar"></div><div id="edp"></div>`;edInit()}}
-  return}
- const mtxt={both:`long ${s.minutes} min + Short ${fmt(Math.round(s.short_secs||165))}`,short:`${s.smoke?'Smoke test · ':''}Short ${fmt(Math.round(s.short_secs||165))}`,long:`long ${s.minutes} min`}[s.mode||'long'];const mtxt2=s.kind=='interview'?'Interview edit · Short + longer cut':mtxt;
- let h=`<h2>${esc(jt(s))}</h2><div class="mut">${mtxt2} · <b data-testid="job-status" data-status="${esc(s.status)}" data-stage="${esc(s.stage)}">${statusText(s)}</b>${s.error?` · <span style="color:var(--bad)">${esc(s.error)}</span>`:''}</div>${outputsHtml(s)}${(s.length_warnings||[]).map(w=>`<div data-testid="length-warning" style="color:var(--bad);font-size:13px">Length miss: ${esc(w)}</div>`).join('')}${s.resource_warning?`<div data-testid="resource-warning" style="color:var(--bad);font-size:13px">Low resources: ${esc(s.resource_warning)}</div>`:''}`;
- h+=`<div class="stages">${(s.kind=='interview'?['interview']:(s.stages||stages)).map(t=>`<span class="st ${done.includes(t)?'done':(s.stage==t?'cur':'')}">${t}</span>`).join('')}</div>`;
- h+=`<div class="row">`;
- if(s.status=='awaiting_review'){h+=`<button onclick="act('approve')">Approve & render</button>`;if(s.plan_summary)h+=`<button class="sec" onclick="editPlan()">Edit long script</button>`;if(s.short_summary)h+=`<button class="sec" onclick="editShort()">Edit Short script</button>`}
- if(['running','queued'].includes(s.status)){h+=`<button class="sec" onclick="act('stop')">Stop</button>`;h+=s.pause_req?`<span class="mut" data-testid="job-pausing">Pausing at the next safe point…</span>`:`<button class="sec" data-testid="job-pause" onclick="act('pause')">Pause now</button>`}
- if(['error','stopped'].includes(s.status))h+=`<button onclick="act('resume')">Resume</button>`;
- h+=`</div>`;
- if(s.status=='error'&&s.stage=='transcript')h+=`<details open style="margin-top:12px"><summary>Paste transcript (continues without YouTube)</summary><textarea id="jptx" rows="8" style="width:100%" placeholder="Paste the video's transcript here"></textarea><button onclick="pasteTx()">Use this transcript and continue</button> <span id="jptxm" class="mut"></span></details>`;
- h+=`<div id="jplaysrc">`;
- if(s.short_output&&!(s.output&&s.edit_target=='long')){const rel=s.short_output.replace(/\\/g,'/').split('/').slice(-2).join('/');h+=`<p>Finished Short: <code>${esc(s.short_output)}</code><br><span class="mut">YouTube description with credits: output/youtube_short_description.txt</span></p><div class="row" style="align-items:flex-start"><div><video id="ov" controls style="max-width:360px" src="/files/${sel}/${rel}?t=${Date.now()}" ontimeupdate="edTick()" onloadedmetadata="scDraw()" onplay="scTick()" onpause="scTick()"></video><div id="scrub"></div><div id="edbar"></div></div><div id="thumbp" style="flex:1;min-width:260px"></div></div><div id="edp"></div>`}
- if(s.output&&(!s.short_output||s.edit_target=='long')){const rel=s.output.replace(/\\/g,'/').split('/').slice(-2).join('/');h+=`<p>Finished video: <code>${esc(s.output)}</code></p><video id="ov" controls src="/files/${sel}/${rel}?t=${Date.now()}" ontimeupdate="edTick()" onloadedmetadata="scDraw()" onplay="scTick()" onpause="scTick()"></video><div id="scrub"></div><div id="edbar"></div><div id="edp"></div>`}
- h+=`</div>`;
- if(s.trace)h+=`<p class="mut" style="font-size:13px">Debug trace: <a data-testid="debug-trace" href="/files/${sel}/trace.md?t=${Date.now()}" target="_blank">trace.md</a> (in the job folder)</p>`;
- h+=`<div id="dbp"></div><div id="rvp"></div><div id="sdoc"></div><div id="doc"></div><div id="ed"></div>`;
- h+=`<details ${s.status=='error'?'open':''} style="margin-top:18px"><summary class="mut">Technical log</summary><pre id="log">${esc((s.log||[]).join('\n'))}</pre></details>`;
- $('jplaybody').innerHTML='';$('jplay').hidden=true;$('detail').innerHTML=h;
- {const ps=$('jplaysrc');if(ps&&ps.children.length){$('jplayt').textContent=jt(s)+((L=>L?' · '+L:'')(vlen((JOBS_LAST||[]).find(y=>y.id==sel)||s)));$('jplaybody').append(...ps.childNodes);$('jplay').hidden=false;
-   h=`<p class="mut" data-testid="player-below">The video and its scrubber are below Archived jobs.</p>`;ps.innerHTML=h}else if(ps)ps.remove()}
- const l=$('log');if(l)l.scrollTop=l.scrollHeight;
- DBG_PAUSED=s.status=='paused';if(s.status=='paused'||s.status=='awaiting_visuals')showReview().then(showDebug);if(s.thumbnail)showThumb(s);if(s.status=='finished'&&(s.short_output||s.output))edInit();
- if(s.status!='awaiting_visuals'){if(s.plan_summary&&done.includes('script'))showScript(s);if(s.short_summary&&done.includes('short_script'))showShort(s)}}
+ if(POPUP){if(fin){$('popTitle').textContent=jt(s);const useShort=s.short_output&&!(s.output&&s.edit_target=='long'),relSrc=useShort?s.short_output:s.output;if(relSrc){const rel=fileRel(relSrc);vsMorph($('detail'),videoShell(rel,''));edInit();lastDetailMeta=metaKey;lastLogSig=logSig;return}}else{vsMorph($('detail'),'<p class="mut">This job is not finished yet.</p>');return}}
+ if(!POPUP&&fin){const mode=s.mode||'long';const cardMt={both:`long ${s.minutes} min + Short ${fmt(Math.round(s.short_secs||165))}`,short:`${s.smoke?'Smoke test · ':''}Short ${fmt(Math.round(s.short_secs||165))}`,long:`long ${s.minutes} min`}[mode];const kindTxt={both:'Long + Short',short:'Short',long:'Explainer'}[mode];const cardInfo=s.minutes?cardMt:(s.kind==='interview'?'Interview edit':kindTxt);
+  const fc=`<div class="job" style="display:flex;gap:16px;align-items:center"><div style="flex:1;min-width:0"><b>${esc(jt(s))}</b><div class="mut" style="font-size:12px">${s.minutes?kindTxt+' · ':''}${cardInfo}</div><button style="margin-top:10px" onclick="openEditPopup('${sel}')">Edit in popup ↗</button>${['error','stopped'].includes(s.status)&&s.stage!='done'?` <button style="margin-top:10px" data-testid="finished-card-resume" onclick="act('resume')" title="This job stopped at ${esc(s.stage||'')}; Resume continues from there (finished work is kept)">Resume</button> <span class="mut" style="font-size:12px">stopped at ${esc(s.stage||'')}</span>`:''}</div><div id="thumbp" style="width:180px;flex:0 0 auto"></div></div>`;
+  vsMorph($('detail'),fc);$('detail').dataset.jobId=sel;if(s.thumbnail)showThumb(s);
+  {const useShort=s.short_output&&!(s.output&&s.edit_target=='long'),relSrc=useShort?s.short_output:s.output;$('jplay').hidden=!relSrc;if(relSrc){const rel=fileRel(relSrc);$('jplayt').textContent=jt(s)+((L=>L?' · '+L:'')(vlen((JOBS_LAST||[]).find(y=>y.id==sel)||s)));vsMorph($('jplaybody'),videoShell(rel,useShort?'style="max-width:360px"':''));edInit()}else $('jplaybody').innerHTML=''}
+  lastDetailMeta=metaKey;lastLogSig=logSig;return}
+ const detailEl=$('detail'),shell=detailEl.dataset.jobId===sel&&detailEl.querySelector('[data-testid="job-status"]');
+ if(shell&&metaKey===lastDetailMeta){if(logSig!==lastLogSig){vsSyncLog($('log'),s.log||[]);lastLogSig=logSig}return}
+ const h=buildActiveDetailHtml(s,done);if(shell)vsMorph(detailEl,h);else{$('jplaybody').innerHTML='';$('jplay').hidden=true;detailEl.innerHTML=h;detailEl.dataset.jobId=sel;delete detailEl.dataset.vsSig}
+ movePlayerBelow(s);lastDetailMeta=metaKey;lastLogSig=logSig;afterDetailRender(s,done)}
 // fact-check questions: a to-do while the job waits for review; just notes once review was skipped
 function qbox(qs,st){const waiting=st&&st.status=='awaiting_review';
  return `<div style="border:1px solid ${waiting?'#d29922':'var(--line)'};border-radius:8px;padding:10px 14px;margin:10px 0"><b>${waiting?'Please check before approving:':'Fact-check notes (review was skipped, so the video was made without pausing):'}</b><ul>${qs.map(q=>`<li>${esc(q)}</li>`).join('')}</ul><span class="mut" style="font-size:13px">${waiting?"Fix with Edit script, or approve if it's fine.":"To fix these before rendering next time, untick Skip script review."}</span></div>`}
@@ -333,7 +353,7 @@ async function showShort(st){const p=await j(`/api/jobs/${sel}/short_plan`);cons
  if(p.questions&&p.questions.length)h+=qbox(p.questions,st);else if(p.checked)h+=`<div class="mut" style="font-size:13px;margin-top:4px">✓ Checked against the source</div>`;
  h+=`<h1>${esc(p.title)}</h1><p class="sub">${esc(p.tag||'')}</p>`;
  p.sections.forEach((x,i)=>{const g=(x.visuals||[]).map(v=>v.chart.kind).concat(x.cta?['end card']:[]).join(', ');h+=`<h3>${i+1}. <span class="mut" style="font-weight:400;font-size:13px">${esc(g)}${x.queries&&x.queries.length?' · footage: '+esc(x.queries.join(' / ')):''}</span></h3><p>${esc(x.vo)}</p>`});
- h+=`</div>`;$('sdoc').innerHTML=h}
+ h+=`</div>`;const el=$('sdoc');if(!el)return;const psig=hk(JSON.stringify(p));if(el.dataset.planSig===psig)return;vsMorph(el,h);el.dataset.planSig=psig}
 async function editShort(){editing=true;planCache=await j(`/api/jobs/${sel}/short_plan`);$('sdoc').innerHTML='';
  let h=`<h2 style="margin-top:16px">Short script</h2><label>Title</label><input type="text" id="pt" value="${esc(planCache.title)}">`;
  planCache.sections.forEach((x,i)=>{h+=`<div class="sec-edit"><label>Beat ${i+1}</label><textarea id="sv${i}" rows="3">${esc(x.vo)}</textarea></div>`});
@@ -346,7 +366,7 @@ async function showScript(st){const p=await j(`/api/jobs/${sel}/plan`);const w=p
  if(p.questions&&p.questions.length)h+=qbox(p.questions,st);else if(p.checked)h+=`<div class="mut" style="font-size:13px;margin-top:4px">✓ Checked against the transcript (names, speakers, claims)</div>`;
  h+=`<h1>${esc(p.title)}</h1>${p.subtitle?`<p class="sub">${esc(p.subtitle)}</p>`:''}`;
  p.sections.forEach((x,i)=>{h+=`<h3>${i+1}. ${esc(x.title)}</h3><p>${esc(x.vo)}</p>`});
- h+=`</div>`;$('doc').innerHTML=h}
+ h+=`</div>`;const el=$('doc');if(!el)return;const psig=hk(JSON.stringify(p));if(el.dataset.planSig===psig)return;vsMorph(el,h);el.dataset.planSig=psig}
 async function pasteTx(){const t=$('jptx').value;const r=await fetch(`/api/jobs/${sel}/transcript`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})});const k=await r.json();if(k.error){$('jptxm').textContent=k.error;return}lastKey='';loadJobs()}
 async function act(a){try{await j(`/api/jobs/${sel}/${a}`,{method:'POST'})}catch(e){alert(e.message)}editing=false;lastKey='';loadJobs()}
 async function editPlan(){editing=true;planCache=await j(`/api/jobs/${sel}/plan`);$('doc').innerHTML='';$('sdoc').innerHTML='';

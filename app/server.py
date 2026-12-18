@@ -37,7 +37,7 @@ def _roomy_temp(min_free=40 * 2**30):
 
 
 _roomy_temp()
-from studio.pipeline import Studio, STAGES, stages_for
+from studio.pipeline import Studio, STAGES, stages_for, display_title
 from studio.wangp import WanGP
 
 VS_PORT = int(os.environ.get("PORT") or 42020)   # the launcher sets PORT; unset = live (42020) as before
@@ -560,7 +560,7 @@ def set_thumb(jid):
 def job(jid):
     j = studio.job(jid)
     if not j.dir.exists(): abort(404)
-    s = j.state; s["id"] = jid
+    s = j.state; s["id"] = jid; s["title"] = display_title(j)
     lp = j.dir / "log.txt"; s["log"] = lp.read_text(encoding="utf-8").splitlines()[-60:] if lp.exists() else []
     s["stages"] = stages_for(s.get("mode", "long"))
     sp = j.short_plan()
