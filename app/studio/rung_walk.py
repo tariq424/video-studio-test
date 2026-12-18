@@ -73,8 +73,10 @@ def atlas_first(names, text):
             lead = [n for n in ("archive", "source", "asset_bible") if n in names]
             at = max(names.index(n) for n in lead) + 1 if lead else 0
         names.insert(at, "blender")
-    if "card" in names and "pattern" not in names:
-        names.insert(names.index("card"), "pattern")
+    if "card" in names:
+        if "animated_still" in names:
+            names.remove("animated_still")
+        names.insert(names.index("card"), "animated_still")
     return names
 
 
@@ -268,6 +270,8 @@ def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guar
     `guard` (rung_guard.for_job(job)): a passing failure is retried once; a rung that keeps failing is off for the job."""
     from . import rung_guard
     stop = stop or (lambda: False)
+    if guard is not None:
+        guard.beat_id = slot_id
     fired = None
     for name in (names or walk_names()):
         if stop():
@@ -277,52 +281,41 @@ def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guar
             continue
 
         def one(name=name):
-            for go in (1, 2):
-                made_with.begin()   # owner 2026-12-11: the exact prompt that made the picture, under the beat
-                try:
-                    status, why, payload = attempt(name)
-                except Exception as e:
-                    if str(e) == "cancelled" or type(e).__name__ == "Paused":
-                        raise
-                    status, why, payload = "failed", f"{type(e).__name__}: {str(e)[:120]}", None
-                if status not in ("failed", "skipped", "fired"):
-                    status, why = "failed", why or "no result"
-                if status == "fired" and name in ("illustration", "motion", "threejs"):
-                    ok, reason = picture_matches(prompt, payload if payload is not None else {"how": why})
+            made_with.begin()   # owner 2026-12-11: the exact prompt that made the picture, under the beat
+            try:
+                status, why, payload = attempt(name)
+            except Exception as e:
+                if str(e) == "cancelled" or type(e).__name__ == "Paused":
+                    raise
+                status, why, payload = "failed", f"{type(e).__name__}: {str(e)[:120]}", None
+            if status not in ("failed", "skipped", "fired"):
+                status, why = "failed", why or "no result"
+            if status == "fired" and name in ("illustration", "motion", "threejs"):
+                ok, reason = picture_matches(prompt, payload if payload is not None else {"how": why})
+                if not ok:
+                    status, why = "failed", reason
+            ctx = payload.pop("_ctx", None) if isinstance(payload, dict) else None
+            if status == "fired":
+                from . import render_gate
+                clip = render_gate.path_of(payload)
+                if clip and ctx is not None:
+                    idea = str((ctx.get("visual") or {}).get("prompt") or "") if isinstance(ctx.get("visual"), dict) else ""
+                    ok, reason = render_gate.check(ctx.get("cfg") or {}, clip, prompt, name, ctx.get("work"), log, idea=idea)
                     if not ok:
                         status, why = "failed", reason
-                ctx = payload.pop("_ctx", None) if isinstance(payload, dict) else None
-                if status == "fired":
-                    # owner 2026-11-30: a rendition is looked at before it counts (text blow-ups, collages, broken files,
-                    # pictures that contradict the story); a bad one is thrown away and the next rung takes over
-                    from . import render_gate
-                    clip = render_gate.path_of(payload)
-                    if clip and ctx is not None:
-                        idea = str((ctx.get("visual") or {}).get("prompt") or "") if isinstance(ctx.get("visual"), dict) else ""
-                        ok, reason = render_gate.check(ctx.get("cfg") or {}, clip, prompt, name, ctx.get("work"), log, idea=idea)
-                        if not ok:
-                            status, why = "failed", reason
-                            v = ctx.get("visual")
-                            if v is not None:
-                                v.pop("picture", None)
-                            # owner 2026-12-09: a rejected 3D render is not the end of the engine for this beat - the
-                            # Director rewrites the brief with the check's reason and renders ONCE more; only a second
-                            # rejection drops to the next rung
-                            if go == 1 and name in REBRIEF and str(reason).startswith("bad 3D render") \
-                                    and (ctx.get("cfg") or {}).get("engine_brief_on", True) and not stop():
-                                ctx["engine_feedback"] = str(reason)[:240]
-                                log(f"  {slot_id}: {name}: {str(reason)[:120]} -> the Director rewrites the brief and renders once more")
-                                continue
-                if ctx is not None:
-                    ctx.pop("engine_feedback", None)
-                made = made_with.take()
-                if status == "fired":
-                    if not made and isinstance(payload, dict):
-                        made = " ".join(str(payload.get("prompt") or payload.get("brief") or "").split())
-                        made = f"[{name}] {made}" if made else ""
-                    made_with.keep(slot_id, made or f"[{name}] {why} (no prompt: not generated from text)")
-                    log(f"  {slot_id}: {name}: made with: {made or why + ' (no prompt: not generated from text)'}")
-                return status, why, payload
+                        v = ctx.get("visual")
+                        if v is not None:
+                            v.pop("picture", None)
+            if ctx is not None:
+                ctx.pop("engine_feedback", None)
+            made = made_with.take()
+            if status == "fired":
+                if not made and isinstance(payload, dict):
+                    made = " ".join(str(payload.get("prompt") or payload.get("brief") or "").split())
+                    made = f"[{name}] {made}" if made else ""
+                made_with.keep(slot_id, made or f"[{name}] {why} (no prompt: not generated from text)")
+                log(f"  {slot_id}: {name}: made with: {made or why + ' (no prompt: not generated from text)'}")
+            return status, why, payload
         res, off = rung_guard.run(guard, name, one, lambda r: r[0], lambda r: r[1], log, f"  {slot_id}: ", stop)
         if off:
             log(fmt(slot_id, name, "skipped", off))
@@ -597,6 +590,10 @@ def production_attempt(name, ctx):
             return "failed", "illustration render failed", item
         scene = (item.get("g") or {}).get("scene") or (item.get("g") or {}).get("shape") or item.get("rung") or "illustration"
         return "fired", f"scene {scene}", item
+    if name == "animated_still":
+        from . import qc_repair
+        clip, img, why = qc_repair._rung_animated_still(_repair_ctx(ctx))
+        return _fire_picture(ctx, name, clip, img, why)
     if name == "card":
         _apply_card(ctx)
         return "fired", "headline card", {"how": "headline card", "kind": "headline"}

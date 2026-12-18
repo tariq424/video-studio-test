@@ -122,15 +122,6 @@ def _backdrop(job, v, s, slot, log, stage=True):
         snap = job / "build" / "director" / str(v.get("id")) / "backup_snapshot.jpg"
         from . import roadmap
         if snap.is_file() and not roadmap._legal(job): still = snap
-    if not still and stage and config.load().get("card_stage_bg", True):
-        try:
-            from . import stage_rung
-            out = job / "charts" / f"_card_bg_{v.get('id')}.mp4"
-            clip = out if out.is_file() and out.stat().st_size > 10000 else stage_rung.render_pattern(
-                config.load(), out, W, H, max(2.0, slot + 0.3), None, log, f"{v.get('id')}_card")
-            if clip: still, how = Path(clip), "an abstract STAGE pattern"
-        except Exception as e:
-            log(f"  {v.get('id')}: STAGE card background failed ({str(e)[:80]})")
     frame = cards.frame_of(still) if still else None
     if not frame: how = "an abstract gradient"
     return frame, how
@@ -418,7 +409,23 @@ def _visual_bg(job, pub, v, slot, s, log):
         bg = {"type": "video", "src": _link(src, pub, "vid"), "rate": rate}
         # shorter than its slot plus the 0.4-0.5 s it plays under the next shot (Teaser.tsx): hold its last frame - a clip that
         # simply ends there makes the player seek past its end and the render stalls (2026-12-05)
-        if d < slot + 1.15: bg["freezeAt"] = round(max(0.1, d - 0.12), 2)   # 1.0 s double-exposure overlap (2026-12-05)
+        if d < slot + 1.15:
+            try:
+                from . import photos
+                looped = job / "build" / "loops" / f"{v['id']}_loop.mp4"
+                looped.parent.mkdir(parents=True, exist_ok=True)
+                mid = job / "build" / "loops" / f"{v['id']}_mid.jpg"
+                media.ff("-ss", f"{max(0.1, d * 0.4):.2f}", "-i", src, "-frames:v", "1", mid, check=False, timeout=60)
+                still = mid if mid.is_file() else src
+                photos.animated_still_loop(str(still), str(looped), max(d, slot + 0.5), (W, H), 0)
+                if media.ok(looped):
+                    src = looped
+                    d = media.dur(looped) or d
+                    bg = {"type": "video", "src": _link(src, pub, "vid"), "rate": 1.0}
+                else:
+                    bg["freezeAt"] = round(max(0.1, d - 0.12), 2)
+            except Exception:
+                bg["freezeAt"] = round(max(0.1, d - 0.12), 2)
         if v.get("tag") and (v.get("stock_src") == "source" or str(v.get("tag")).startswith("GENERATED · ")): bg["tag"] = v["tag"]
         _credit_source(job, v, bg)
         log(f"  {v['id']}: video {src.name} ({d:.1f}s{', ' + v['tag'] if bg.get('tag') else ''}) in a {slot:.1f}s slot")
@@ -511,7 +518,7 @@ def build(job, plan, cfg, log, stop=lambda: False):
         vo = job / "voice" / f"{s['id']}.wav"
         wt, groups = section_words(cfg, job, s, log)
         vd = spoken_dur(vo, wt)
-        pause = float(cfg.get("explainer_pause_secs", 2.5)) if si < len(secs) - 1 else 0.0   # a pause: picture holds, music comes up
+        pause = float(cfg.get("explainer_pause_secs", 1.35)) if si < len(secs) - 1 else 0.0   # a pause: picture holds, music comes up
         if si < len(secs) - 1 and secs[si + 1]["id"] in quotes: pause = min(pause, 0.5)   # straight into the quote
         D = LEAD + vd + TAIL + pause
         vis = list(s["visuals"])

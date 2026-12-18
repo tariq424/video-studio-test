@@ -164,7 +164,7 @@ def vo_slices(cfg, job, plan, log=print, least=0.5):
             vd = X.spoken_dur(job / "voice" / f"{s['id']}.wav", wt)
         except Exception as e:
             log(f"  smoke: [vo-slice] {s.get('id')} skipped ({str(e)[:80]})"); continue
-        pause = float(cfg.get("explainer_pause_secs", 2.5)) if si < len(plan["sections"]) - 1 else 0.0
+        pause = float(cfg.get("explainer_pause_secs", 1.35)) if si < len(plan["sections"]) - 1 else 0.0
         D = X.LEAD + vd + X.TAIL + pause
         full = ([{"id": "_title"}] if si == 0 else []) + vis
         bnd = X.slot_bounds(wt, full, D, first=si == 0)
@@ -263,7 +263,7 @@ def slot_secs(cfg, job, plan, log=print):
         try:
             wt, _ = X.section_words(cfg, job, s, log)
             vd = X.spoken_dur(job / "voice" / f"{s['id']}.wav", wt)
-            pause = float(cfg.get("explainer_pause_secs", 2.5)) if si < len(plan["sections"]) - 1 else 0.0
+            pause = float(cfg.get("explainer_pause_secs", 1.35)) if si < len(plan["sections"]) - 1 else 0.0
             D = X.LEAD + vd + X.TAIL + pause
             vis = list(s.get("visuals") or [])
             if si == 0: vis = [{"id": "_title"}] + vis

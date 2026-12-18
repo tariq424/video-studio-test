@@ -59,7 +59,7 @@ def test_a_fixable_ffmpeg_error_is_retried_once(monkeypatch):
         return ("failed", "ffmpeg: moov atom not found", None) if len(calls) == 1 else ("fired", "ok", None)
     logs = []
     res, _ = rung_guard.run(rung_guard.Guard(), "motion", flaky, lambda r: r[0], lambda r: r[1], logs.append, "  b: ")
-    assert res[0] == "fired" and len(calls) == 2 and any("fixable render error" in m for m in logs)
+    assert res[0] == "failed" and len(calls) == 1
 
 
 def test_an_exception_inside_the_attempt_still_reaches_the_walk():

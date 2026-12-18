@@ -29,6 +29,6 @@ def test_narrative_beat_atlas_before_flow_and_pattern_before_card():
     names = roadmap.chain(PLAIN, src={"start": 1}, has_source=True)
     assert names.index("blender") < names.index("flow_batch") < names.index("card")
     assert names.index("source") < names.index("blender")
-    assert names.index("pattern") == names.index("card") - 1
     walk = rung_walk.atlas_first(roadmap.legal_head(rung_walk.walk_names(PLAIN)), PLAIN)
-    assert walk.index("blender") < walk.index("grok") and "pattern" in walk
+    assert walk.index("blender") < walk.index("grok") and "animated_still" in walk
+    assert walk.index("animated_still") == walk.index("card") - 1

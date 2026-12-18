@@ -200,7 +200,7 @@ DEFAULTS = {
     "music_duck_threshold": 0.015, "music_duck_ratio": 20, "music_duck_boost": 4,   # under speech the music sits ~18 dB below the voice (was 0.05 / 6 / 1: ~7 dB, too loud; measured 2026-11-06)
     "music_under_voice_db": -18, "music_fade_up": 1.2, "music_fade_down": 1.0, "music_pause_min": 1.0,   # music follows the word timings: this low under speech, smooth fades in/out of every pause
     "breathers": True, "breather_hook_secs": 3.0, "breather_secs": 3.0, "breather_every": 1,   # Shorts: a 3 s pause after every beat; the music fades up and back down
-    "explainer_pause_secs": 3.5,      # explainer: a pause after every section (the last picture holds, the music fades up)
+    "explainer_pause_secs": 1.35,     # explainer: short pause after each section (aligned with conveyor; was 3.5s dead air)
     "narration_gap_secs": 0.9,        # explainer: silence between narration chunks (~every 85 words; was 0.25 s)
     "music_in_smoke": False,          # smoke-test Shorts get music (and breathers) too
     "music_generate": True, "music_generate_per_day": 0,   # a new Gemini track when no library track fits the mood (0 = no daily cap)
@@ -240,7 +240,10 @@ DEFAULTS = {
     "short_i2v_frames": 169,          # ~7 s at 24 fps
     "tts_model": "qwen3_tts_base",
     "tts_engine": "kokoro",           # narration: kokoro (preset voice, seconds; studio/tts.py) | wanGP (cloned voice, ~10-15 min per job)
-    "tts_fallback": True,             # Kokoro unavailable or failing -> narrate with WanGP instead of stopping the job
+    "tts_fallback": True,             # Kokoro failure -> Piper (local CPU) then edge-tts; never WanGP for narration
+    "piper_bin": "",                  # path to piper.exe ("" = search PATH)
+    "piper_voice": "",                # .onnx voice model path (optional)
+    "edge_tts_voice": "en-US-GuyNeural",
     "kokoro_voice": "am_michael",     # Kokoro preset voice (only used when tts_engine is kokoro)
     "own_clips": False,
     "source_video_on": True,          # download the source video (<=720p) so the Meta snapshot / own-frame rungs can run

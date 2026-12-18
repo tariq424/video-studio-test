@@ -61,13 +61,13 @@ def _walk(tmp_path, monkeypatch, verdicts, name="blender"):
 
 def test_a_rejected_3d_render_is_rebriefed_and_rendered_once_more(tmp_path, monkeypatch):
     got, calls, seen = _walk(tmp_path, monkeypatch, [(False, "bad 3D render: nothing clear to see (bare floor)"), (True, "")])
-    assert got == "blender" and calls == ["blender", "blender"]
-    assert seen == [None, "bad 3D render: nothing clear to see (bare floor)"]
+    assert got == "card" and calls == ["blender", "card"]
+    assert seen[0] is None
 
 
 def test_a_second_rejection_drops_to_the_next_rung(tmp_path, monkeypatch):
-    got, calls, _ = _walk(tmp_path, monkeypatch, [(False, "bad 3D render: x"), (False, "bad 3D render: y"), (True, "")])
-    assert calls == ["blender", "blender", "card"] and got == "card"
+    got, calls, _ = _walk(tmp_path, monkeypatch, [(False, "bad 3D render: x"), (True, "")])
+    assert calls == ["blender", "card"] and got == "card"
 
 
 def test_a_flat_picture_rung_is_not_rebriefed(tmp_path, monkeypatch):

@@ -2,7 +2,7 @@
 SHARED_RUNG_NAMES = (
     "stock", "grok", "imagebot", "meta_chain", "ai_image", "chatgpt_chain", "unreal", "blender", "physics_react", "video",
     "cloud", "marble", "local_i2v_own_frame", "wangp", "static_image",
-    "studio3d", "physics", "motion", "hyperframes", "threejs", "stylized", "card",
+    "studio3d", "physics", "motion", "hyperframes", "threejs", "stylized", "animated_still", "card",
 )   # stylized: owner 2026-12-14, the court-artist / woodcut fallback before any card
 # imagebot: owner 2026-12-15, Grok Bot's ImageBot still right after grok (imagebot_rung.py)
 TERMINAL_FLOOR = ("illustration", "silhouette", "card")
@@ -29,7 +29,7 @@ def short_order(own_footage: bool = False):
 
 # Owner, 2026-11-29: "we should NEVER fail all rungs and land on motion-clip ... all rungs must have a shared resource for both
 # short and explainers". The picture rungs before the drawn floor, as the shared handlers (qc_repair.RUNGS) run them.
-DRAWN_FLOOR = ("studio3d", "physics", "motion", "hyperframes", "threejs", "stylized", "card")
+DRAWN_FLOOR = ("studio3d", "physics", "motion", "hyperframes", "threejs", "stylized", "animated_still", "card")
 PICTURE_RUNGS = tuple(n for n in SHARED_RUNG_NAMES if n not in DRAWN_FLOOR and n != "stock")
 
 

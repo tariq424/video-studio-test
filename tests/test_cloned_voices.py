@@ -16,7 +16,8 @@ def test_engines_are_local_and_sized_by_their_own_pace():
         assert tts.engine(cfg) == e and tts.is_local(cfg)
         assert tts.wpm(cfg) == tts.CLONED[e]["wpm"]
     assert tts.wpm({"tts_engine": "my_original", "my_original_wpm": 120}) == 120
-    assert tts.engine({"tts_engine": "nonsense"}) == "wanGP"
+    assert tts.engine({"tts_engine": "nonsense"}) == "kokoro"
+    assert tts.engine({"tts_engine": "wanGP"}) == "kokoro"
 
 
 def test_a_failed_own_voice_never_falls_back_to_another_voice(monkeypatch):
@@ -59,9 +60,8 @@ def test_enough_memory_passes_at_once(monkeypatch):
 
 def test_job_keeps_its_voice_on_resume():
     src = (APP / "studio" / "pipeline.py").read_text(encoding="utf-8")
-    for line in ('if tts_engine in ("kokoro", "wanGP", "my_original", "my_american"): j.save(tts_engine=tts_engine)',
-                 'if s.get("tts_engine") in ("kokoro", "wanGP", "my_original", "my_american"): cfg["tts_engine"] = s["tts_engine"]'):
-        assert line in src
+    assert 'if tts_engine in ("kokoro", "wanGP", "my_original", "my_american"):' in src
+    assert 'te == "wanGP"' in src or 'tts_engine == "wanGP"' in src
 
 
 def test_unknown_words_get_a_pronunciation_offline():

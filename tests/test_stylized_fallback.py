@@ -27,12 +27,13 @@ def test_conveyor_tries_stage_then_stylized_before_the_card():
 
 def test_shared_ladder_has_stylized_just_before_the_card():
     names = list(rungs.SHARED_RUNG_NAMES)
-    assert names.index("stylized") == names.index("card") - 1
+    assert names.index("animated_still") == names.index("card") - 1
+    assert names.index("stylized") == names.index("animated_still") - 1
     assert "stylized" not in rungs.PICTURE_RUNGS            # a fallback, never an early picture maker
     reg = [n for n, _ in qc_repair.RUNGS]
     assert reg.index("stylized") < reg.index("card")
     w = walk_names("a quiet harbour at dawn")
-    assert w.index("threejs") < w.index("stylized") < w.index("card")
+    assert w.index("threejs") < w.index("stylized") < w.index("animated_still") < w.index("card")
     h = walk_names("the 18th century slave ships leaving the harbour")
     assert h.index("stylized") < h.index("threejs")
 
