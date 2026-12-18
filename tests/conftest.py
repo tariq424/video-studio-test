@@ -64,7 +64,7 @@ def _no_real_atlas(monkeypatch, request):
         except Exception:
             pass
     # 2026-12-10: Muse stock requests (claude-exchange) are noted from director.provenance; only their own tests note any
-    if "stock_exchange" not in str(request.node.fspath):
+    if "stock_exchange" not in str(request.node.fspath) and "exchange_lock_hang" not in str(request.node.fspath):
         try:
             from studio import stock_exchange as _sx
             monkeypatch.setattr(_sx, "note", lambda *a, **k: False)

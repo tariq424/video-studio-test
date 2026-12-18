@@ -26,7 +26,7 @@ import threading
 import time
 from collections import Counter, defaultdict
 
-TRANSIENT = re.compile(r"(\b429\b|\b50[234]\b|rate.?limit|too many requests|timed? ?out|timeout|connection ?(reset|aborted|refused|error)|"
+TRANSIENT = re.compile(r"(\b429\b|\b50[234]\b|rate.?limit|too many requests|timed? ?out|timeout|runaway|connection ?(reset|aborted|refused|error)|"
                        r"HTTPSConnection|temporar|ECONNRESET|remote end closed|try again)", re.I)
 SYSTEMIC = re.compile(r"(can't read|cannot read|no such file|not found|no module|ModuleNotFound|ImportError|not installed|"
                       r"unauthori[sz]ed|\b401\b|\b403\b|quota|credits|api key|no source frame|not configured|not set up)", re.I)
@@ -36,7 +36,7 @@ FIXABLE = re.compile(r"(moov atom not found|invalid data found|error while decod
                      r"permission denied|not divisible by 2|end of file|unexpected eof|Remotion.*timeout|delayRender)", re.I)
 NEVER_OFF = {"stock", "source", "illustration", "animated_still", "card"}
 # seconds one attempt of a rung may take before it is a runaway (a normal attempt takes well under half of this)
-BUDGET = {"source": 600, "stock": 900, "card": 0, "flow_batch": 300, "unreal": 480, "blender": 360, "motion": 300,
+BUDGET = {"source": 600, "stock": 900, "card": 0, "provenance": 120, "flow_batch": 300, "unreal": 480, "blender": 360, "motion": 300,
           "hyperframes": 300, "threejs": 300, "physics": 300, "physics_react": 330, "studio3d": 420, "illustration": 240, "stylized": 300, "static_image": 180, "imagebot": 300,
           "ai_image": 420, "chatgpt_chain": 420, "meta_chain": 420, "cloud": 420, "video": 330, "asset_bible": 330, "wangp": 600,
           "local_i2v_own_frame": 480, "marble": 600}
@@ -230,9 +230,10 @@ def budget(name, cfg=None):
     except (TypeError, ValueError): return float(BUDGET.get(name, DEFAULT_BUDGET))
 
 
-def timed(call, secs, name, log, label):
+def timed(call, secs, name, log, label, stop=None):
     """call() in a worker thread with a time budget. -> (result, None) or (None, "runaway: ...") when it ran past the budget
     (its processes are killed and its late result is thrown away). Exceptions from call() are raised here."""
+    stop = stop or (lambda: False)
     if not secs or secs <= 0:
         return call(), None
     box = {}
@@ -254,7 +255,19 @@ def timed(call, secs, name, log, label):
 
     from . import made_with
     th = threading.Thread(target=made_with.run_in_copy(work), name=f"rung-{name}", daemon=True)   # the rung sees its prompt record
-    th.start(); th.join(secs)
+    th.start()
+    deadline = time.time() + secs
+    while th.is_alive():
+        if stop():
+            with _WLOCK:
+                _ABANDONED.add(th.ident); pids = list(_WATCH.get(th.ident, []))
+            _kill_tree(pids)
+            th.join(0.5)
+            raise RuntimeError("cancelled")
+        left = deadline - time.time()
+        if left <= 0:
+            break
+        th.join(min(0.25, left))
     if th.is_alive():
         with _WLOCK:
             _ABANDONED.add(th.ident); pids = list(_WATCH.get(th.ident, []))
@@ -280,7 +293,7 @@ def run(guard, name, call, outcome, why_of, log, label, stop=lambda: False, cfg=
     limit = budget(name, cfg)
 
     def once():
-        r, runaway = timed(call, limit, name, log, label)
+        r, runaway = timed(call, limit, name, log, label, stop=stop)
         return ("failed", runaway, None) if runaway else r
 
     t0 = time.time()
