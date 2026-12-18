@@ -53,3 +53,8 @@ app/server_*.log
 _to_delete/
 /profiles/
 /tools/
+
+# Unreal rung test fixtures (exceptions to *.png / *.mp4 above)
+!tests/fixtures/unreal/map.png
+!tests/fixtures/unreal/good.mp4
+!tests/fixtures/unreal/rotated.mp4
