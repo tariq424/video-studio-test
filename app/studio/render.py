@@ -101,9 +101,10 @@ def do_voice(job, plan, cfg, wg, log, stop):
 
 
 def _do_voice_inner(job, plan, cfg, wg, log, stop):
-    from .writer import place_commentary_before_the_joke, drop_repeated_lines, drop_cross_section_claims, strip_meta_phrasing
+    from .writer import place_commentary_before_the_joke, drop_repeated_lines, strip_meta_phrasing
+    from .script_sanitizer import sanitize_script
     moved = (place_commentary_before_the_joke(plan) + drop_repeated_lines(plan, log, window=1)
-             + drop_cross_section_claims(plan, log) + strip_meta_phrasing(plan))
+             + sanitize_script(plan, log) + strip_meta_phrasing(plan))
     if moved:
         log(f"  research narration, then the beat, then the joke; no line said twice ({moved} change(s))")
         (job / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
