@@ -48,7 +48,7 @@ class ImageBotRung(unittest.TestCase):
         self.assertEqual([n for n in names if n != "imagebot"],
                          ["stock", "grok", "meta_chain", "ai_image", "chatgpt_chain", "unreal", "blender", "physics_react", "video",
                           "cloud", "marble", "local_i2v_own_frame", "wangp", "static_image", "studio3d", "physics", "motion",
-                          "hyperframes", "threejs", "stylized", "card"])
+                          "hyperframes", "threejs", "stylized", "animated_still", "card"])
         self.assertIn("imagebot", dict(qc_repair.RUNGS))
         self.assertEqual(rung_walk.TAGS["imagebot"], "GENERATED · GROK")
 

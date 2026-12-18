@@ -29,3 +29,12 @@ def test_try_narration_plants_revisit_when_all_fail(monkeypatch, tmp_path):
     import json
     q = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["revisit_queue"]
     assert q and q[-1]["stage"] == "voice"
+
+
+def test_wangp_tts_engine_uses_local_chain_never_wangp(monkeypatch, tmp_path):
+    cfg = {"tts_engine": "wanGP", "tts_fallback": True, "kokoro_voice": "am_michael"}
+    items = [("Hello world.", tmp_path / "a.wav")]
+    assert tts.engine(cfg) == "kokoro"
+    monkeypatch.setattr(tts, "kokoro_batch", mock.Mock())
+    assert tts.try_narration(cfg, items, lambda m: None, "tag", lambda: False) is True
+    tts.kokoro_batch.assert_called_once()

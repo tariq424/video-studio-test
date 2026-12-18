@@ -15,7 +15,7 @@ def spec(body=None, js='tl.from("#a", {y: 40, duration: 0.5}, 0);', css=""):
 def test_rung_sits_after_motion_and_before_the_card():
     names = [n for n, _ in qc_repair.RUNGS]
     assert names.index("motion") < names.index("hyperframes") < names.index("card")
-    assert names[names.index("hyperframes") + 1:names.index("card")] == ["threejs", "stylized"]   # three.js, the stylized fallback (owner 2026-12-14), then the card
+    assert names[names.index("hyperframes") + 1:names.index("card")] == ["threejs", "stylized", "animated_still"]
 
 
 def test_page_wraps_the_model_output_in_the_fixed_scaffold():

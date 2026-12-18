@@ -667,18 +667,28 @@ RUNGS = build_registry({
     "unreal": _rung_unreal, "blender": _rung_blender, "physics_react": _rung_physics_react, "video": _rung_video, "cloud": _rung_cloud, "marble": _rung_marble,
     "local_i2v_own_frame": _rung_ownframe, "wangp": _rung_wangp, "static_image": _rung_static,
     "studio3d": _rung_studio3d, "physics": _rung_physics, "motion": _rung_motion, "hyperframes": _rung_hyperframes,
-    "threejs": _rung_threejs, "stylized": _rung_stylized, "card": _rung_card,
+    "threejs": _rung_threejs, "stylized": _rung_stylized, "animated_still": _rung_animated_still, "card": _rung_card,
 })
 
 
 # ------------------------------------------------------------------ splice
 def fit(clip, L, W, H, fps, out):
-    """The replacement cut or held to exactly L seconds at the video's size and rate: a clip shorter than its span holds its
-    last frame for the remainder (the static image under the narration)."""
-    media.ff("-i", clip, "-an", "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={fps:.3f},"
-             f"tpad=stop_mode=clone:stop_duration={L:.3f},format=yuv420p",   # (no trim / setpts before tpad: ffmpeg 7.0 then does not pad)
-             "-t", f"{L:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", out, timeout=600)
-    return Path(out)
+    """Cut to exactly L seconds at the video's size and rate. A clip shorter than its span is looped Ken Burns motion from its
+    last frame instead of freezing on a static hold."""
+    clip = Path(clip); out = Path(out)
+    vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={fps:.3f},format=yuv420p"
+    if media.dur(clip) + 0.08 < float(L):
+        from . import photos
+        still = out.with_suffix(".hold.jpg")
+        media.ff("-sseof", "-0.04", "-i", str(clip), "-frames:v", "1", "-q:v", "2", str(still), timeout=120)
+        if not still.is_file():
+            media.ff("-i", str(clip), "-frames:v", "1", "-q:v", "2", str(still), timeout=120)
+        looped = out.with_suffix(".hold_loop.mp4")
+        photos.animated_still_loop(str(still), str(looped), float(L), (W, H), 0)
+        media.ff("-i", str(looped), "-an", "-vf", vf, "-t", f"{L:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", str(out), timeout=600)
+        return out
+    media.ff("-i", str(clip), "-an", "-vf", vf, "-t", f"{L:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", str(out), timeout=600)
+    return out
 
 
 def splice(mp4, reps, W, H, fps, out):

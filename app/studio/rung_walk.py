@@ -73,7 +73,9 @@ def atlas_first(names, text):
             lead = [n for n in ("archive", "source", "asset_bible") if n in names]
             at = max(names.index(n) for n in lead) + 1 if lead else 0
         names.insert(at, "blender")
-    if "card" in names and "animated_still" not in names:
+    if "card" in names:
+        if "animated_still" in names:
+            names.remove("animated_still")
         names.insert(names.index("card"), "animated_still")
     return names
 

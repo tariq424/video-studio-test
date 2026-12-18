@@ -547,7 +547,8 @@ class Studio:
             except Exception:
                 shutil.rmtree(j.dir, ignore_errors=True); raise
             j.save(my_clips=mc); j.log(f"Your clips: {len(mc)} file(s)" + (" with a placement note" if (own_clips.get("hints") or "").strip() else ""))
-        if tts_engine in ("kokoro", "wanGP", "my_original", "my_american"): j.save(tts_engine=tts_engine)
+        if tts_engine in ("kokoro", "wanGP", "my_original", "my_american"):
+            j.save(tts_engine="kokoro" if tts_engine == "wanGP" else tts_engine)
         elif tts_engine.startswith("vs_anchor_"):
             # owner 2026-12-02: a VoiceStudio narrator picked by hand (e.g. the deep Bass voice) reads the whole video; the
             # subject-based voice pick keeps it (state kokoro_voice), and Kokoro's stand-in reads only if VoiceStudio can't
@@ -816,7 +817,9 @@ class Studio:
 
     def _run(self, jid):
         j = self.job(jid); s = j.state; cfg = config.load()
-        if s.get("tts_engine") in ("kokoro", "wanGP", "my_original", "my_american"): cfg["tts_engine"] = s["tts_engine"]   # the job's own narration choice
+        te = s.get("tts_engine")
+        if te in ("kokoro", "wanGP", "my_original", "my_american"):
+            cfg["tts_engine"] = "kokoro" if te == "wanGP" else te   # legacy wanGP jobs read as Kokoro chain
         if s.get("kokoro_voice"): cfg["kokoro_voice"] = s["kokoro_voice"]   # picked by subject once (tts.pick_voice), kept on resume
         cfg["length_flex"] = bool(s.get("length_flex", True))
         cfg["own_source"] = bool(s.get("own_source"))   # the owner's own video: no credit, no attribution, footage used freely   # the job's own "may go longer when essential"
@@ -1325,18 +1328,15 @@ class Studio:
             if p: log(f"Debug trace: {p}")
 
 def _need_tts(wg, cfg):
-    """Narration uses Kokoro / Piper / edge-tts locally; WanGP only when tts_engine is wanGP."""
+    """Narration uses Kokoro / Piper / edge-tts (or cloned VoiceStudio voices); never WanGP TTS."""
     from . import tts
-    if tts.is_local(cfg):
-        why = tts.available(cfg)
-        if not why:
-            return
-        if tts.engine(cfg) in ("my_original", "my_american"):
-            raise RuntimeError(why)
-        if not cfg.get("tts_fallback", True):
-            raise RuntimeError(f"Narration engine is Kokoro but {why}. Install Kokoro or enable Piper / edge-tts fallback.")
+    why = tts.available(cfg)
+    if not why:
         return
-    _need_wangp(wg)
+    if tts.engine(cfg) in ("my_original", "my_american"):
+        raise RuntimeError(why)
+    if not cfg.get("tts_fallback", True):
+        raise RuntimeError(f"Narration engine is Kokoro but {why}. Install Kokoro or enable Piper / edge-tts fallback.")
 
 def _pick_voice(j, cfg, meta, text, log):
     """Once per job (owner, 2026-11-07): a Kokoro narrator that suits the subject, saved on the job so every stage and a

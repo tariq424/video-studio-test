@@ -96,7 +96,9 @@ def pick_voice(cfg, title, text, log=print):
 
 def engine(cfg):
     selected = str(cfg.get("tts_engine", "kokoro")).strip().lower()
-    return selected if selected in ("kokoro", "my_original", "my_american") else "wanGP"
+    if selected in ("my_original", "my_american"):
+        return selected
+    return "kokoro"   # wanGP and any unknown value use Kokoro -> Piper -> edge-tts (never WanGP narration)
 
 
 def is_local(cfg):

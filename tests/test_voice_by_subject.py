@@ -31,4 +31,4 @@ def test_pick_by_subject(monkeypatch):
     monkeypatch.setattr(llm_mod, "LLM", fake_llm({"voice": "bm_george"}))   # not on the menu
     assert tts.pick_voice(cfg, "x", "y", print) == "am_michael"
     assert tts.pick_voice(dict(cfg, voice_by_subject=False, kokoro_voice="af_heart"), "x", "y", print) == "af_heart"
-    assert tts.pick_voice({"tts_engine": "wanGP"}, "x", "y", print) == "am_michael"
+    assert tts.pick_voice({"tts_engine": "wanGP", "voice_by_subject": False}, "x", "y", print) == "am_michael"

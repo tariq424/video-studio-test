@@ -1224,9 +1224,8 @@ def _batches(sections, limit=BATCH_WORDS):
     return out
 
 def do_voice(job, plan, cfg, wg, log, stop):
-    """WanGP (when needed at all) is started on demand and stopped as soon as this batch is done (wangp.py)."""
-    with wg.hold():
-        return _do_voice_inner(job, plan, cfg, wg, log, stop)
+    """Narration via Kokoro / Piper / edge-tts (or cloned VoiceStudio); wanGP is never used for TTS."""
+    return _do_voice_inner(job, plan, cfg, wg, log, stop)
 
 
 def _do_voice_inner(job, plan, cfg, wg, log, stop):
@@ -1248,30 +1247,17 @@ def _do_voice_inner(job, plan, cfg, wg, log, stop):
     todo = [s for s in plan["sections"] if s["id"] not in t]
     groups = _batches(todo)
     if groups: log(f"Narration: {len(todo)} beats in {len(groups)} voice call(s)")
-    seed = 9100
     from .pipeline import progress
-    if groups and tts.is_local(cfg):   # every batch in one Kokoro run (seconds); the split / timings below are unchanged
-        if not tts.try_narration(cfg, [(" ".join(s["vo"] for s in grp), vd / f"batch_{grp[0]['id']}.wav") for grp in groups],
-                                 log, "Short narration", stop, job_dir=job):
-            raise RuntimeError("Short narration failed (Kokoro, Piper, and edge-tts); flagged for revisit")
+    if groups and not tts.try_narration(cfg, [(" ".join(s["vo"] for s in grp), vd / f"batch_{grp[0]['id']}.wav") for grp in groups],
+                                        log, "Short narration", stop, job_dir=job):
+        raise RuntimeError("Short narration failed (Kokoro, Piper, and edge-tts); flagged for revisit")
     for gi, grp in enumerate(groups):
         progress(job, sum(len(g) for g in groups[:gi]) + len(grp), len(todo))
         if stop(): raise RuntimeError("cancelled")
         text = " ".join(s["vo"] for s in grp)
-        ascii_text = tts.ascii_text(text)   # WanGP mangles non-ASCII; dashes keep words apart (2026-11-20)
         bw = vd / f"batch_{grp[0]['id']}.wav"
         if not media.ok(bw):
-            if tts.is_local(cfg):
-                raise RuntimeError("Short narration batch missing after Kokoro/Piper/edge-tts run")
-            seed += 1
-            r = wg.gen({"model_type": cfg["tts_model"], "prompt": ascii_text, "audio_prompt_type": "A", "audio_guide": cfg["voice_ref_wav"],
-                        "alt_prompt": cfg["voice_ref_text"], "model_mode": "english", "duration_seconds": 60,
-                        "temperature": 0.7, "top_k": 50, "seed": seed}, log, f"voice {grp[0]['id']}-{grp[-1]['id']}", stop=stop)
-            if not r["ok"]:
-                from . import revisit
-                revisit.plant(job, beat_id=grp[0]["id"], stage="short_voice", rung="wanGP", failure_class="deterministic", reason=r.get("err"))
-                raise RuntimeError(f"narration failed: {r['err']}")
-            media.ff("-i", r["file"], "-ar", 48000, "-ac", 2, bw)
+            raise RuntimeError("Short narration batch missing after Kokoro/Piper/edge-tts run")
         # split at the middle of the pause between beats
         wt = captions.word_times(bw, text)
         D = media.dur(bw); k = 0; spans = []
