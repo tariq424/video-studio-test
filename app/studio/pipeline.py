@@ -1325,14 +1325,17 @@ class Studio:
             if p: log(f"Debug trace: {p}")
 
 def _need_tts(wg, cfg):
-    """Narration needs WanGP only when the engine is WanGP (tts_engine, the default); Kokoro runs on its own."""
+    """Narration uses Kokoro / Piper / edge-tts locally; WanGP only when tts_engine is wanGP."""
     from . import tts
     if tts.is_local(cfg):
         why = tts.available(cfg)
-        if not why: return
-        if tts.engine(cfg) in ("my_original", "my_american"): raise RuntimeError(why)
-        if not cfg.get("tts_fallback", True): raise RuntimeError(f"Narration engine is Kokoro but {why}. Install it, or set tts_engine back to wanGP.")
-        cfg["tts_engine"] = "wanGP"   # fallback: this job narrates with WanGP
+        if not why:
+            return
+        if tts.engine(cfg) in ("my_original", "my_american"):
+            raise RuntimeError(why)
+        if not cfg.get("tts_fallback", True):
+            raise RuntimeError(f"Narration engine is Kokoro but {why}. Install Kokoro or enable Piper / edge-tts fallback.")
+        return
     _need_wangp(wg)
 
 def _pick_voice(j, cfg, meta, text, log):

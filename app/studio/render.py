@@ -102,8 +102,9 @@ def do_voice(job, plan, cfg, wg, log, stop):
 
 
 def _do_voice_inner(job, plan, cfg, wg, log, stop):
-    from .writer import place_commentary_before_the_joke, drop_repeated_lines
-    moved = place_commentary_before_the_joke(plan) + drop_repeated_lines(plan, log, window=1)   # 2026-12-04: never a line twice
+    from .writer import place_commentary_before_the_joke, drop_repeated_lines, drop_cross_section_claims, strip_meta_phrasing
+    moved = (place_commentary_before_the_joke(plan) + drop_repeated_lines(plan, log, window=1)
+             + drop_cross_section_claims(plan, log) + strip_meta_phrasing(plan))
     if moved:
         log(f"  research narration, then the beat, then the joke; no line said twice ({moved} change(s))")
         (job / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
@@ -116,8 +117,8 @@ def _do_voice_inner(job, plan, cfg, wg, log, stop):
         import unicodedata
         items = [(text, d / f"{s['id']}_{ci}.wav") for s in plan["sections"] if not media.ok(d / f"{s['id']}.wav")
                  for ci, text in enumerate(chunks(tts.speakable(s["vo"], cfg)))]
-        if not tts.try_kokoro(cfg, items, log, "Narration", stop) and not wg.alive():
-            raise RuntimeError("Kokoro narration failed and WanGP (the fallback) is not running. Start Wan2GP in Pinokio, then press Resume.")
+        if not tts.try_narration(cfg, items, log, "Narration", stop, job_dir=job):
+            raise RuntimeError("Narration failed (Kokoro, Piper, and edge-tts); flagged for revisit")
     for si, s in enumerate(plan["sections"]):
         progress(job, si + 1, len(plan["sections"]))
         out = d / f"{s['id']}.wav"
@@ -128,17 +129,13 @@ def _do_voice_inner(job, plan, cfg, wg, log, stop):
         for ci, text in enumerate(chunks(vo_ascii)):
             seed += 1; p = d / f"{s['id']}_{ci}.wav"
             if not media.ok(p):
-                for attempt in range(3):
-                    r = wg.gen({"model_type": cfg["tts_model"], "prompt": text, "audio_prompt_type": "A", "audio_guide": cfg["voice_ref_wav"],
-                                "alt_prompt": cfg["voice_ref_text"], "model_mode": "english", "duration_seconds": 60,
-                                "temperature": 0.7, "top_k": 50, "seed": seed + attempt * 77}, log, f"voice {s['id']}_{ci}", stop=stop)
-                    if not r["ok"]: raise RuntimeError(f"narration failed: {r['err']}")
-                    try: wps = len(text.split()) / max(media.dur(r["file"]), 0.1)
-                    except Exception as e:
-                        log(f"  voice {s['id']}_{ci}: unreadable output ({e}), re-rendering"); r["ok"] = False; continue
-                    if 1.7 <= wps <= 3.8: break
-                    log(f"  voice {s['id']}_{ci}: odd pace ({wps:.1f} words/s), re-rendering")
-                if not r["ok"]: raise RuntimeError(f"narration {s['id']}_{ci} failed 3 times")
+                r = wg.gen({"model_type": cfg["tts_model"], "prompt": text, "audio_prompt_type": "A", "audio_guide": cfg["voice_ref_wav"],
+                            "alt_prompt": cfg["voice_ref_text"], "model_mode": "english", "duration_seconds": 60,
+                            "temperature": 0.7, "top_k": 50, "seed": seed}, log, f"voice {s['id']}_{ci}", stop=stop)
+                if not r["ok"]:
+                    from . import revisit
+                    revisit.plant(job, beat_id=s["id"], stage="voice", rung="wanGP", failure_class="deterministic", reason=r.get("err"))
+                    raise RuntimeError(f"narration failed: {r['err']}")
                 media.ff("-i", r["file"], "-ar", 48000, "-ac", 2, p)
             parts.append(p)
         lst = d / f"{s['id']}.txt"; lst.write_text("".join(f"file '{p.as_posix()}'\nfile '{gap.as_posix()}'\n" for p in parts), encoding="utf-8")

@@ -955,6 +955,65 @@ def _facts(sentence):
     return words, keys
 
 
+_META_STRIP = re.compile(
+    r"\bHere is the speaker\b[^.?!]*[.?!]\s*|\blaying out the contradiction\b[^.?!]*[.?!]\s*|\bHere is (?:the |a )?(?:section|beat)\b[^.?!]*[.?!]\s*",
+    re.I)
+
+
+def strip_meta_phrasing(plan):
+    """Remove leftover LLM meta lines from spoken narration."""
+    n = 0
+    for s in plan.get("sections") or []:
+        vo = str(s.get("vo") or "")
+        new = _META_STRIP.sub("", vo)
+        new = re.sub(r"\s+", " ", new).strip()
+        if new and new != vo:
+            s["vo"] = new
+            n += 1
+    return n
+
+
+def drop_cross_section_claims(plan, log=print):
+    """After commentary insertion: drop sentences that repeat the same named entity + claim/year in another section."""
+    secs = [s for s in (plan.get("sections") or []) if not s.get("cta") and s.get("vo")]
+    seen = {}
+    n = 0
+    for i, s in enumerate(secs):
+        kept = []
+        for sent in _vo_sentences(s["vo"]):
+            words, keys = _facts(sent)
+            names = {w for w in re.findall(r"[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?", _unq(sent))}
+            years = {y for y in re.findall(r"\b(?:1[5-9]|20)\d{2}\b", sent)}
+            if not names and len(keys) < 2:
+                kept.append(sent)
+                continue
+            sig = (frozenset(names), frozenset(years), frozenset(list(keys)[:6]))
+            hit = False
+            for prior_i, prior_sig in list(seen.get(tuple(sorted(names)) or ("_",), [])):
+                if prior_sig == sig and prior_i != i:
+                    log(f"  {s.get('id')}: dropped cross-section repeat: \"{sent[:70]}\"")
+                    n += 1
+                    hit = True
+                    break
+            if hit:
+                continue
+            kept.append(sent)
+            key = tuple(sorted(names)) if names else ("_",)
+            seen.setdefault(key, []).append((i, sig))
+        if kept:
+            s["vo"] = " ".join(kept)
+    return n
+
+
+def _neighbor_narration(secs, idx, span=1):
+    parts = []
+    for j in range(max(0, idx - span), min(len(secs), idx + span + 1)):
+        if j == idx:
+            continue
+        parts.append(str(secs[j].get("vo") or "")[:800])
+    return "\n".join(parts)[:2000]
+
+
 def drop_repeated_lines(plan, log=print, min_words=6, window=2, near=0.85):
     """Safety net before the voice (Shorts and explainers), 2026-12-04:
     - a sentence (6+ words) already spoken earlier in the video is not spoken again (quote style and punctuation ignored);
@@ -1003,12 +1062,14 @@ def short_commentary(cfg, plan, log, budget=None):
     try:
         from .llm import LLM
         with LLM(c, log, lambda: False) as llm:
-            for s in plan["sections"]:
+            for i, s in enumerate(plan["sections"]):
                 if s.get("cta") or not s.get("vo") or s.get("commentary"): continue
                 total = sum(len(x["vo"].split()) for x in plan["sections"])
                 if budget and total + 26 > budget:
                     log(f"  commentary: stopped at {s['id']} (the Short would pass its {budget}-word budget)"); break
-                try: com = research_commentary(llm, c, plan.get("title", ""), s["vo"], log, "short", s["id"])
+                i = plan["sections"].index(s)
+                nb = _neighbor_narration(plan["sections"], i)
+                try: com = research_commentary(llm, c, plan.get("title", ""), s["vo"], log, "short", s["id"], neighbors=nb)
                 except Exception as e:
                     log(f"  commentary {s['id']} skipped ({str(e)[:120]})"); continue
                 if not com: continue
@@ -1132,7 +1193,7 @@ def _nums(text):
     return {x.replace(",", "") for x in re.findall(r"\d(?:[\d,.]*\d)?", text or "")}
 
 
-def research_commentary(llm, cfg, title, vo, log, kind="long", sid=""):
+def research_commentary(llm, cfg, title, vo, log, kind="long", sid="", neighbors=""):
     """owner, 2026-11-18: deeper commentary before each joke - a little research on the section's topic (websearch.light:
     Wikipedia, then DuckDuckGo), then a tidbit / summary / opinion from it. -> the commentary, or "" (nothing found or no
     usable answer: the caller falls back to the plain take). A number in it must appear in the research or the section."""
@@ -1151,8 +1212,12 @@ def research_commentary(llm, cfg, title, vo, log, kind="long", sid=""):
         if " ".join(t.lower().split())[:60] in " ".join(vo.lower().split()): raise ValueError("it repeats the section")
         extra = _nums(t) - _nums(research) - _nums(vo)
         if extra: raise ValueError(f"numbers not in the research: {sorted(extra)}; use only facts from RESEARCH")
+    ctx = ""
+    if neighbors:
+        ctx = "\n\nNeighboring sections already said (do NOT repeat or paraphrase these facts):\n" + neighbors.replace('"', "'")[:1800]
     t = str(llm.trace(f"commentary {sid}").chat_json("You are a sharp, well-read video essayist. Reply with JSON only.",
-            COMMENT.format(sents=sents, n=n, shape=shape, vo=vo.replace('"', "'"), research=research), max_tokens=500, check=chk)["commentary"]).strip()
+            COMMENT.format(sents=sents, n=n, shape=shape, vo=vo.replace('"', "'"), research=research) + ctx,
+            max_tokens=500, check=chk)["commentary"]).strip()
     if t[-1:] not in ".!?": t += "."
     log(f"  commentary {sid} (research via {route}: \"{q}\"): {t}")
     return t
@@ -1186,11 +1251,13 @@ def punch_up_long(cfg, plan, log, stop=None, cap=None):
     skipped = 0
     try:
         with LLM(c, log, stop or (lambda: False)) as llm:
-            for s in plan["sections"]:
+            secs = plan["sections"]
+            for i, s in enumerate(secs):
                 if stop and stop(): raise RuntimeError("stopped")
                 if s.get("cta") or not s.get("vo"): continue
                 sid = s.get("id") or s.get("title", "")[:20]
                 vo = s["vo"]
+                nb = _neighbor_narration(secs, i)
                 def chk_take(j):
                     t = str(j.get("take") or "").strip()
                     if not 6 <= len(t.split()) <= 30: raise ValueError("the take must be 6-25 words")
@@ -1199,7 +1266,7 @@ def punch_up_long(cfg, plan, log, stop=None, cap=None):
                 if room() < 10:
                     skipped += 1; continue
                 if cfg.get("research_commentary", False) and not s.get("commentary") and room() >= 40:   # researched tidbit + summary + opinion, before the joke
-                    try: com = research_commentary(llm, cfg, plan.get("title", ""), vo, log, "long", sid)
+                    try: com = research_commentary(llm, cfg, plan.get("title", ""), vo, log, "long", sid, neighbors=nb)
                     except Exception as e:
                         if str(e) == "stopped": raise
                         log(f"  commentary {sid} skipped ({str(e)[:120]})")

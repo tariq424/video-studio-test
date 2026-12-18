@@ -595,13 +595,7 @@
         // a line or route that crosses the subject moves into the free space beside it (narrowed to fit), never behind it:
         // a glass subject shows what is behind it, and the line then looks as if it ran through the tail
         const xs0 = Math.min(-SPREAD, ...solid.map((s2) => foot(s2).x0)), xs1 = Math.max(SPREAD, ...solid.map((s2) => foot(s2).x1));
-        items.filter((it) => it.g.userData.absolute && !it.g.userData.backdrop && !it.g.userData.setting).forEach((it) => {
-          const f = foot(it);
-          if (!(f.x0 < fm.x1 + GAP && f.x1 > fm.x0 - GAP)) return;
-          const left = [xs0, fm.x0 - GAP], right = [fm.x1 + GAP, xs1], side = (right[1] - right[0]) >= (left[1] - left[0]) ? right : left;
-          const room = Math.max(0.15, side[1] - side[0]), w = Math.max(1e-3, f.x1 - f.x0), sx = Math.min(1, room / w);
-          it.g.scale.x = sx; it.g.position.x = side[0] + (room - w * sx) / 2 - f.x0 * sx;
-        });
+        // From-to routes/lines must reach their targets; do not shrink (scale.x) or slide path geometry aside.
       }
 
       // frame whatever is there: the middle and the spread of the objects decide the camera, for both orientations

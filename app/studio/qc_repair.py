@@ -206,6 +206,38 @@ def research(cfg, text, log):
 
 
 # ------------------------------------------------------------------ rungs (each -> (clip, image_or_None) or raises / None)
+def _best_still(ctx):
+    """The best on-disk still for animated-still fallback."""
+    from pathlib import Path
+    work = Path(ctx["work"])
+    candidates = []
+    for p in list(ctx.get("images") or []):
+        pp = Path(p)
+        if pp.is_file():
+            candidates.append(pp)
+    for pat in ("*.jpg", "*.jpeg", "*.png", "*.webp"):
+        candidates.extend(work.glob(pat))
+    job = ctx.get("job")
+    if job:
+        for root in (Path(job) / "stills", work):
+            if root.is_dir():
+                for p in sorted(root.iterdir()):
+                    if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and p.stat().st_size > 5000:
+                        candidates.append(p)
+    return candidates[0] if candidates else None
+
+
+def _rung_animated_still(ctx):
+    from . import photos
+    still = _best_still(ctx)
+    if not still:
+        return None, None, "no still for animated motion"
+    out = Path(ctx["work"]) / "animated_still.mp4"
+    secs = max(2.5, float(ctx.get("need") or 4.0))
+    photos.animated_still_loop(str(still), str(out), secs, (ctx["W"], ctx["H"]), 0)
+    return (out if media.ok(out) else None), still, "looping motion from still"
+
+
 def _rung_stock(ctx):
     from . import footage
     cfg, vo, log = ctx["cfg"], ctx["vo"], ctx["log"]
@@ -228,6 +260,8 @@ def _rung_stock(ctx):
     tried, goods, have = 0, [], 0.0   # owner, 2026-11-07: several clips cover a long span (one clip froze for 26 s on a hook)
     for c in cands:
         if tried >= 6 or have >= ctx["need"] - 0.3: break
+        if not footage.on_subject(c, qs, narration=vo):
+            _log(log, f"    stock {c['id']}: title/tags share no terms with the beat"); continue
         why_t = footage.title_contradicts(cfg, c.get("desc", ""), vo, story=vo)
         if why_t: _log(log, f"    stock {c['id']}: title contradicts the story ({why_t})"); continue
         tried += 1

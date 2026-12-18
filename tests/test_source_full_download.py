@@ -35,6 +35,6 @@ def test_a_failed_download_leaves_nothing(tmp_path, monkeypatch):
 def test_snapshot_and_pattern_come_before_any_drawn_floor():
     """Owner 2026-12-03: if no rung fires, don't force it - a still of the source, else an abstract STAGE pattern."""
     src = (Path(__file__).resolve().parents[1] / "app" / "studio" / "director.py").read_text(encoding="utf-8")
-    assert 'names[at:at] = ["snapshot", "pattern"]' in src
+    assert 'names[at:at] = ["snapshot", "animated_still"]' in src
     assert "def still_of_source" in (Path(sv.__file__)).read_text(encoding="utf-8")
     assert sv.snapshot.__code__.co_varnames[:6] == ("cfg", "job", "workspace", "sec", "log", "source_item")   # the Short's own, untouched

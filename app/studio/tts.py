@@ -103,9 +103,75 @@ def is_local(cfg):
     return engine(cfg) in ("kokoro", "my_original", "my_american")
 
 
-def try_kokoro(cfg, items, log, tag, stop):
-    """Kokoro for these items. -> True when done; False when it failed and tts_fallback lets WanGP take over (logged).
-    Raises when it failed and fallback is off (or the job was cancelled)."""
+def try_kokoro(cfg, items, log, tag, stop, job_dir=None):
+    """Narration for these items (Kokoro primary). -> True when done; False when all engines failed (revisit flagged).
+    Raises when fallback is off, cloned voice is required, or the job was cancelled."""
+    return try_narration(cfg, items, log, tag, stop, job_dir=job_dir)
+
+
+def _piper_bin(cfg):
+    p = (cfg.get("piper_bin") or "").strip()
+    if p:
+        return Path(p)
+    import shutil
+    return shutil.which("piper")
+
+
+def piper_batch(cfg, items, log, tag="voice", stop=lambda: False):
+    """items: [(text, out_wav)] via Piper CLI (local CPU)."""
+    import shutil
+    todo = [(t, Path(o)) for t, o in items if not media.ok(o)]
+    if not todo:
+        return
+    exe = _piper_bin(cfg)
+    if not exe:
+        raise RuntimeError("Piper is not on PATH (set piper_bin)")
+    voice = (cfg.get("piper_voice") or "").strip()
+    if stop():
+        raise RuntimeError("cancelled")
+    for text, out in todo:
+        raw = out.with_suffix(".piper.wav")
+        cmd = [str(exe), "-f", str(raw)]
+        if voice:
+            cmd.extend(["-m", voice])
+        p = subprocess.run(cmd, input=ascii_text(text), capture_output=True, text=True, timeout=600, encoding="utf-8", errors="replace")
+        if p.returncode != 0 or not media.ok(raw, 0.2):
+            raise RuntimeError(f"Piper failed for {out.name}: {(p.stderr or p.stdout)[-200:]}")
+        media.ff("-i", raw, "-ar", 48000, "-ac", 2, out)
+        raw.unlink(missing_ok=True)
+    log(f"  {tag}: Piper read {len(todo)} part(s)")
+
+
+def edge_tts_batch(cfg, items, log, tag="voice", stop=lambda: False):
+    """items: [(text, out_wav)] via the edge-tts Python module."""
+    import asyncio
+    todo = [(t, Path(o)) for t, o in items if not media.ok(o)]
+    if not todo:
+        return
+    try:
+        import edge_tts
+    except ImportError as e:
+        raise RuntimeError("edge-tts is not installed in this environment") from e
+    voice = str(cfg.get("edge_tts_voice") or "en-US-GuyNeural")
+
+    async def _all():
+        for text, out in todo:
+            if stop():
+                raise RuntimeError("cancelled")
+            raw = out.with_suffix(".edge.mp3")
+            await edge_tts.Communicate(speakable(text, cfg), voice).save(str(raw))
+            if not media.ok(raw, 0.2):
+                raise RuntimeError(f"edge-tts produced no audio for {out.name}")
+            media.ff("-i", raw, "-ar", 48000, "-ac", 2, out)
+            raw.unlink(missing_ok=True)
+
+    asyncio.run(_all())
+    log(f"  {tag}: edge-tts ({voice}) read {len(todo)} part(s)")
+
+
+def try_narration(cfg, items, log, tag, stop, job_dir=None):
+    """Kokoro -> Piper -> edge-tts. Never WanGP. Plants a revisit flag when everything fails."""
+    err = ""
     try:
         if engine(cfg) in ("my_original", "my_american"):
             cloned_batch(cfg, items, log, tag, stop)
@@ -115,9 +181,26 @@ def try_kokoro(cfg, items, log, tag, stop):
             kokoro_batch(cfg, items, log, tag, stop)
         return True
     except Exception as e:
-        if engine(cfg) in ("my_original", "my_american") or str(e) == "cancelled" or not cfg.get("tts_fallback", True): raise
-        log(f"  {tag}: Kokoro failed ({str(e)[:200]}); falling back to WanGP narration (tts_fallback)")
-        return False
+        if engine(cfg) in ("my_original", "my_american") or str(e) == "cancelled":
+            raise
+        err = str(e)
+        if not cfg.get("tts_fallback", True):
+            raise
+        log(f"  {tag}: Kokoro failed ({err[:200]})")
+    for name, fn in (("Piper", lambda: piper_batch(cfg, items, log, tag, stop)),
+                    ("edge-tts", lambda: edge_tts_batch(cfg, items, log, tag, stop))):
+        try:
+            fn()
+            log(f"  {tag}: narration via {name} fallback")
+            return True
+        except Exception as e2:
+            log(f"  {tag}: {name} failed ({str(e2)[:160]})")
+            err = f"{err}; {name}: {e2}" if err else str(e2)
+    if job_dir:
+        from . import revisit
+        revisit.plant(job_dir, beat_id=tag, stage="voice", rung="tts",
+                      failure_class="deterministic", reason=err or "narration failed")
+    return False
 
 
 # owner, 2026-11-20 ("roboticsfinally", "crunchit's", "capacityrobotics", "deemauss", "three dollars five billions"): text went to

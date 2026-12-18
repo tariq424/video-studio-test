@@ -311,3 +311,24 @@ def kenburns(img, out, secs, size, k=0, credit=""):
     else:
         media.ff("-loop", 1, "-i", img, "-t", f"{secs:.2f}", "-vf", kb + ",format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", out, timeout=600)
     return out
+
+
+def animated_still_loop(img, out, secs, size, k=0, credit=""):
+    """Short looping motion from a still: ping-pong Ken Burns (forward then reverse) for GIF-style fallback clips."""
+    if media.ok(out):
+        return out
+    W, H = size
+    half = max(1.5, float(secs) / 2.0)
+    fwd = Path(out).with_suffix(".fwd.mp4")
+    rev = Path(out).with_suffix(".rev.mp4")
+    kenburns(img, fwd, half, size, k, credit=credit)
+    media.ff("-i", fwd, "-vf", "reverse", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", rev, timeout=600)
+    lst = Path(out).with_suffix(".loop.txt")
+    lst.write_text(f"file '{fwd.as_posix()}'\nfile '{rev.as_posix()}'\n", encoding="utf-8")
+    media.ff("-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out, timeout=600)
+    for p in (fwd, rev, lst):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return out

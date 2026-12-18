@@ -270,6 +270,15 @@ def _fill_frame(out, narration, duration, portrait, idea=None):
       - is one size bigger when it holds three objects or fewer;
       - shows the line's headline figure on a screen when no object prints it."""
     objs = out["objects"]
+    nar = narration or ""
+    # Drop stray screen labels whose numbers never appear in the beat narration (Herzl job: "16"/"19" screens).
+    blob = f"{nar} {idea or ''}"
+    objs = [o for o in objs if not (o.get("kind") == "screen" and o.get("text")
+                                     and (re.fullmatch(r"(1[5-9]|20)\d\d", str(o["text"]))
+                                          or re.fullmatch(r"\d{1,2}", str(o["text"])))
+                                     and str(o["text"]) not in blob
+                                     and not re.search(r"\b" + re.escape(str(o["text"])) + r"\b", blob, re.I))]
+    out["objects"] = objs
     fig = None if out.get("room") else figure_label(narration)   # a place shows the place, not a figure on a screen
     # job 20261210_010852 b7/b8: a house / an aerial street got a big "16" screen from a number in the narration, and the 3D
     # check rejected both tries. The figure goes on a screen only when the visual idea shows a figure (or prints it).

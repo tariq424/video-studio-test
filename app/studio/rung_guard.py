@@ -34,7 +34,7 @@ SYSTEMIC = re.compile(r"(can't read|cannot read|no such file|not found|no module
 FIXABLE = re.compile(r"(moov atom not found|invalid data found|error while decoding|conversion failed|broken pipe|"
                      r"out of memory|CUDA error|cudaErrorMemory|resource temporarily unavailable|being used by another process|"
                      r"permission denied|not divisible by 2|end of file|unexpected eof|Remotion.*timeout|delayRender)", re.I)
-NEVER_OFF = {"stock", "source", "illustration", "card"}
+NEVER_OFF = {"stock", "source", "illustration", "animated_still", "card"}
 # seconds one attempt of a rung may take before it is a runaway (a normal attempt takes well under half of this)
 BUDGET = {"source": 600, "stock": 900, "card": 0, "flow_batch": 300, "unreal": 480, "blender": 360, "motion": 300,
           "hyperframes": 300, "threejs": 300, "physics": 300, "physics_react": 330, "studio3d": 420, "illustration": 240, "stylized": 300, "static_image": 180, "imagebot": 300,
@@ -163,6 +163,7 @@ def for_job(job):
         g = _GUARDS.get(key)
         if g is None:
             g = _GUARDS[key] = Guard()
+        g.job_dir = key
         return g
 
 
@@ -286,15 +287,17 @@ def run(guard, name, call, outcome, why_of, log, label, stop=lambda: False, cfg=
     result = once()
     secs = time.time() - t0
     why = str(why_of(result) or "")
-    if outcome(result) == "failed" and not why.startswith("runaway") and not stop() and secs < RETRY_IF_UNDER \
-            and (guard.transient(why) or FIXABLE.search(why)):
-        kind = "passing failure" if guard.transient(why) else "fixable render error"
-        log(f"{label}{name}: {kind} ({why[:100]}); retrying once")
-        time.sleep(RETRY_PAUSE * (2 if FIXABLE.search(why) else 1))
+    if outcome(result) == "failed" and not why.startswith("runaway") and not stop() and secs < RETRY_IF_UNDER and guard.transient(why):
+        log(f"{label}{name}: transient failure ({why[:100]}); one backoff retry")
+        time.sleep(RETRY_PAUSE)
         t1 = time.time(); result = once(); secs += time.time() - t1
     st = outcome(result)
     if st in ("fired", "failed"):
         msg = guard.record(name, st == "fired", why_of(result), secs)
         if msg:
             log(msg)
+        if st == "failed" and getattr(guard, "job_dir", None):
+            from . import revisit
+            revisit.plant(guard.job_dir, beat_id=str(getattr(guard, "beat_id", "") or ""), rung=name,
+                          failure_class=revisit.classify_failure(why), reason=why)
     return result, None

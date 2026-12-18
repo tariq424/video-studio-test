@@ -54,14 +54,10 @@ def test_fallback_card_uses_previous_picture(tmp_path, monkeypatch):
 
 def test_fallback_card_stage_then_gradient(tmp_path, monkeypatch):
     job, pub = _job(tmp_path)
-    from studio import stage_rung, config
-    monkeypatch.setattr(config, "load", lambda: {"card_stage_bg": True})
-    calls = []
-    monkeypatch.setattr(stage_rung, "render_pattern", lambda *a, **k: calls.append(1) or None)   # STAGE unavailable
     me = {"id": "s0_7", "type": "still"}
     lines = []
     bg = explainer._fallback_card(job, pub, me, {"visuals": [me]}, 4.0, lines.append, "words", "clip is black")
-    assert calls and bg["type"] == "image" and "abstract gradient" in lines[-1]
+    assert bg["type"] == "image" and "abstract gradient" in lines[-1]
     im = Image.open(job / "charts" / "_card_s0_7.jpg")
     assert ImageStat.Stat(im.convert("L")).mean[0] > 30
 

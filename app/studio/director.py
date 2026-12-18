@@ -398,7 +398,9 @@ def template_clip(ctx, name):
                        + " / ".join(x.strip() for x in brief.splitlines() if x.strip())[:220])
         bkey = hashlib.sha256((brief or "").encode("utf-8")).hexdigest()[:6] if brief else ""
         sdest = Path(ctx["work"]) / f"stage_{key}{'_' + bkey if bkey else ''}.mp4"
-        clip = stage_rung.render(cfg, (brief + "\n(Original idea: " + idea + ")") if brief else idea, ctx.get("section_vo") or prompt, sdest, width, height,
+        v = ctx.get("visual") if isinstance(ctx.get("visual"), dict) else {}
+        stage_nar = str(v.get("template_narration") or v.get("vo") or ctx.get("prompt") or ctx.get("section_vo") or "")
+        clip = stage_rung.render(cfg, (brief + "\n(Original idea: " + idea + ")") if brief else idea, stage_nar, sdest, width, height,
                                  ctx.get("duration", 6.0), ctx["log"], ctx["slot_id"], ctx["work"],
                                  plate=ctx.get("seed"), plate_kind=ctx.get("seed_kind"),
                                  backdrop=ctx.get("backdrop"))   # the beat's Asset Bible pictures
@@ -667,14 +669,15 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
                 if clip and media.ok(clip):
                     rung_walk._apply_motion(ctx, clip, "GENERATED · ATLAS" if why.startswith("STAGE") else "GENERATED · BLENDER")
                     return "fired", why, {"clip": str(clip), "_ctx": ctx}
-            if name == "pattern":   # owner 2026-12-07: an abstract STAGE pattern in the video's look before any text card
-                from . import stage_rung, scene_beats
-                clip = stage_rung.render_pattern(cfg, work / "pattern.mp4", 1080, 1920, max(3.0, float(timings[bid]["dur"] or 6.0)),
-                                                 scene_beats.last_look(sd / "director"), log, bid)
+            if name in ("pattern", "animated_still"):
+                from . import qc_repair
+                rctx = rung_walk._repair_ctx(ctx)
+                rctx["need"] = max(3.0, float(timings[bid]["dur"] or 6.0))
+                clip, img, why = qc_repair._rung_animated_still(rctx)
                 if not clip:
-                    return "failed", "the pattern did not render", None
-                rung_walk._apply_motion(ctx, clip, "GENERATED · PATTERN")
-                return "fired", "an abstract STAGE pattern", {"clip": str(clip), "_ctx": ctx}
+                    return "failed", why or "animated still did not render", None
+                rung_walk._apply_motion(ctx, clip, "GENERATED · MOTION")
+                return "fired", why, {"clip": str(clip), "_ctx": ctx}
             return rung_walk.production_attempt(name, ctx)
         def recorded(name):
             result = attempt(name)
@@ -1037,14 +1040,15 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                 visual.update(type="still", stock=str(pic.relative_to(job)).replace("\\", "/"), stock_src="source",
                               tag=f"SOURCE · {credit[:40]}", timestamp=t)
                 return "fired", f"a still of the source at {t:.1f}s", {"path": str(pic), "rung": "snapshot"}
-            if name == "pattern":
-                from . import stage_rung, scene_beats
-                clip = stage_rung.render_pattern(cfg, work / "pattern.mp4", ctx.get("width", 1920), ctx.get("height", 1080),
-                                                 max(3.0, float(ctx.get("duration") or 6.0)), scene_beats.last_look(job / "build" / "director"), log, bid)
+            if name in ("pattern", "animated_still"):
+                from . import qc_repair
+                rctx = rung_walk._repair_ctx(ctx)
+                rctx["need"] = max(3.0, float(ctx.get("duration") or 6.0))
+                clip, img, why = qc_repair._rung_animated_still(rctx)
                 if not clip:
-                    return "failed", "the pattern did not render", None
-                rung_walk._apply_motion(ctx, clip, "GENERATED · PATTERN")
-                return "fired", "an abstract STAGE pattern", {"clip": str(clip), "_ctx": ctx}
+                    return "failed", why or "animated still did not render", None
+                rung_walk._apply_motion(ctx, clip, "GENERATED · MOTION")
+                return "fired", why, {"clip": str(clip), "_ctx": ctx}
             if name == "grok":
                 # owner 2026-12-06: Grok (the media routes' signed-in grok profile) before stock - a clip, else a still,
                 # upscaled onto the frame over a blurred fill (grok_rung.py)
@@ -1110,7 +1114,7 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
         tail = names[names.index("static_image") + 1:] if "static_image" in names else names   # a triggered .js rung up front is not the floor
         drawn = [n for n in tail if n in ("studio3d", "physics", "motion", "hyperframes", "threejs", "illustration")]
         at = names.index(drawn[0]) if drawn else names.index("card") if "card" in names else len(names)
-        names[at:at] = ["snapshot", "pattern"]
+        names[at:at] = ["snapshot", "animated_still"]
         names = rung_walk.atlas_first(names, vo)
         if ent and ent["kind"] == "character" and loc and "blender" in names and cfg.get("stage_bible_scenes", True)                     and cfg.get("stage_people_cutouts", False):   # the photo-board scene needs the person cut out
             # owner 2026-12-02: "map his bible picture onto a 3D panel, but build actual 3D server racks behind him": a line
