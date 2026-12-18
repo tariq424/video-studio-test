@@ -48,12 +48,47 @@ At most {max_words} words. Plain bullets starting with "- ". No introduction, no
 TRANSCRIPT PART {i}/{n}:
 {chunk}"""
 
+NOTES_TEXT = """Below is part {i} of {n} of the written brief for "{title}" (pasted notes, not a podcast or episode).
+Use these spellings for names and places: {people}
+Extract ONLY the substantive content as compact bullet notes:
+- key claims, arguments, predictions, numbers, dates, names, concrete examples and memorable analogies
+- attribute claims to whoever made them in the brief when it is clear
+- mark jokes, hypotheticals and steelman arguments as such
+- skip greetings, repetition and filler
+- skip anything garbled or uncertain
+At most {max_words} words. Plain bullets starting with "- ". No introduction, no conclusion.
+Never call this material a podcast, episode or show.
+
+BRIEF PART {i}/{n}:
+{chunk}"""
+
 OUTLINE = """You are planning {length_line} that condenses
 "{title}" by {channel}. Below are notes on the whole episode, in order.
 
 Build the outline:
 - section 1 is a hook (15-25 seconds, about {hook_words} words) that makes the viewer want to keep watching
 - then {nsec_lo}-{nsec_hi} content sections, each making ONE clear point, ordered for a clear story (not necessarily transcript order);
+  merge points that repeat, drop weak ones
+- last section: closing with the key takeaways (about {close_words} words)
+- section titles are short (2-6 words)
+- "points": 2-6 bullet facts from the notes that the section must cover (keep numbers and who said them)
+- "words": narration word budget for the section; {budget_rule}
+
+Reply with ONLY JSON:
+{{"title":"video title, max 70 chars","subtitle":"one-line hook for the title card",
+ "youtube_description":"2-4 sentences for YouTube; {credit_rule}",
+ "over_reason":"empty, or - only when the budgets go past the target length - the essential points that would be lost at the target",
+ "sections":[{{"title":"...","points":["..."],"words":120}}]}}
+
+NOTES:
+{notes}"""
+
+OUTLINE_TEXT = """You are planning {length_line} from the written brief on
+"{title}" (pasted text, not a podcast). Below are notes on the whole brief, in order.
+
+Build the outline:
+- section 1 is a hook (15-25 seconds, about {hook_words} words) that makes the viewer want to keep watching
+- then {nsec_lo}-{nsec_hi} content sections, each making ONE clear point, ordered for a clear story (not necessarily source order);
   merge points that repeat, drop weak ones
 - last section: closing with the key takeaways (about {close_words} words)
 - section titles are short (2-6 words)
@@ -80,6 +115,43 @@ AUDIENCE: {audience}
 Attribute opinions and predictions to the speaker ("Diamandis argues...", "his guest predicts..."); present predictions
 as predictions. Write numbers as spoken ("four point seven percent", "twenty thirty", "ten billion dollars").
 No markdown, stage directions or speaker labels. Flow naturally from the previous section; don't repeat its content.
+Don't greet the viewer or say "in this section".
+
+VISUALS: exactly {nvis} visuals in order, matching what the narration says at that moment.
+- "chart" ONLY for a number, comparison or timeline the narration states outright (at most 1 in 12 visuals; none is fine).
+  Lists of key points are a "still" of the thing itself, not a chart.
+- "motion": {motion_rule}
+- "still" for everything else. The first visual is a still or chart.
+Image/video prompt rules: photorealistic, cinematic; describe subject, setting, lighting and camera in 20-45 words; self-contained.
+No text, captions, logos, brand names or readable screens; avoid anything that would carry writing (documents, certificates, labels, signs, dashboards, code on screens), because the image model turns it into gibberish. No real, identifiable people (describe generic people).
+Prefer simple compositions (landscapes, objects, machines, buildings, one to three people). Avoid close-ups of hands
+and groups or pairs of humanoid robots (a single robot is fine; prefer industrial arms and machines). Motion prompts describe one simple continuous camera move or action.
+Chart specs (object in "chart"), one of:
+ {{"kind":"stat","big":"$10B","caption":"what it is"}}
+ {{"kind":"bar","title":"...","subtitle":"...","labels":["A","B"],"values":[1,2],"unit":"%","note":"source/assumption"}}
+ {{"kind":"line","title":"...","subtitle":"...","x":[2020,2025],"y":[1,5],"xlabel":"","ylabel":"","note":""}}
+ {{"kind":"compare","title":"...","left":{{"head":"...","body":"..."}},"right":{{"head":"...","body":"..."}}}}
+ {{"kind":"cards","title":"...","items":[{{"head":"...","body":"..."}}]}}  (2-4 items)
+ {{"kind":"timeline","title":"...","events":[{{"label":"...","when":"2027"}}]}}  (2-6 events)
+ {{"kind":"quote","text":"short paraphrased key claim","who":"speaker name"}}
+Chart numbers must come from the points AND be said in that section's narration (a chart shows what the viewer hears); never pad a chart with invented in-between values or years. Without at least two real, stated numbers, use a "cards" or "compare" chart instead of a bar or line chart. Keep chart text short.
+
+COVERAGE: if you have used every point above and more words would only be padding or repetition, stop short of the word count
+and set "covered": true. Otherwise write the full word count and set "covered": false. Never pad.
+
+Reply with ONLY JSON:
+{{"vo":"the narration","covered":false,"visuals":[{{"type":"still","prompt":"..."}},{{"type":"chart","chart":{{...}}}},{{"type":"motion","prompt":"..."}}]}}"""
+
+SECTION_TEXT = """Write section {k} of {n} of an explainer video based on the written brief "{title}" (not a podcast).
+Video outline (for context and flow): {outline}
+THIS SECTION: "{stitle}"{role}
+Must cover these points (use only these facts; never invent numbers, quotes or names):
+{points}
+
+NARRATION: about {words} words. That is a target, not a cap: take the room plain explanations need, and stop when the points are covered. Longer sections should add detail, examples and context from the points, never padding. Conversational voice-over (see VOICE): a plain, clear summary in short sentences and plain words. Do NOT write jokes or add our opinion here: our take and the jokes are added to each section in a separate step afterwards.
+AUDIENCE: {audience}
+Attribute opinions and predictions to whoever made them in the brief; present predictions as predictions. Write numbers as spoken ("four point seven percent", "twenty thirty", "ten billion dollars").
+Never refer to the source as a podcast, episode or host. No markdown, stage directions or speaker labels. Flow naturally from the previous section; don't repeat its content.
 Don't greet the viewer or say "in this section".
 
 VISUALS: exactly {nvis} visuals in order, matching what the narration says at that moment.
@@ -305,15 +377,17 @@ def make_notes(llm, meta, transcript, words, log, stop=None, workdir=None):
     from .ytanalysis import extra_notes   # Gemini's viewer-reaction analysis (YouTube jobs), appended, never cached into notes.txt
     if cache and cache.exists() and len(cache.read_text(encoding="utf-8").split()) > 100:
         log("  using notes already made for this source"); return _with_extra(cache.read_text(encoding="utf-8"), extra_notes(workdir))
-    title, channel = meta.get("title") or "the episode", meta.get("channel") or meta.get("uploader") or "the host"
+    title, channel, external = script_source_labels(meta)
     chunks = _split(transcript, llm.chunk_words)
     note_budget = max(150, min(600, int(words * 1.6 / len(chunks))))
     notes = []
     for i, ch in enumerate(chunks, 1):
         if stop and stop(): raise RuntimeError("stopped")
         log(f"  notes {i}/{len(chunks)}")
-        notes.append(llm.chat(SYSTEM, NOTES.format(i=i, n=len(chunks), title=title, channel=channel, people=(meta.get("description") or "")[:1200],
-                                                  max_words=note_budget, chunk=ch), max_tokens=4000).strip())
+        notes_tpl = NOTES if external else NOTES_TEXT
+        notes.append(llm.chat(SYSTEM, notes_tpl.format(i=i, n=len(chunks), title=title, channel=channel,
+                                                      people=(meta.get("description") or "")[:1200] or "(see the brief)",
+                                                      max_words=note_budget, chunk=ch), max_tokens=4000).strip())
     if sum(len(n.split()) for n in notes) < (10 if meta.get("own_footage") else 60) * len(notes):   # his own short clip: few notes is fine
         raise RuntimeError("The AI returned (nearly) empty notes; stopping so the script isn't invented. Check the model/key.")
     notes_txt = "\n\n".join(f"[Part {i}]\n{n}" for i, n in enumerate(notes, 1))
@@ -370,14 +444,22 @@ def credit_rule(meta):
     if external_source(meta):
         name = meta.get("channel") or meta.get("uploader")
         return f"credit {name} and the original episode"
-    return "an original explainer - never mention an episode, a host, a channel or a source"
+    return "an original explainer - never mention an episode, a host, a channel, a podcast or a source"
+
+
+def script_source_labels(meta):
+    """Title/channel strings for writer prompts; pasted-text briefs are not podcasts or episodes."""
+    from .source_visuals import external_source
+    if external_source(meta):
+        return (meta.get("title") or "the episode", meta.get("channel") or meta.get("uploader") or "the host", True)
+    return (meta.get("title") or "the topic", "", False)
 
 
 def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
     minutes, flex, auto = length_target(cfg, minutes)
     words = int(minutes * cfg["wpm"])
     spv = cfg["seconds_per_visual"]
-    title, channel = meta.get("title") or "the episode", meta.get("channel") or meta.get("uploader") or "the host"
+    title, channel, external = script_source_labels(meta)
     with LLM(cfg, log, stop) as llm:
         if workdir: llm.trace_dir = Path(workdir).parent / "prompts"
         meta = dict(meta, verified_notes=verified_notes(workdir))
@@ -402,7 +484,8 @@ def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
                 if not s.get("title") or not s.get("points"): raise ValueError("section missing title/points")
         log("  outline")
         if cfg.get("two_step_prompts", True): llm.thread = []   # step 1: the outline and sections are ONE chat (template_prompts)
-        o = llm.chat_json(SYSTEM, OUTLINE.format(length_line=length_line, budget_rule=budget_rule, title=title, channel=channel, credit_rule=credit_rule(meta),
+        outline_tpl = OUTLINE if external else OUTLINE_TEXT
+        o = llm.chat_json(SYSTEM, outline_tpl.format(length_line=length_line, budget_rule=budget_rule, title=title, channel=channel, credit_rule=credit_rule(meta),
                 hook_words=int(cfg["wpm"] / 3), close_words=int(cfg["wpm"] / 2.5), nsec_lo=lo,
                 nsec_hi=hi, notes=notes_txt), max_tokens=8000, check=chk)
         secs = o["sections"]
@@ -434,7 +517,8 @@ def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
                 if n > s["words"] * SANITY: raise ValueError(f"narration is {n} words for a {s['words']}-word section; that is far too long: cut repetition and the weakest points (keep explanations of terms)")
                 # shorter (thin points) or longer within the sanity ceiling: accepted as written (length policy 2026-10-14)
             log(f"  section {k}/{len(secs)}: {s['title']}")
-            sec_prompt = SECTION.format(k=k, n=len(secs), title=title, channel=channel, outline=outline_str,
+            sec_tpl = SECTION if external else SECTION_TEXT
+            sec_prompt = sec_tpl.format(k=k, n=len(secs), title=title, channel=channel, outline=outline_str,
                     stitle=s["title"], role=role, points="\n".join("- " + p for p in s["points"]), words=s["words"],
                     nvis=nvis, motion_rule=mrule, audience=audience_line(cfg))
             # Source timestamps and visual rungs are selected by the Director after writing.
@@ -476,6 +560,9 @@ def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
         if thread:   # step 2: the visual prompts are the LAST message of the script chat (the narration is not sent back)
             from . import template_prompts
             template_prompts.fill(llm, SYSTEM, plan, thread, log, Path(workdir).parent if workdir else None)
+        from .script_sanitizer import sanitize_script, strip_podcast_framing
+        sanitize_script(plan, log)
+        strip_podcast_framing(plan, meta, log)
         w = sum(_nw(s["vo"]) for s in plan["sections"])
         tk = f" Tokens in/out: {llm.tokens_in}/{llm.tokens_out}" if llm.tokens_in else ""
         log(f"Script ready: {len(plan['sections'])} sections, {w} words (~{w / cfg['wpm']:.1f} min), "
@@ -974,35 +1061,9 @@ def strip_meta_phrasing(plan):
 
 
 def drop_cross_section_claims(plan, log=print):
-    """After commentary insertion: drop sentences that repeat the same named entity + claim/year in another section."""
-    secs = [s for s in (plan.get("sections") or []) if not s.get("cta") and s.get("vo")]
-    seen = {}
-    n = 0
-    for i, s in enumerate(secs):
-        kept = []
-        for sent in _vo_sentences(s["vo"]):
-            words, keys = _facts(sent)
-            names = {w for w in re.findall(r"[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?", _unq(sent))}
-            years = {y for y in re.findall(r"\b(?:1[5-9]|20)\d{2}\b", sent)}
-            if not names and len(keys) < 2:
-                kept.append(sent)
-                continue
-            sig = (frozenset(names), frozenset(years), frozenset(list(keys)[:6]))
-            hit = False
-            for prior_i, prior_sig in list(seen.get(tuple(sorted(names)) or ("_",), [])):
-                if prior_sig == sig and prior_i != i:
-                    log(f"  {s.get('id')}: dropped cross-section repeat: \"{sent[:70]}\"")
-                    n += 1
-                    hit = True
-                    break
-            if hit:
-                continue
-            kept.append(sent)
-            key = tuple(sorted(names)) if names else ("_",)
-            seen.setdefault(key, []).append((i, sig))
-        if kept:
-            s["vo"] = " ".join(kept)
-    return n
+    """After commentary insertion: drop duplicate claims across sections (see script_sanitizer.sanitize_script)."""
+    from .script_sanitizer import sanitize_script
+    return sanitize_script(plan, log=log)
 
 
 def _neighbor_narration(secs, idx, span=1):
@@ -1161,7 +1222,8 @@ def extra_jokes(cfg, plan, log, budget=None):
 
 TAKE = """Here is one section of an explainer video's narration. Write OUR TAKE on it: ONE sentence of original analysis (max {n}
 words) that says what this means, why it matters, or what the source glosses over. Start with "Our take:" or "Honestly,".
-Rules: an interpretation, not a summary; no new facts, numbers or names; it must not repeat a sentence already in the section.
+Rules: an interpretation, not a summary; no new facts, numbers, dates or statistics; never restate a claim, figure or list already
+in this section or in neighboring sections; it must not repeat a sentence already in the section.
 SECTION: "{vo}"
 Reply with JSON only: {{"take": "..."}}"""
 
@@ -1174,8 +1236,9 @@ Reply with JSON only: {{"query": "..."}}"""
 COMMENT = """Here is one section of a video's narration, and RESEARCH on its topic from the web. Write OUR COMMENTARY for it,
 spoken right after the section and before its closing joke ({sents}, at most {n} words in all):
 {shape}
-Rules: every fact must be stated in RESEARCH (no other new facts, numbers or names; nothing from memory); never repeat what the
-section already says; plain, conversational, no URLs or "according to Wikipedia"; the opinion is ours, sharp but fair.
+Rules: every fact must be stated in RESEARCH (no other new facts, numbers or names; nothing from memory); never repeat statistics,
+dates, entity lists or core claims already in the section or in neighboring sections; add fresh angle or implication only; plain,
+conversational, no URLs or "according to Wikipedia"; the opinion is ours, sharp but fair.
 SECTION: "{vo}"
 RESEARCH:
 {research}

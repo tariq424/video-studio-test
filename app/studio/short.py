@@ -25,7 +25,7 @@ SMOKE_WORDS = 40   # smoke-test Short: 2 beats of narration; with the ~8-word sm
 KINDS = {"hook", "quote", "stat", "compare", "icons", "timeline"}
 
 SHORT = """You are writing a vertical YouTube Short of about {secs} seconds (about {words} words of narration in total)
-that condenses "{title}" by {channel}. The goal: a viewer who watches only this Short understands the main ideas and the
+that condenses "{source_line}". The goal: a viewer who watches only this Short understands the main ideas and the
 most striking facts, and wants more.
 
 People in the source (use these full names and spellings; captions often mishear names): {people}
@@ -280,7 +280,12 @@ def write_short(cfg, meta, transcript, secs, mode, long_title, log, stop, srcdir
     nb, total, words, wmax = plan_length(cfg, secs, wpm)
     minb, lo, hi = min(5, nb), 0.95, 1.05   # (smoke tests set their own below)
     if smoke: words, nb, minb, lo, hi = SMOKE_WORDS, 2, 2, 0.8, 1.1   # smoke test: ~48 words in all with the closing line (~30 s spoken)
-    title, channel = meta.get("title") or "the source", meta.get("channel") or meta.get("uploader") or "the creator"
+    from .writer import script_source_labels
+    title, channel, external = script_source_labels(meta)
+    if external:
+        source_line = f'"{title}" by {channel or "the creator"}'
+    else:
+        source_line = f'the written brief "{title}" (not a podcast)'
     with LLM(cfg, log, stop) as llm:
         llm.trace_dir = Path(srcdir).parent / "prompts"
         from .writer import verified_notes
@@ -310,7 +315,7 @@ def write_short(cfg, meta, transcript, secs, mode, long_title, log, stop, srcdir
             # over the guide is accepted (owner, 2026-11-07: complete beats over a 3:00 squeeze; past 3:00 YouTube lists a normal video)
             # shorter than the target, or a little over it: accepted as written (no padding, no trimming)
         from .writer import credit_rule
-        prompt = SHORT.format(credit_rule=credit_rule(meta).replace("the original episode", "the original"), secs=int(secs), words=words, wmax=wmax if not smoke else int(words * hi), title=title, channel=channel, notes=notes[:24000], nb=nb, audience=audience_line(cfg),
+        prompt = SHORT.format(credit_rule=credit_rule(meta).replace("the original episode", "the original"), secs=int(secs), words=words, wmax=wmax if not smoke else int(words * hi), title=title, channel=channel, source_line=source_line, notes=notes[:24000], nb=nb, audience=audience_line(cfg),
                               people=(meta.get("description") or "")[:1200] or "(see notes)",
                               cta_rule=("\nNever mention, promise or point to a longer / full video, a full breakdown, a link below or "
                                         "'part two': the video never promises a link (the publisher adds the real one when it exists)."))
@@ -436,6 +441,9 @@ def write_short(cfg, meta, transcript, secs, mode, long_title, log, stop, srcdir
         if lines:
             opener.setdefault("visuals", []).insert(0, {"type": "chart", "chart": {"kind": "hook", "lines": lines[:4], "accent": min(1, len(lines) - 1)}, "at": None})
             log(f"  {opener['id']}: hook graphic added under the opening line")
+    from .script_sanitizer import sanitize_script, strip_podcast_framing
+    sanitize_script(plan, log)
+    strip_podcast_framing(plan, meta, log)
     dedupe_beats(plan["sections"], log)
     w = sum(len(s["vo"].split()) for s in plan["sections"])
     for x in plan["sections"]:   # did the fact-check / jargon passes keep the voice?
@@ -1234,8 +1242,9 @@ def _do_voice_inner(job, plan, cfg, wg, log, stop):
     import unicodedata
     from . import captions
     from .writer import place_commentary_before_the_joke, drop_repeated_lines
+    from .script_sanitizer import sanitize_script
     sd = job / "short"; vd = sd / "voice"; vd.mkdir(parents=True, exist_ok=True)
-    moved = place_commentary_before_the_joke(plan) + drop_repeated_lines(plan, log)
+    moved = place_commentary_before_the_joke(plan) + drop_repeated_lines(plan, log) + sanitize_script(plan, log)
     if moved:
         log(f"  research narration, then the beat, then the joke ({moved} beat(s))")
         (sd / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
