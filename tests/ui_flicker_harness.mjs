@@ -19,10 +19,11 @@ const js = [
   "let sel='job1',stages=[],editing=false;",
   sliceFns('const STAGE_NAME', 'function outputsHtml'),
   `function waitText(){return ''}
+function vlen(){return ''}
 function statusText(s){return s.status==='running'?'Working: '+s.stage:s.status}
 function outputsHtml(s){const p=s.prog||{};return '<div data-testid="job-outputs">Beat '+p.n+' of '+p.of+'</div>'}
 function fmt(x){return Math.floor(x/60)+':'+String(x%60).padStart(2,'0')}`,
-  sliceFns('function detailMetaKey(s)', 'function movePlayerBelow'),
+  sliceFns('function detailMetaKey(s)', 'function afterDetailRender'),
   "let lastDetailMeta='',lastLogSig='',lastJobsSig='',lastWaitSig='',lastArchSig='';",
 ].join('\n');
 
@@ -49,6 +50,7 @@ class TNode {
     }
   }
   get firstChild() { return this.childNodes[0] || null; }
+  get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
   get nextSibling() {
     if (!this.parentNode) return null;
     const i = this.parentNode.childNodes.indexOf(this);
@@ -73,6 +75,7 @@ class TNode {
     };
   }
   appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; }
+  append(...nodes) { nodes.forEach((n) => this.appendChild(n)); return this; }
   insertBefore(nn, ref) {
     const i = ref ? this.childNodes.indexOf(ref) : 0;
     nn.parentNode = this;
@@ -90,7 +93,13 @@ class TNode {
     return null;
   }
   querySelector(q) {
+    const m = q.match(/^([a-z0-9]+)#([a-z0-9_-]+)$/i);
+    if (m) {
+      const tag = m[1].toUpperCase(), id = m[2];
+      return this._walk((n) => (n.tagName === tag && n.id === id ? n : null));
+    }
     if (q.startsWith('#')) return this._walk((n) => (n.id === q.slice(1) ? n : null));
+    if (q.includes('player-below')) return this._walk((n) => (n.attrMap?.['data-testid'] === 'player-below' ? n : null));
     if (q.includes('job-status')) return this._walk((n) => (n.attrMap?.['data-testid'] === 'job-status' ? n : null));
     if (q === 'h2') return this._walk((n) => (n.tagName === 'H2' ? n : null));
     if (q === '.stages') return this._walk((n) => (n.className === 'stages' ? n : null));
@@ -115,6 +124,8 @@ class TNode {
     this.childNodes = [];
     parseFrag(this, v);
   }
+  get hidden() { return !!this.attrMap.hidden; }
+  set hidden(v) { if (v) this.setAttribute('hidden', ''); else delete this.attrMap.hidden; }
   cloneNode() {
     const d = new TNode(1, 'div');
     d.innerHTML = this._html;
@@ -151,7 +162,8 @@ const doc = {
   createRange() { return { setStart() {}, setEnd() {} }; },
   activeElement: null,
 };
-for (const id of ['detail', 'sdoc', 'jobs', 'jwaitbody', 'jarchbody']) {
+globalThis.JOBS_LAST = [{ id: 'job1', title: 'T' }];
+for (const id of ['detail', 'sdoc', 'jobs', 'jwaitbody', 'jarchbody', 'jplaybody', 'jplay', 'jplayt']) {
   const el = new TNode(1, 'div');
   el.id = id;
   doc._els[id] = el;
@@ -167,11 +179,11 @@ const boot = new Function(
   'document',
   'window',
   js +
-    "\nconst $=id=>document.getElementById(id);" +
-    'return {buildActiveDetailHtml,vsMorph,vsSyncLog,vsUpdateVideo,hk,$};',
+    "\nconst $=id=>{const direct=document.getElementById(id);if(direct)return direct;for(const r of Object.values(document._els)){const h=r._walk&&r._walk(n=>n.id===id?n:null);if(h)return h}return null};" +
+    'return {buildActiveDetailHtml,vsMorph,vsSyncLog,vsUpdateVideo,vsCopyAttrs,hk,$,movePlayerBelow,samePlayerBelow};',
 );
 const api = boot(doc, win);
-const { buildActiveDetailHtml, vsMorph, vsSyncLog, vsUpdateVideo, $, hk } = api;
+const { buildActiveDetailHtml, vsMorph, vsSyncLog, vsUpdateVideo, vsCopyAttrs, $, hk, movePlayerBelow, samePlayerBelow } = api;
 
 function assert(c, m) {
   if (!c) { console.error('FAIL', m); process.exit(1); }
@@ -233,5 +245,44 @@ const wb = `<div class="job" onclick="selectJob('w1')"><b>W</b></div>`;
 vsMorph(jw, wb);
 const wrow = jw.childNodes[0];
 assert(vsMorph(jw, wb) === false && jw.childNodes[0] === wrow, 'wait body stable');
+
+const vVid = new TNode(1, 'video');
+vVid.setAttribute('src', '/f/x.mp4');
+const vTpl = new TNode(1, 'video');
+vTpl.setAttribute('src', '/f/x.mp4?v=2');
+vTpl.setAttribute('class', 'x');
+vsCopyAttrs(vVid, vTpl);
+assert(!vVid.attrMap.class, 'vsCopyAttrs skips video');
+
+const sOut = jobState({ short_output: 'output/short_foo.mp4' });
+const hOut = buildActiveDetailHtml(sOut, sOut.done);
+detail.innerHTML = hOut;
+detail.dataset.jobId = 'job1';
+delete detail.dataset.vsSig;
+vsMorph(detail, hOut);
+movePlayerBelow(sOut);
+const vidNode = $('jplaybody').querySelector('video#ov');
+assert(vidNode, 'player moved below');
+assert(samePlayerBelow(sOut), 'samePlayerBelow after move');
+
+const sProg = jobState({
+  short_output: 'output/short_foo.mp4',
+  prog: { n: 4, of: 11, stage: 'short_render', out: 'short' },
+});
+const hProg = buildActiveDetailHtml(sProg, sProg.done);
+vsMorph(detail, hProg);
+movePlayerBelow(sProg);
+assert($('jplaybody').querySelector('video#ov') === vidNode, 'same video node after progress');
+
+const jbWrites = { n: 0 };
+const jb = $('jplaybody');
+const jbDesc = Object.getOwnPropertyDescriptor(TNode.prototype, 'innerHTML');
+Object.defineProperty(jb, 'innerHTML', {
+  get: jbDesc.get,
+  set(v) { jbWrites.n++; jbDesc.set.call(this, v); },
+});
+vsMorph(detail, buildActiveDetailHtml(sProg, sProg.done));
+movePlayerBelow(sProg);
+assert(jbWrites.n === 0, 'progress poll does not clear jplaybody');
 
 console.log('ui_flicker_harness: ok');
