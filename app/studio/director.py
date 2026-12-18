@@ -352,7 +352,7 @@ def route_plan(job, plan, cfg, log, stop=lambda: False, kind="short", split=Fals
     return plan
 
 
-def provenance(job, kind, bid, role, rung, assets, log, made=None):
+def provenance(job, kind, bid, role, rung, assets, log, made=None, stop=None):
     """made: the exact prompt that made the picture (made_with; owner 2026-12-11), kept with the beat and printed."""
     from . import made_with
     made = made if made is not None else made_with.pop(bid)
@@ -366,7 +366,7 @@ def provenance(job, kind, bid, role, rung, assets, log, made=None):
     if rung != "stock_exchange":   # owner 2026-12-10: a beat stock could not fill is asked of Muse with the job's one batch
         try:
             from . import stock_exchange
-            stock_exchange.note(job, kind, bid, rung, log)
+            stock_exchange.note(job, kind, bid, rung, log, stop=stop)
         except Exception:
             pass
     return made
@@ -726,7 +726,12 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
             output[bid] = [item]; assets = [rel]; picks[bid] = []
         role = section["director"]["role"]
         chains[bid] = {"vo": vo, "uses": [rung], "chain": attempts, "role": role}
-        made = provenance(job, "short", bid, role, rung, assets, log)
+        def _prov():
+            return provenance(job, "short", bid, role, rung, assets, log, stop=stop)
+        made, prov_runaway = rung_guard.timed(_prov, rung_guard.budget("provenance", cfg), "provenance", log, f"  {bid}: ", stop=stop)
+        if prov_runaway:
+            log(f"  {bid}: provenance skipped ({prov_runaway}); the walk goes on")
+            made = None
         if made and output.get(bid):
             for it in output[bid]: it["made_with"] = made
         _save(sd / "fallback.json", output)

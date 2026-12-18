@@ -15,6 +15,7 @@ a person's name or other personal details. Open search: any site; the licence mu
 Faces in licensed free stock are fine (people_allowed); a stock person is never presented as the named person (stand-in)."""
 import hashlib
 import json
+import os
 import re
 import subprocess
 import threading
@@ -36,7 +37,11 @@ REAL = {"source", "snapshot", "stock", "archive", "user", "own", "supplied", "st
 FAILED = {"card", "pattern", "motion", "hold", "text_card", "fallback_card", "blur_card"}   # the local picture failed
 STYLE = re.compile(r"\b(16:9|9:16|photorealistic|cinematic( lighting)?|shallow depth of field|bokeh|4k|8k|hdr|high detail|"
                    r"no readable text|no people|no text|film grain|soft (gray |grey )?daylight|dramatic lighting)\b", re.I)
-_lock = threading.RLock()
+_lock = threading.RLock()          # job ledger reads/writes only (never held across git network I/O)
+_git_lock = threading.RLock()      # one exchange git pull/commit/push at a time
+NOTE_LOCK_WAIT = 2.0               # beat walk must never wait on Muse bookkeeping
+_deferred_notes = []
+_defer_lock = threading.Lock()
 
 
 def on(cfg):
@@ -85,6 +90,41 @@ def _read(job):
 def _write(job, led):
     p = _lp(job); p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp"); tmp.write_text(json.dumps(led, indent=1), encoding="utf-8"); tmp.replace(p)
+
+
+def _wait_lock(lock, timeout, stop=None):
+    """Try to take `lock` within `timeout` s, polling `stop()`. -> True when held (caller must release)."""
+    stop = stop or (lambda: False)
+    end = time.time() + max(0.0, float(timeout or 0))
+    while True:
+        if stop():
+            return False
+        if lock.acquire(blocking=False):
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(min(0.05, end - time.time()))
+
+
+def _queue_deferred(job, kind, bid, rung, log):
+    with _defer_lock:
+        _deferred_notes.append((Path(job), kind, bid, rung, log))
+    threading.Thread(target=_flush_deferred, daemon=True, name="stock-defer").start()
+
+
+def _flush_deferred(log=print):
+    while True:
+        with _defer_lock:
+            if not _deferred_notes:
+                return
+            job, kind, bid, rung, lg = _deferred_notes.pop(0)
+        try:
+            if not note(job, kind, bid, rung, log=lg):
+                with _defer_lock:
+                    _deferred_notes.append((job, kind, bid, rung, lg))
+                return
+        except Exception:
+            return
 
 
 def _beat_info(job, kind, bid):
@@ -240,31 +280,47 @@ def send_plan(cfg, job, log=print, flow_ids=()):
         return None
 
 
-def note(job, kind, bid, rung, log=print, cfg=None):
+def note(job, kind, bid, rung, log=print, cfg=None, stop=None):
     """A beat finished on `rung`. Real footage: its open request closes (a later clip would replace nothing). A local
     picture that failed (the beat ended on a card / pattern / drawn motion fallback): owner 2026-12-10 ("if local render is
     not possible or fails then give it to Koda") - a request for the job's late batch (never for a planned animation).
-    Never raises."""
+    Never blocks the beat walk on exchange git or a stuck background send(). Never raises."""
     try:
         if cfg is None:
             from . import config
             cfg = config.load()
         if not on(cfg): return False
+        if stop and stop():
+            return False
         job = Path(job); rid = _rid(job, kind, bid); r = str(rung or "")
-        with _lock:
+        if not _wait_lock(_lock, NOTE_LOCK_WAIT, stop):
+            log(f"  stock exchange: {bid} note deferred (ledger busy; not waiting on Muse git)")
+            _queue_deferred(job, kind, bid, rung, log)
+            return False
+        try:
             led = _read(job); e = led["requests"].get(rid)
             if e and not e.get("closed") and r in REAL:
                 e["closed"] = {"status": "filled_in_build", "rung": rung, "at": time.time()}; _write(job, led)
-            if r not in FAILED or e: return False
+            if r not in FAILED or e:
+                return False
+        finally:
+            _lock.release()
         from . import media_plan
         if media_plan.planned_use(job, kind, bid) == "animate": return False
         shot, vo, queries = _beat_info(job, kind, bid)
         entry = _entry(job, kind, bid, shot, vo, queries, rung)
         if not entry: return False
-        with _lock:
+        if not _wait_lock(_lock, NOTE_LOCK_WAIT, stop):
+            log(f"  stock exchange: {bid} note deferred (ledger busy; not waiting on Muse git)")
+            _queue_deferred(job, kind, bid, rung, log)
+            return False
+        try:
             led = _read(job)
-            if rid in led["requests"]: return False
+            if rid in led["requests"]:
+                return False
             led["requests"][rid] = entry; _write(job, led)
+        finally:
+            _lock.release()
         log(f"  {bid}: the local picture failed ({rung}) - asked of Muse in the job's late batch ('{entry['query']}')")
         return True
     except Exception as e:
@@ -279,8 +335,11 @@ def _pull(rp, every=30):
     """git pull at most every `every` s (the build asks per beat; never waits on the network for long)."""
     if time.time() - _pulled["t"] < every: return
     _pulled["t"] = time.time()
-    try: _git(rp, "pull", "--rebase", "--autostash", timeout=30)
-    except Exception: pass
+    try:
+        with _git_lock:
+            _git(rp, "pull", "--rebase", "--autostash", timeout=30)
+    except Exception:
+        pass
 
 
 def ready_generated(cfg, job, kind, bid, log=print):
@@ -327,8 +386,26 @@ def credit(res):
     return " · ".join(x for x in (src, lic.split(" (")[0]) if x)[:90]
 
 
+def _git_env():
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    return env
+
+
 def _git(rp, *args, timeout=90):
-    return subprocess.run(["git", "-C", str(rp), *args], capture_output=True, text=True, timeout=timeout)
+    from . import procs
+    return procs.run_tree(["git", "-C", str(rp), *args], timeout=timeout, capture_output=True, text=True, env=_git_env())
+
+
+def _push_exchange(rp, log=print):
+    """pull / commit already done; push with one rebase retry. Never holds the ledger lock."""
+    with _git_lock:
+        p = _git(rp, "push")
+        if p.returncode != 0:
+            _git(rp, "pull", "--rebase", "--autostash")
+            p = _git(rp, "push")
+    return p
 
 
 def _pick(reqs, cap):
@@ -361,14 +438,15 @@ def send(cfg, job, log=print):
     try:
         if not on(cfg): return None
         job = Path(job)
+        rp = repo(cfg)
         with _lock:
             led = _read(job)
-            if not led.get("requests"): return None
-            rp = repo(cfg)
+            if not led.get("requests"):
+                return None
             if not (rp / ".git").exists():
-                log(f"Stock requests: the exchange repo is not at {rp}; {len(led['requests'])} request(s) kept for later"); return None
+                log(f"Stock requests: the exchange repo is not at {rp}; {len(led['requests'])} request(s) kept for later")
+                return None
             open_ = [e for e in led["requests"].values() if not e.get("closed") and not e.get("batch")]
-            # owner 2026-12-16: Koda's only limit is image GENERATION (koda_max_per_job, 12); stock asks have none (koda_stock_max 0)
             gen = [e for e in open_ if e.get("generate")]; open_ = [e for e in open_ if not e.get("generate")]
             already = sum(1 for e in led["requests"].values() if e.get("batch") and not e.get("generate"))
             gen_done = sum(1 for e in led["requests"].values() if e.get("batch") and e.get("generate"))
@@ -376,31 +454,43 @@ def send(cfg, job, log=print):
             cap = limits.cap(cfg, "koda_stock_max")
             asked, left = _pick(open_, len(open_) if cap is None else max(0, cap - already))
             gcap = max(0, int(cfg.get("koda_max_per_job", 12)) - gen_done) if cfg.get("koda_generate_on", True) else 0
-            fl = set(led.get("flow_ids") or [])   # beats Flow covers go last; then figures / action first (Grok 12-16)
+            fl = set(led.get("flow_ids") or [])
             gen.sort(key=lambda e: (not (e.get("kind") != "short" and e.get("beat") in fl), gen_priority(e)), reverse=True)
             asked += gen[:gcap]; left += gen[gcap:]
             for e in left:
                 why = "duplicate search term" if not e.get("generate") else "over Koda's image-generation cap"
                 e["closed"] = {"status": "not_asked", "why": why + "; its beat goes down the rungs", "at": time.time()}
-            if left:   # Grok spec 12-16: every skipped ask is logged with its reason
+            if left:
                 log(f"Stock requests: {len(left)} not asked - " + ", ".join(f"{e.get('beat')}: {e['closed']['why'].split(';')[0]}"
                                                                          for e in left[:24]))
-            if not asked: _write(job, led); return None
+            if not asked:
+                _write(job, led)
+                return None
             size = max(1, int(cfg.get("koda_batch_size", 6)))
-            stamp = time.strftime('%H%M%S'); _git(rp, "pull", "--rebase", "--autostash")
-            files = []
+            stamp = time.strftime('%H%M%S')
+            batch_specs = []
             for n in range(0, len(asked), size):
                 bid = f"{job.name}_{stamp}" + (f"_{n // size + 1}" if len(asked) > size else "")
-                batch = {"schema": BATCH, "batch_id": bid, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "job_id": job.name,
-                         "requests": asked[n:n + size]}
-                out = rp / "stock_requests" / f"{bid}.json"; out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_text(json.dumps(batch, indent=1), encoding="utf-8")
-                for e in asked[n:n + size]: e["batch"] = bid
-                _git(rp, "add", str(out.relative_to(rp)).replace("\\", "/")); files.append(out)
+                batch_specs.append((bid, asked[n:n + size]))
+                for e in asked[n:n + size]:
+                    e["batch"] = bid
+            _write(job, led)
+        files, rels = [], []
+        for bid, chunk in batch_specs:
+            out = rp / "stock_requests" / f"{bid}.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(json.dumps({"schema": BATCH, "batch_id": bid, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                       "job_id": job.name, "requests": chunk}, indent=1), encoding="utf-8")
+            rels.append(str(out.relative_to(rp)).replace("\\", "/"))
+            files.append(out)
+        with _git_lock:
+            _git(rp, "pull", "--rebase", "--autostash")
+            for rel in rels:
+                _git(rp, "add", rel)
             c = _git(rp, "commit", "-m", f"stock requests {job.name}: {len(asked)} beat(s) in {len(files)} batch(es)")
-            p = _git(rp, "push")
-            if p.returncode != 0:
-                _git(rp, "pull", "--rebase", "--autostash"); p = _git(rp, "push")
+            p = _push_exchange(rp)
+        with _lock:
+            led = _read(job)
             led["sent"] = {"batch_id": files[0].stem, "batches": (led.get("sent") or {}).get("batches", []) + [f.stem for f in files],
                            "at": time.time(), "file": str(files[0]), "pushed": p.returncode == 0}
             _write(job, led)

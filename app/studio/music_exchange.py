@@ -79,20 +79,25 @@ def send(cfg, job, videos, log=print):
                     reqs.append(e)
                     led.setdefault("tracks", {})[f"{vid}_{kind}"] = {"request_id": rid, "mood": mood, "prompt": e["prompt"],
                                                                      "target_path": e["target_path"]}
-            if not reqs: return None
+            if not reqs:
+                return None
             rp = sx.repo(cfg)
             if not (rp / ".git").exists():
-                log(f"Music requests: the exchange repo is not at {rp}; the library is used"); _write(job, led); return None
+                log(f"Music requests: the exchange repo is not at {rp}; the library is used")
+                _write(job, led)
+                return None
             stamp = time.strftime("%Y%m%d_%H%M%S"); bid = f"{job.name}_{stamp}"
+            batch = {"schema": BATCH, "batch_id": bid, "job_id": job.name, "requests": reqs}
+            _write(job, led)
+        out = rp / "music_requests" / f"{bid}.json"; out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(batch, indent=1), encoding="utf-8")
+        with sx._git_lock:
             sx._git(rp, "pull", "--rebase", "--autostash")
-            out = rp / "music_requests" / f"{bid}.json"; out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps({"schema": BATCH, "batch_id": bid, "job_id": job.name, "requests": reqs}, indent=1),
-                           encoding="utf-8")
             sx._git(rp, "add", str(out.relative_to(rp)).replace("\\", "/"))
             sx._git(rp, "commit", "-m", f"music requests {job.name}: {len(reqs)} track(s)")
-            p = sx._git(rp, "push")
-            if p.returncode != 0:
-                sx._git(rp, "pull", "--rebase", "--autostash"); p = sx._git(rp, "push")
+            p = sx._push_exchange(rp)
+        with sx._lock:
+            led = _read(job)
             led["sent"] = {"batch_id": bid, "batches": (led.get("sent") or {}).get("batches", []) + [bid], "at": time.time(),
                            "pushed": p.returncode == 0}
             _write(job, led)
