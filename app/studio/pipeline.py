@@ -1009,14 +1009,6 @@ class Studio:
 
             dbg.manual(st)
             j.save(prog={"out": output_of(st), "stage": st, "n": 0, "of": 0})
-            if st == "assemble" and mode != "short" and "conveyor" in j.state.get("done", []):
-                try:   # Grok 12-16: a Flow shot that landed after its beat fell to stylized/card replaces it now (no wait)
-                    from . import conveyor as _conv
-                    _p = j.plan()
-                    if _conv.flow_upgrade(cfg, j.dir, _p, log, stop, save=j.save_plan): j.save_plan(_p)
-                except Exception as e_:
-                    if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
-                    log(f"Late Flow upgrade skipped ({type(e_).__name__}: {str(e_)[:200]})")
             if st == "assemble":   # every picture is in: say where the rung time went and which rungs were switched off
                 from . import rung_guard as _rg
                 _g = _rg.for_job(j.dir); _sum = _g.summary()
@@ -1176,7 +1168,15 @@ class Studio:
                 for q in qs[:8]: log("  ? " + q[:200])
             else:
                 plan = j.plan()
-                if st == "charts": render.do_charts(j.dir, plan, cfg, log)
+                if st == "charts":
+                    if mode in ("long", "both"):
+                        try:
+                            from . import plan_manifest as _pm
+                            _pm.preflight_services(cfg, j.dir, log, mode=mode)
+                        except Exception as e_:
+                            _bn = "=" * 72
+                            log(f"{_bn}\nASSET PREFLIGHT FAILED ({type(e_).__name__}: {str(e_)[:400]})\n{_bn}")
+                    render.do_charts(j.dir, plan, cfg, log)
                 elif st == "voice":
                     try:   # owner 2026-12-10 (plan item 10): the web picture rungs work while the narrator reads
                         from . import conveyor
@@ -1249,40 +1249,55 @@ class Studio:
                 elif st == "premake":   # owner 2026-12-08: the planning stage's last step - every last-second render made now
                     if not (s.get("presenter", False) or cfg.get("long_renderer", "remotion") == "ffmpeg"):
                         from . import premake; premake.run_long(j.dir, plan, cfg, log, stop)
-                elif st == "assemble":
-                    if j.state.get("refresh_fallbacks"):   # Full re-render with "rebuild text-card fallbacks"
-                        render.refresh_fallbacks(j.dir, plan, cfg, log, stop); j.save_plan(plan); j.save(refresh_fallbacks=False)
-                    meta = json.loads((j.dir / "src" / "meta.json").read_text(encoding="utf-8"))
-                    if s.get("presenter", False) or cfg.get("long_renderer", "remotion") == "ffmpeg":   # the old stitcher (presenter PIP lives there)
-                        parts = assemble.build(j.dir, plan, log, stop, use_presenter=s.get("presenter", False), use_captions=s.get("captions", True)); final = assemble.finalize(j.dir, plan, parts, meta, log); tl = None
-                    else:   # one timeline from the narration, rendered like the Short (explainer.py)
-                        from . import explainer
-                        final = explainer.render(j.dir, plan, cfg, meta, log, stop); tl = j.dir / "build" / "public" / "teaser.json"
-                    if cfg.get("music_long", True):
-                        from . import music
-                        co_b = None
-                        try: co_b = next((x for x in json.loads(tl.read_text(encoding="utf-8"))["beats"] if x.get("id") == "cold_open"), None) if tl else None
-                        except Exception: co_b = None
-                        # G5: the hook cue covers the whole cold open (music from frame 0) and a little beyond
-                        hk = max(float(cfg.get("music_long_hook_secs", 8)), (float(co_b["dur"]) + 3.0) if co_b else 0.0)
-                        music.mix(final, cfg, log, hk, seed=jid, kind="long",
-                                  timeline=tl, text=plan.get("title", "") + ": " + " ".join(x["vo"] for x in plan["sections"])[:3000])
-                        if co_b and cfg.get("cold_open_hits", True): music.hits(final, co_b.get("hits") or [], log)
                     try:
-                        from . import beat_smoke
-                        beat_smoke.silent_hook(final, log); beat_smoke.av_drift(final, log); beat_smoke.dark_stretch(final, log)
-                    except Exception: pass
-                    try:   # Grok 12-16 (job 141425 s3): every thinned picture still plays under the line it was judged for
-                        from . import conveyor
-                        vs = conveyor.vo_slices(cfg, j.dir, plan, log)
-                        if vs: j.save(vo_slice_open=vs)
+                        from . import plan_manifest as _pm
+                        _pm.finish_planning(cfg, j.dir, plan, jid, log, stop, save_plan=j.save_plan)
                     except Exception as e_:
-                        log(f"  smoke: [vo-slice] skipped ({type(e_).__name__}: {str(e_)[:120]})")
-                    j.save(output=str(final)); _length_check(j, final, (s.get("minutes") or 0) * 60, "Long video", log)
-                    try:   # owner, 2026-11-18: every video gets a designed thumbnail, the explainer too
-                        from . import thumb916
-                        j.save(thumbnail_long=str(thumb916.make_wide(j.dir, plan, cfg, log)))
-                    except Exception as e: log(f"  explainer thumbnail failed ({str(e)[:200]})")
+                        if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
+                        log(f"Asset manifest finalize skipped ({type(e_).__name__}: {str(e_)[:200]})")
+                elif st == "assemble":
+                    from . import plan_manifest as _pm
+                    with _pm.splice_only_assembly():
+                        if j.state.get("refresh_fallbacks"):   # Full re-render with "rebuild text-card fallbacks"
+                            render.refresh_fallbacks(j.dir, plan, cfg, log, stop); j.save_plan(plan); j.save(refresh_fallbacks=False)
+                        try:
+                            _pm.gate_assemble(cfg, j.dir, plan, log, save_plan=j.save_plan)
+                        except Exception as e_:
+                            if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
+                            log(f"Asset manifest gate skipped ({type(e_).__name__}: {str(e_)[:200]})")
+                        meta = json.loads((j.dir / "src" / "meta.json").read_text(encoding="utf-8"))
+                        if s.get("presenter", False) or cfg.get("long_renderer", "remotion") == "ffmpeg":   # the old stitcher (presenter PIP lives there)
+                            parts = assemble.build(j.dir, plan, log, stop, use_presenter=s.get("presenter", False), use_captions=s.get("captions", True)); final = assemble.finalize(j.dir, plan, parts, meta, log); tl = None
+                        else:   # one timeline from the narration, rendered like the Short (explainer.py)
+                            from . import explainer
+                            final = explainer.render(j.dir, plan, cfg, meta, log, stop); tl = j.dir / "build" / "public" / "teaser.json"
+                        if cfg.get("music_long", True):
+                            from . import music
+                            co_b = None
+                            try: co_b = next((x for x in json.loads(tl.read_text(encoding="utf-8"))["beats"] if x.get("id") == "cold_open"), None) if tl else None
+                            except Exception: co_b = None
+                            hk = max(float(cfg.get("music_long_hook_secs", 8)), (float(co_b["dur"]) + 3.0) if co_b else 0.0)
+                            planned_music = (j.state.get("asset_music") or (json.loads((j.dir / "build" / "asset_manifest.json").read_text(encoding="utf-8"))
+                                                .get("assets") or {}).get("music") if (j.dir / "build" / "asset_manifest.json").is_file() else None)
+                            music.mix(final, cfg, log, hk, seed=jid, kind="long",
+                                      timeline=tl, text=plan.get("title", "") + ": " + " ".join(x["vo"] for x in plan["sections"])[:3000],
+                                      planned=planned_music)
+                            if co_b and cfg.get("cold_open_hits", True): music.hits(final, co_b.get("hits") or [], log)
+                        try:
+                            from . import beat_smoke
+                            beat_smoke.silent_hook(final, log); beat_smoke.av_drift(final, log); beat_smoke.dark_stretch(final, log)
+                        except Exception: pass
+                        try:   # Grok 12-16 (job 141425 s3): every thinned picture still plays under the line it was judged for
+                            from . import conveyor
+                            vs = conveyor.vo_slices(cfg, j.dir, plan, log)
+                            if vs: j.save(vo_slice_open=vs)
+                        except Exception as e_:
+                            log(f"  smoke: [vo-slice] skipped ({type(e_).__name__}: {str(e_)[:120]})")
+                        j.save(output=str(final)); _length_check(j, final, (s.get("minutes") or 0) * 60, "Long video", log)
+                        try:
+                            from . import thumb916
+                            j.save(thumbnail_long=str(thumb916.make_wide(j.dir, plan, cfg, log)))
+                        except Exception as e: log(f"  explainer thumbnail failed ({str(e)[:200]})")
             if stop():
                 release_gpu()
                 j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); finish_partial(j, cfg, log); return

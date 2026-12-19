@@ -1830,9 +1830,12 @@ UPGRADE_FROM = ("stylized", "card")   # rungs below Flow in the made chain
 
 
 def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):
-    """Grok 12-16: Flow runs only in the background, so a shot can land after its beat was locked. Just before assembly, a
+    """Grok 12-16: Flow runs only in the background, so a shot can land after its beat was locked. At end of planning (premake), a
     beat that ended BELOW Flow in the chain (stylized, card) and whose Flow picture is now on disk walks the Flow rung alone;
     when it passes, it replaces the beat, else the beat keeps what it had (plan entry restored). Never waits. -> beats upgraded."""
+    from . import plan_manifest
+    if plan_manifest.assemble_only():
+        raise RuntimeError("flow_upgrade during assemble (plan-first: run at end of premake only)")
     if not cfg.get("flow_late_upgrade", True): return 0
     job = Path(job); sf = _dir(job) / "state.json"; state = _read(sf, {})
     fdir = job / "build" / "conveyor_flow"

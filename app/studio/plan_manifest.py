@@ -1,0 +1,332 @@
+"""Plan-first asset manifest (owner Tariq, 2026-12-19): every asset and QC verdict before splice-only assembly."""
+import json
+import os
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+_MANIFEST = "build/asset_manifest.json"
+_ASSEMBLE_ONLY = False
+
+
+def assemble_only():
+    return _ASSEMBLE_ONLY
+
+
+@contextmanager
+def splice_only_assembly():
+    """Assembly must not run asset discovery (conveyor, stock, late Flow, music pick)."""
+    global _ASSEMBLE_ONLY
+    _ASSEMBLE_ONLY = True
+    try:
+        yield
+    finally:
+        _ASSEMBLE_ONLY = False
+
+
+def _compact(am):
+    n = len(am.get("beats") or [])
+    ready = sum(1 for b in am.get("beats") or [] if b.get("ready"))
+    floor = sum(1 for b in am.get("beats") or [] if b.get("rung") == "card" or b.get("qc_verdict") == "FLOOR")
+    return {"complete": bool(am.get("complete")), "beats": n, "ready": ready, "floor": floor,
+            "preflight_done": bool((am.get("preflight") or {}).get("done"))}
+
+
+def _manifest_path(job):
+    p = Path(job) / _MANIFEST
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _write_file(job, am):
+    _manifest_path(job).write_text(json.dumps(am, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def _persist(job, am, log):
+    from .pipeline import Job
+    _write_file(job, am)
+    Job(job).save(asset_manifest=_compact(am))
+
+
+def _disable_rung(guard, name, reason, log):
+    from . import rung_guard
+    if name in rung_guard.NEVER_OFF:
+        return
+    with guard.lock:
+        if name not in guard.off:
+            guard.off[name] = f"off for this job (service absent: {str(reason)[:120]})"
+            log(f"  RUNG OFF: {name} -> service absent ({str(reason)[:120]})")
+
+
+def preflight_services(cfg, job_dir, log=print, *, mode="long"):
+    """Once per job before the explainer asset stages (charts+). Idempotent."""
+    from .pipeline import Job
+    job = Path(job_dir)
+    j = Job(job)
+    am = {}
+    mf = job / _MANIFEST
+    if mf.is_file():
+        try:
+            am = json.loads(mf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            am = {}
+    if (am.get("preflight") or {}).get("done"):
+        return am.get("preflight")
+    if mode == "short":
+        return {}
+    log("== asset preflight (login / service availability) ==")
+    pf = {"done": True, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "qc_accounts": {}, "services": {}, "disabled_rungs": []}
+    from . import video_qc as vq, rung_guard, revisit
+
+    if vq.mode_of(cfg) != "off":
+        probes = vq.probe_accounts(cfg, log)
+        pf["qc_accounts"] = probes
+        if vq.enforce_on(cfg) and probes and all(x.get("ok") is False for x in probes.values()):
+            tried = [a for a, x in probes.items() if x.get("ok") is False]
+            vq._loud_disable(job, cfg, "all QC accounts absent at asset preflight", tried, log)
+            pf["qc_disabled"] = True
+    guard = rung_guard.for_job(job)
+    from . import wangp
+    if not wangp.installed(cfg):
+        wok, wwhy = False, "not installed"
+    elif wangp.is_down() and not cfg.get("wangp_on_demand", True):
+        wok, wwhy = False, wangp.UNREACHABLE
+    else:
+        wok, wwhy = wangp.quick_available(cfg)
+        if not wok and cfg.get("wangp_on_demand", True) and wangp.installed(cfg):
+            wok, wwhy = True, "on-demand (not running)"
+    pf["services"]["wangp"] = {"ok": wok, "reason": wwhy}
+    if not wok:
+        _disable_rung(guard, "wangp", wwhy, log)
+        revisit.plant(job, stage="preflight", rung="wangp", failure_class="service_absent", reason=wwhy)
+        pf["disabled_rungs"].append("wangp")
+    from . import flow_batch as fb
+    on, fwhy = fb.enabled(cfg)
+    pf["services"]["flow_batch"] = {"ok": on, "reason": fwhy}
+    if cfg.get("flow_batch_on", True) and not on:
+        _disable_rung(guard, "flow", fwhy or "flow batch unavailable", log)
+        revisit.plant(job, stage="preflight", rung="flow", failure_class="service_absent", reason=fwhy or "flow absent")
+        pf["disabled_rungs"].append("flow")
+    am["preflight"] = pf
+    am.setdefault("beats", [])
+    am.setdefault("assets", {})
+    _persist(job, am, log)
+    banner = "=" * 72
+    def _qc_tag(v):
+        if v.get("ok") is True:
+            return "ok"
+        if v.get("ok") is False:
+            return "absent"
+        return "unknown"
+    qc_line = ", ".join(f"{k}={_qc_tag(v)}" for k, v in pf.get("qc_accounts", {}).items()) or "qc=off"
+    log(f"{banner}\nAsset preflight done: {qc_line}; rungs off: {', '.join(pf['disabled_rungs']) or 'none'}\n{banner}")
+    return pf
+
+
+def _conv_state(job):
+    from . import conveyor as conv
+    return conv._read(conv._dir(job) / "state.json", {})
+
+
+def _qc_by_bid(job):
+    from . import video_qc as vq
+    out = {}
+    for r in (vq.load_store(job).get("records") or []):
+        bid = str(r.get("bid") or "")
+        if bid:
+            out[bid] = r
+    return out
+
+
+def _flagged_ids(job):
+    from .pipeline import Job
+    q = Job(job).state.get("revisit_queue") or []
+    return {str(e.get("id") or "") for e in q if e.get("id")}
+
+
+def _visual_media(v):
+    if v.get("media"):
+        return v["media"]
+    if v.get("type") == "chart":
+        return "chart"
+    if v.get("g"):
+        return "graphic"
+    if v.get("card"):
+        return "card"
+    if v.get("conveyor_rung"):
+        return v.get("conveyor_rung")
+    return v.get("type") or "visual"
+
+
+def _beat_ready(job, v, cstate):
+    bid = v["id"]
+    rec = cstate.get(bid) or {}
+    if rec.get("rung") == "card" or v.get("conveyor_rung") == "card":
+        return True
+    if v.get("g") or v.get("chart") or v.get("card"):
+        return True
+    if v.get("stock"):
+        return (job / v["stock"]).is_file()
+    from . import director
+    try:
+        files = director._long_assets_of(job, v)
+    except Exception:
+        files = []
+    return bool(files) and all((job / f).is_file() for f in files)
+
+
+def _beat_path(job, v, cstate):
+    if v.get("stock"):
+        return v["stock"]
+    rec = cstate.get(v["id"]) or {}
+    if rec.get("file"):
+        return rec["file"]
+    from . import director
+    try:
+        fs = director._long_assets_of(job, v)
+    except Exception:
+        fs = []
+    return fs[0] if fs else None
+
+
+def _qc_fields(job, rec, cfg, bid, flagged):
+    from . import video_qc as vq
+    if not vq.enforce_on(cfg):
+        return "OFF", "", bool(bid in flagged)
+    if vq.job_disabled(job):
+        return "ABSENT", "", True
+    if not rec:
+        return "SKIP", "", bid in flagged
+    v = rec.get("verdict")
+    if v == "PASS":
+        return "PASS", rec.get("account") or "", bid in flagged
+    if v == "REJECT":
+        return "REJECT", rec.get("account") or "", True
+    return "ABSENT", rec.get("account") or "", True
+
+
+def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
+    job = Path(job_dir)
+    cstate = _conv_state(job)
+    qc = _qc_by_bid(job)
+    flagged = _flagged_ids(job)
+    beats = []
+    for s in plan.get("sections") or []:
+        for v in s.get("visuals") or []:
+            bid = v["id"]
+            qrec = qc.get(bid, {})
+            path = _beat_path(job, v, cstate)
+            rung = v.get("conveyor_rung") or v.get("director_rung") or (cstate.get(bid) or {}).get("rung") or ""
+            ready = _beat_ready(job, v, cstate)
+            qv, acct, fl = _qc_fields(job, qrec, cfg, bid, flagged)
+            if (cstate.get(bid) or {}).get("rung") == "card":
+                qv = qv if qv not in ("", "PENDING", "OFF") else "FLOOR"
+            beats.append({
+                "id": bid,
+                "path": path,
+                "rung": rung,
+                "media": _visual_media(v),
+                "qc_verdict": qv,
+                "qc_account": acct,
+                "flagged": fl,
+                "ready": ready,
+            })
+    assets = {
+        "voice": (job / "voice" / "full.wav").is_file() or any((job / "voice" / f"{s['id']}.wav").is_file()
+                                                                for s in plan.get("sections") or [] if s.get("id")),
+        "captions": True,
+        "charts": (job / "charts").is_dir() and any((job / "charts").glob("*")),
+        "music": music or {},
+    }
+    if cfg.get("captions") is False:
+        assets["captions"] = False
+    complete = all(b["ready"] or b["rung"] == "card" for b in beats)
+    am = {
+        "built": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "preflight": {},
+        "assets": assets,
+        "beats": beats,
+        "complete": complete,
+    }
+    try:
+        if _manifest_path(job).is_file():
+            old = json.loads(_manifest_path(job).read_text(encoding="utf-8"))
+            am["preflight"] = old.get("preflight") or {}
+    except (OSError, ValueError):
+        pass
+    try:
+        from .pipeline import Job
+        st_pf = (Job(job).state.get("asset_manifest") or {}).get("preflight")
+        if st_pf and not am["preflight"]:
+            am["preflight"] = st_pf
+    except Exception:
+        pass
+    r = sum(1 for b in beats if b["ready"])
+    f = sum(1 for b in beats if b["rung"] == "card")
+    log(f"Asset manifest: {len(beats)} beats, {r} ready, {f} floor, complete={complete}")
+    _persist(job, am, log)
+    return am
+
+
+def _floor_visual(job, plan, v, log):
+    from . import conveyor as conv, revisit
+    bid = v["id"]
+    conv._lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "asset manifest gate")
+    sf = conv._dir(job) / "state.json"
+    state = conv._read(sf, {})
+    state[bid] = {"rung": "card", "file": None, "why": "manifest gate floor"}
+    conv._write(sf, state)
+    revisit.plant(job, beat_id=bid, stage="assemble", rung="card", failure_class="deterministic",
+                  reason="beat not ready at manifest gate; card floor")
+    log(f"  {bid}: manifest gate -> card floor (asset missing or unready)")
+
+
+def gate_assemble(cfg, job_dir, plan, log=print, save_plan=None):
+    """Before assembly: require manifest; floor unready beats once; refresh manifest. No discovery."""
+    if assemble_only() is False:
+        pass
+    job = Path(job_dir)
+    man_f = _manifest_path(job)
+    if not man_f.is_file():
+        log("Asset manifest gate: no manifest yet; building from plan state")
+        build_manifest(cfg, job, plan, log)
+    am = json.loads(man_f.read_text(encoding="utf-8"))
+    if am.get("complete"):
+        log("Asset manifest gate: complete — splice-only assembly")
+        return am
+    by_id = {v["id"]: v for s in plan.get("sections") or [] for v in s.get("visuals") or []}
+    for b in am.get("beats") or []:
+        if b.get("ready"):
+            continue
+        v = by_id.get(b["id"])
+        if not v:
+            continue
+        _floor_visual(job, plan, v, log)
+    if save_plan:
+        save_plan(plan)
+    am = build_manifest(cfg, job, plan, log)
+    if not am.get("complete"):
+        log("Asset manifest gate: some beats still unready after floors; continuing without discovery")
+    return am
+
+
+def finish_planning(cfg, job_dir, plan, jid, log=print, stop=lambda: False, save_plan=None):
+    """End of premake: late Flow upgrade, music selection, final manifest."""
+    from . import conveyor as conv
+    job = Path(job_dir)
+    if assemble_only():
+        raise RuntimeError("finish_planning called during assemble")
+    if conv.on(cfg):
+        try:
+            if conv.flow_upgrade(cfg, job, plan, log, stop, save=save_plan):
+                if save_plan:
+                    save_plan(plan)
+        except Exception as e:
+            if str(e) == "cancelled":
+                raise
+            log(f"Late Flow upgrade at planning skipped ({type(e).__name__}: {str(e)[:200]})")
+    from . import music
+    tracks = {}
+    if cfg.get("music_on", True) and cfg.get("music_long", True):
+        tracks = music.plan_for_job(cfg, job_dir, plan, jid, log, kind="long")
+    return build_manifest(cfg, job_dir, plan, log, music=tracks, jid=jid)

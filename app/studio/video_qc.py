@@ -27,7 +27,7 @@ REAL_RUNGS = {"koda", "stock", "stock_similar"}
 CHROME = ("show more", "copy message", "share prompt", "edit message", "chatgpt can make mistakes", "latest response",
           "add files and more", "ask chatgpt", "visualizing video frames")
 PLACEHOLDER = re.compile(r"<\s*one-line reason\s*>\.?", re.I)
-ABSENT = re.compile(r"\b(D733|D734|D735)\b|uia.?gate|signed.?out|sign.?in|not signed|chatgpt.*unavailable|account.*absent", re.I)
+ABSENT = re.compile(r"\b(D733|D734|D735)\b|uia.?gate|signed.?out|sign.?in|not signed|chatgpt.*unavailable|chatgpt.*shell|shell not seen|account.*absent", re.I)
 WRONG_HARD = re.compile(r"wrong (subject|person)|different (person|man|woman)|instead of|off.?topic|mismatch|unrelated|"
                         r"does not show|doesn't show|not the |missing.*subject|none of|avoid.?list", re.I)
 RECOG = re.compile(r"recogni[sz]|known (real )?person|famous|celebrit|public figure|real person|likeness|identifiable", re.I)
@@ -198,6 +198,73 @@ def stock_open(rp, max_age_s=1200, now=None):
                     and not (Path(rp) / "stock_results" / f"{r['request_id']}.json").is_file()]
     except OSError:
         pass
+    return out
+
+
+def _qc_result_account(stem, cfg):
+    """Map a stock_results qc_*.json stem to a configured QC account (legacy unsuffixed -> primary)."""
+    for a in accounts_of(cfg):
+        if stem.endswith("_" + a):
+            return a
+    return "primary"
+
+
+def _newest_qc_result_path(rp, account, cfg):
+    results = Path(rp) / "stock_results"
+    if not results.is_dir():
+        return None
+    best, best_m = None, -1.0
+    for f in results.glob("qc_*.json"):
+        try:
+            if _qc_result_account(f.stem, cfg) != account:
+                continue
+            m = f.stat().st_mtime
+            if m > best_m:
+                best, best_m = f, m
+        except OSError:
+            continue
+    return best
+
+
+def probe_account(cfg, account, log=print, prober=None):
+    """Fast signed-in / availability probe for one QC account (no interactive login)."""
+    if prober:
+        return prober(cfg, account)
+    from . import stock_exchange as sx
+    rp = sx.repo(cfg)
+    if not (rp / ".git").exists():
+        return None, "claude-exchange repo missing"
+    f = _newest_qc_result_path(rp, account, cfg)
+    if not f:
+        return None, "unknown: no QC result for account"
+    try:
+        res = json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None, "unknown: unreadable QC result"
+    v, why = verdict_of(res)
+    if v in ("PASS", "REJECT"):
+        return True, f"ok ({v} in {f.name})"
+    absent = f"{res.get('status') or ''}: {why or res.get('error') or res.get('notes') or ''}"
+    if ABSENT.search(absent):
+        return False, str(why or absent)[:200]
+    return None, f"unknown: {str(why or absent)[:160]}"
+
+
+def probe_accounts(cfg, log=print, prober=None, timeout_s=15):
+    """-> {account: {ok, reason}} within a hard wall-clock cap. ok is True, False, or None (unknown)."""
+    out = {}
+    t0 = time.time()
+    for acct in accounts_of(cfg):
+        if time.time() - t0 > timeout_s:
+            out[acct] = {"ok": False, "reason": "preflight timeout"}
+            continue
+        ok, why = probe_account(cfg, acct, log, prober=prober)
+        if ok is True:
+            out[acct] = {"ok": True, "reason": str(why)[:200]}
+        elif ok is False:
+            out[acct] = {"ok": False, "reason": str(why)[:200]}
+        else:
+            out[acct] = {"ok": None, "reason": str(why)[:200]}
     return out
 
 

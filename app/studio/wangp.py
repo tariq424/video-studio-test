@@ -63,6 +63,20 @@ def installed(cfg):
     return bool(cfg.get("wangp_on_demand", True)) and (wangp_dir(cfg) / "app" / "wgp.py").is_file() and _python(cfg) is not None
 
 
+def quick_available(cfg, log=print):
+    """Non-blocking MCP reachability check (never starts WanGP)."""
+    if not installed(cfg):
+        return False, "not installed"
+    if time.time() < _down.get("until", 0):
+        return False, _down.get("why") or UNREACHABLE
+    if owned() and _proc.get("url") and _probe(_proc["url"]):
+        return True, "running"
+    for u in urls(cfg):
+        if _probe(u):
+            return True, "reachable"
+    return False, UNREACHABLE
+
+
 def owned():
     p = _proc["p"]
     return p is not None and p.poll() is None

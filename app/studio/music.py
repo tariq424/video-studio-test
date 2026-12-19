@@ -215,7 +215,27 @@ def from_koda(cfg, mp4, kind, log):
     return (h[0] if h else None), (b[0] if b else None), (h[1] if h else None), (b[1] if b else None)
 
 
-def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=None):
+def plan_for_job(cfg, job_dir, plan, seed, log=print, kind="long"):
+    """Pick hook/bed tracks during planning so assembly only lays audio."""
+    if not cfg.get("music_on", True):
+        return {}
+    if kind == "long" and not cfg.get("music_long", True):
+        return {}
+    rng = random.Random(seed)
+    text = (plan.get("title") or "") + ": " + " ".join(x.get("vo") or "" for x in plan.get("sections") or [])[:3000]
+    hm, bm = moods_for(cfg, text, log) if text.strip() else ("tense", "calm")
+    hook = choose(cfg, "hook", hm, rng, log)
+    bed = choose(cfg, "bed", bm, rng, log)
+    out = {"hook": str(hook) if hook else None, "bed": str(bed) if bed else None, "moods": [hm, bm]}
+    try:
+        from .pipeline import Job
+        Job(job_dir).save(asset_music=out)
+    except Exception:
+        pass
+    return out
+
+
+def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=None, planned=None):
     """Lay music under the narration of mp4 (in place). -> True if music was added.
     timeline: the video's teaser.json; with it the music follows the word timings (smooth fades into and out of every
     pause), without it a compressor ducks the music under the voice."""
@@ -224,19 +244,57 @@ def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=No
     was = mp4.parent / (mp4.stem + "_music.json")   # owner, 2026-11-09: an edit keeps the video's music (each re-assembly
     try: was = json.loads(was.read_text(encoding="utf-8")) if cfg.get("music_keep", True) and was.exists() else None   # had
     except (OSError, ValueError): was = None                                                                            # re-picked it)
-    if was and (not was.get("hook") or Path(was["hook"]).exists()) and (not was.get("bed") or Path(was["bed"]).exists()):
-        hm, bm = (list(was.get("moods") or []) + ["", ""])[:2]
-        hook, bed = (Path(was["hook"]) if was.get("hook") else None), (Path(was["bed"]) if was.get("bed") else None)
-        log(f"  music: kept from the last cut ({hook.name if hook else '-'} + {bed.name if bed else '-'})")
-    else:
-        kh, kb, khm, kbm = from_koda(cfg, mp4, kind, log)   # owner 2026-12-11: Koda's Gemini tracks first
-        if kh and kb:
-            hm, bm = khm, kbm
+    from . import plan_manifest as _plan_manifest
+    splice_only = _plan_manifest.assemble_only()
+
+    def _use_planned(pl):
+        if pl is None or not isinstance(pl, dict):
+            return None
+        if not (not pl.get("hook") or Path(pl["hook"]).exists()) or not (not pl.get("bed") or Path(pl["bed"]).exists()):
+            return None
+        hm, bm = (list(pl.get("moods") or []) + ["", ""])[:2]
+        hook, bed = (Path(pl["hook"]) if pl.get("hook") else None), (Path(pl["bed"]) if pl.get("bed") else None)
+        return hm, bm, hook, bed
+
+    def _use_was(w):
+        if not w or not (not w.get("hook") or Path(w["hook"]).exists()) or not (not w.get("bed") or Path(w["bed"]).exists()):
+            return None
+        hm, bm = (list(w.get("moods") or []) + ["", ""])[:2]
+        hook, bed = (Path(w["hook"]) if w.get("hook") else None), (Path(w["bed"]) if w.get("bed") else None)
+        return hm, bm, hook, bed
+
+    hm = bm = ""
+    hook = bed = None
+    if splice_only:
+        got_p = _use_planned(planned) if planned is not None else None
+        got = got_p or _use_was(was)
+        if got:
+            hm, bm, hook, bed = got
+            src = "planned" if got_p else "kept"
+            log(f"  music: {src} tracks ({hook.name if hook else '-'} + {bed.name if bed else '-'})")
         else:
-            hm, bm = moods_for(cfg, text, log) if text else (khm or "tense", kbm or "calm")
-        log(f"  music: moods hook={hm}, bed={bm}")
-        hook = kh or choose(cfg, "hook", hm, rng, log)
-        bed = kb or choose(cfg, "bed", bm, rng, log)
+            banner = "=" * 72
+            log(f"{banner}\n  MUSIC: splice-only assembly — no planned or kept tracks; no music laid\n{banner}")
+            return False
+    else:
+        got = _use_planned(planned) if planned is not None else None
+        if got:
+            hm, bm, hook, bed = got
+            log(f"  music: planned tracks ({hook.name if hook else '-'} + {bed.name if bed else '-'})")
+        else:
+            got = _use_was(was)
+            if got:
+                hm, bm, hook, bed = got
+                log(f"  music: kept from the last cut ({hook.name if hook else '-'} + {bed.name if bed else '-'})")
+            else:
+                kh, kb, khm, kbm = from_koda(cfg, mp4, kind, log)   # owner 2026-12-11: Koda's Gemini tracks first
+                if kh and kb:
+                    hm, bm = khm, kbm
+                else:
+                    hm, bm = moods_for(cfg, text, log) if text else (khm or "tense", kbm or "calm")
+                log(f"  music: moods hook={hm}, bed={bm}")
+                hook = kh or choose(cfg, "hook", hm, rng, log)
+                bed = kb or choose(cfg, "bed", bm, rng, log)
     if not hook and not bed:
         log(f"  music: no tracks in the library ({folder(cfg)}); no music added"); return False
     swells_used = ([], None)
@@ -262,7 +320,7 @@ def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=No
             expr, pauses = fade_curve(spans, total, cfg)
             sw = [tuple(x) for x in was["swells"]] if was and "swells" in was else pick_swells(cfg, timeline, total, log)
             swt = Path(was["swell_track"]) if was and was.get("swell_track") and Path(was["swell_track"]).exists() else None
-            if sw and not swt:   # an epic cue from the library, else a dramatic one, else a new epic one, else the hook's
+            if sw and not swt and not splice_only:   # an epic cue from the library, else a dramatic one, else a new epic one, else the hook's
                 have = {x["mood"] for x in library(cfg) if x["kind"] == "hook"}
                 swt = choose(cfg, "hook", "epic" if "epic" in have or "dramatic" not in have else "dramatic", rng, log) or hook
             sins, sparts, slabels = swell_filters(sw, swt, len([x for x in ins if x == "-i"]), cfg) if sw and swt else ([], [], [])
