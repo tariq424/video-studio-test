@@ -149,7 +149,8 @@ class ChainOrder(unittest.TestCase):
     def test_stage_before_koda_and_stock_on_made_beats(self):
         ch = conveyor.CHAINS["made"]
         # owner 2026-12-16: stock right after source, then gallery, makers, STAGE, Flow (background only), stylized
-        self.assertLess(ch.index("stock"), ch.index("makers")); self.assertLess(ch.index("makers"), ch.index("stage"))
+        self.assertLess(ch.index("stock"), ch.index("animated_still")); self.assertLess(ch.index("animated_still"), ch.index("gallery"))
+        self.assertLess(ch.index("makers"), ch.index("stage"))
         self.assertLess(ch.index("stage"), ch.index("flow")); self.assertNotIn("koda", ch)
 
     def test_specific_beats_still_try_real_media_first(self):
