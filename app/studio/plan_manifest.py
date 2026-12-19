@@ -81,17 +81,24 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
     if vq.mode_of(cfg) != "off":
         probes = vq.probe_accounts(cfg, log)
         pf["qc_accounts"] = probes
-        if vq.enforce_on(cfg) and probes and not any(x.get("ok") for x in probes.values()):
-            tried = [a for a, x in probes.items() if not x.get("ok")]
+        if vq.enforce_on(cfg) and probes and all(x.get("ok") is False for x in probes.values()):
+            tried = [a for a, x in probes.items() if x.get("ok") is False]
             vq._loud_disable(job, cfg, "all QC accounts absent at asset preflight", tried, log)
             pf["qc_disabled"] = True
     guard = rung_guard.for_job(job)
     from . import wangp
-    ok, why = wangp.quick_available(cfg)
-    pf["services"]["wangp"] = {"ok": ok, "reason": why}
-    if not ok:
-        _disable_rung(guard, "wangp", why, log)
-        revisit.plant(job, stage="preflight", rung="wangp", failure_class="service_absent", reason=why)
+    if not wangp.installed(cfg):
+        wok, wwhy = False, "not installed"
+    elif wangp.is_down() and not cfg.get("wangp_on_demand", True):
+        wok, wwhy = False, wangp.UNREACHABLE
+    else:
+        wok, wwhy = wangp.quick_available(cfg)
+        if not wok and cfg.get("wangp_on_demand", True) and wangp.installed(cfg):
+            wok, wwhy = True, "on-demand (not running)"
+    pf["services"]["wangp"] = {"ok": wok, "reason": wwhy}
+    if not wok:
+        _disable_rung(guard, "wangp", wwhy, log)
+        revisit.plant(job, stage="preflight", rung="wangp", failure_class="service_absent", reason=wwhy)
         pf["disabled_rungs"].append("wangp")
     from . import flow_batch as fb
     on, fwhy = fb.enabled(cfg)
@@ -105,7 +112,13 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
     am.setdefault("assets", {})
     _persist(job, am, log)
     banner = "=" * 72
-    qc_line = ", ".join(f"{k}={'ok' if v.get('ok') else 'absent'}" for k, v in pf.get("qc_accounts", {}).items()) or "qc=off"
+    def _qc_tag(v):
+        if v.get("ok") is True:
+            return "ok"
+        if v.get("ok") is False:
+            return "absent"
+        return "unknown"
+    qc_line = ", ".join(f"{k}={_qc_tag(v)}" for k, v in pf.get("qc_accounts", {}).items()) or "qc=off"
     log(f"{banner}\nAsset preflight done: {qc_line}; rungs off: {', '.join(pf['disabled_rungs']) or 'none'}\n{banner}")
     return pf
 

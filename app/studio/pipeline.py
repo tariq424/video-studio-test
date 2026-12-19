@@ -1174,7 +1174,8 @@ class Studio:
                             from . import plan_manifest as _pm
                             _pm.preflight_services(cfg, j.dir, log, mode=mode)
                         except Exception as e_:
-                            log(f"Asset preflight skipped ({type(e_).__name__}: {str(e_)[:200]})")
+                            _bn = "=" * 72
+                            log(f"{_bn}\nASSET PREFLIGHT FAILED ({type(e_).__name__}: {str(e_)[:400]})\n{_bn}")
                     render.do_charts(j.dir, plan, cfg, log)
                 elif st == "voice":
                     try:   # owner 2026-12-10 (plan item 10): the web picture rungs work while the narrator reads
