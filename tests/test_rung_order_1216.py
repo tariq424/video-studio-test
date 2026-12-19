@@ -29,7 +29,7 @@ def test_count_caps_are_off_by_default_and_koda_generation_keeps_twelve():
 
 
 def test_made_chain_order():
-    assert conveyor.CHAINS["made"] == ["source", "stock", "gallery", "makers", "stage", "flow", "stylized"]
+    assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "stage", "flow", "stylized"]
     assert conveyor.CHAINS["specific"][:2] == ["source", "koda"]
     assert conveyor.MAKERS_ORDER == ("cloud", "imagebot", "koda_image", "grok", "chatgpt_chain", "meta_chain")
     assert "meta_chain" not in conveyor.MAKERS_SKIP

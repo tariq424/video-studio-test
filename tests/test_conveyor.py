@@ -102,7 +102,7 @@ def test_no_rung_passes_gives_the_card(tmp_path, monkeypatch):
 
 def test_gallery_rung_only_for_gallery_beats():
     assert "gallery" not in conveyor.chain({}, {})
-    assert conveyor.chain({}, {"gallery": ["a", "b", "c"]})[:3] == ["source", "stock", "gallery"]   # owner 2026-12-16 order
+    assert conveyor.chain({}, {"gallery": ["a", "b", "c"]})[:4] == ["source", "stock", "animated_still", "gallery"]
 
 
 def test_broll_is_a_file_check(tmp_path):
@@ -404,10 +404,11 @@ def test_flow_picture_becomes_a_seed_scene_or_a_camera_move(tmp_path, monkeypatc
 
 
 def test_made_chain_has_makers_and_stage_before_the_card():
-    made = conveyor.chain({}, {"look": "made"})
+    made = conveyor.chain({}, {"look": "made", "gallery": ["a", "b", "c"]})
     # owner 2026-12-16: source, stock, gallery, makers, stage, flow, stylized (no Koda stock on made beats)
-    assert made == ["source", "stock", "gallery", "makers", "stage", "flow", "stylized"] or made[:1] == ["source"]
-    assert made.index("stock") < made.index("makers") < made.index("stage") < made.index("flow") < made.index("stylized")
+    assert made == ["source", "stock", "animated_still", "gallery", "makers", "stage", "flow", "stylized"] or made[:1] == ["source"]
+    assert (made.index("stock") < made.index("animated_still") < made.index("gallery") < made.index("makers")
+            < made.index("stage") < made.index("flow") < made.index("stylized"))
     assert "koda" not in made
     assert conveyor.NAMES["makers"] and conveyor.CAPS["makers"] == "conveyor_makers_secs"
 

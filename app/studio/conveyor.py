@@ -47,15 +47,16 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # after the picture makers, before Koda's or the keyword stock clip.
 # owner 2026-12-16 (decisions relayed by Grok Bot, confirmed "yes go"): made beats walk source, stock, gallery, makers, stage,
 # flow, stylized - Flow runs in the background only and is used when it is there; specific beats keep Koda stock right after source.
-CHAINS = {"made": ["source", "stock", "gallery", "makers", "stage", "flow", "stylized"],
-          "specific": ["source", "koda", "stock", "gallery", "flow", "makers", "stage", "stylized"]}
+CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "stage", "flow", "stylized"],
+          "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "stage", "stylized"]}
 # owner 2026-12-16: inside makers - Cloudflare, ImageBot, Koda's generated still, Grok, the ChatGPT chain, Meta; the rest after
 MAKERS_ORDER = ("cloud", "imagebot", "koda_image", "grok", "chatgpt_chain", "meta_chain")
 NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
-         "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card"}
+         "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card",
+         "animated_still": "animated still (eased zoom on landed picture)"}
 PROV = {"source": "source", "koda": "stock_exchange", "gallery": "threejs", "flow": "flow_batch", "stock": "stock",
-        "cloud": "cloud", "stock_similar": "stock", "card": "card"}
+        "cloud": "cloud", "stock_similar": "stock", "card": "card", "animated_still": "animated_still"}
 
 REAL_ORIGIN = {"source", "koda", "stock", "stock_similar"}   # licensed / own real footage
 
@@ -65,6 +66,8 @@ def origin_of(rung, why=""):
     generated pictures), stamped on each beat when it is locked (Grok 12-16); the video inspector's people rule keys off it."""
     if rung in (None, "card", "none"): return None
     w = str(why or "").lower()
+    if rung == "animated_still":
+        return "real" if "from stock" in w or w.startswith("animated still") and " stock" in w else "ai"
     return "real" if rung in REAL_ORIGIN and not any(k in w for k in ("generated", "kodagen", "_gen")) else "ai"
 
 
@@ -1151,6 +1154,29 @@ def _r_stage(c, force=False):
     return c["out"], f"STAGE atlas scene: {how}"
 
 
+def _r_animated_still(c):
+    """Eased zoompan on one landed still — never generates a picture."""
+    from . import animated_still as ast
+    pic, source = ast.find_landed_image(c["job"], c["bid"], c["cfg"], c["log"])
+    if not pic:
+        return None, "no landed still on disk for this beat"
+    ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
+    if not ok:
+        return None, f"landed still rejected: {why}"
+    motion = ast.pick_motion(f"{c['shot']} {c['vo']}")
+    try:
+        ast.render(pic, c["secs"], c["out"], motion)
+    except Exception as e:
+        return None, f"animated still render failed ({' '.join(str(e).split())[:120]})"
+    if not media.ok(c["out"], 0.5):
+        return None, "animated still render produced no clip"
+    c["ai"] = source not in ("stock",)
+    c["animated_still_source"] = source
+    c["animated_still_prompt"] = c["shot"]
+    label = "stock still" if source == "stock" else source
+    return c["out"], f"animated still ({motion}) from {label}"
+
+
 def _r_stylized(c):
     """The court-artist / stylized fallback (stylized.py): the same shot as a woodcut, courtroom sketch or editorial illustration,
     checked for its subject only (it need not look like a photograph), then a rigid camera move. Carries the GENERATED tag."""
@@ -1167,7 +1193,8 @@ def _r_stylized(c):
 
 
 RUNGS = {"source": _r_source, "koda": _r_koda, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
-         "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage, "stylized": _r_stylized}
+         "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage, "stylized": _r_stylized,
+         "animated_still": _r_animated_still}
 NAMES.update(NAMES_MORE)
 PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "stylized"})
 CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs"}   # rungs with their own cap (the shared ladder walks several makers)
@@ -1269,6 +1296,12 @@ def _lock(c, rung, res, why):
             v["credit"] = c["snippet"]["credit"]; v["short_credit"] = c["snippet"]["credit"]
             v["third_party_secs"] = round(c["snippet"]["secs"], 2)
     v["director_rung"] = "conveyor"; v["conveyor_rung"] = rung
+    if rung == "animated_still":
+        v["media"] = "animated_still"
+        if c.get("animated_still_source"):
+            v["animated_still_source"] = c["animated_still_source"]
+        if c.get("animated_still_prompt"):
+            v["animated_still_prompt"] = c["animated_still_prompt"]
     try:
         from . import director
         director.provenance(job, "long", bid, (v.get("director") or {}).get("role") or "context", PROV.get(rung, rung),
@@ -1284,6 +1317,18 @@ def locked(job, v, state):
     return bool(v.get("stock")) and (Path(job) / v["stock"]).is_file()
 
 
+def _ensure_animated_still(ch):
+    """Insert animated_still before the first drawn rung when a custom override omitted it."""
+    ch = list(ch)
+    if "animated_still" in ch:
+        return ch
+    for name in ("gallery", "stage", "stylized"):
+        if name in ch:
+            ch.insert(ch.index(name), "animated_still")
+            return ch
+    return ch
+
+
 def chain(cfg, pool_row):
     ch = [x for x in (cfg.get("conveyor_rungs") or CHAINS[look_of(pool_row)]) if x in RUNGS]
     if not (pool_row or {}).get("gallery"): ch = [x for x in ch if x != "gallery"]
@@ -1292,7 +1337,7 @@ def chain(cfg, pool_row):
         from . import stylized
         if stylized.historical(row.get("shot"), row.get("vo"), row.get("subject")):   # a woodcut of 1850 before a 3D blueprint
             ch.remove("stylized"); ch.insert(ch.index("stage"), "stylized")
-    return ch
+    return [x for x in _ensure_animated_still(ch) if x in RUNGS]
 
 
 def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), legal=None):
