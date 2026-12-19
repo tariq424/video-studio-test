@@ -211,6 +211,81 @@ def test_makers_still_fires_animated_still_late_not_drawn_rungs(tmp_path, monkey
     assert any(t.get("rung") == "animated_still_late" and t.get("ok") for t in rec.get("tries") or [])
 
 
+def test_flow_rung_renders_animated_still_on_picture(tmp_path, monkeypatch):
+    from studio import flow_batch
+
+    monkeypatch.setattr(flow_batch, "clip_for", lambda p: None)
+    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
+    written = []
+
+    def fake_render(pic, secs, out, motion):
+        written.append(motion)
+        subprocess.run([media._bin("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=1",
+                        "-t", f"{secs:.2f}", str(out)], check=True, timeout=60)
+
+    monkeypatch.setattr(ast, "render", fake_render)
+    job = tmp_path / "j"
+    (job / "build" / "conveyor_flow").mkdir(parents=True)
+    pic = _test_jpg(job / "build" / "conveyor_flow" / "b1.jpg")
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    c = {"job": job, "bid": "b1", "cfg": {}, "vo": "the harbour", "shot": "harbour at dawn", "deadline": time.time() + 100,
+         "log": lambda *a: None, "secs": 4.0, "out": tmp / "o.mp4", "tmp": tmp, "idx": 0}
+    out, why = conveyor._r_flow(c)
+    assert out and c["out"].is_file() and c.get("as_animated") and "animated still" in why
+    assert written
+
+
+def test_flow_rung_locks_animated_still_media(tmp_path, monkeypatch):
+    import studio.director as d
+    from studio import flow_batch
+
+    monkeypatch.setattr(d, "provenance", lambda *a, **k: None)
+    monkeypatch.setattr(flow_batch, "clip_for", lambda p: None)
+    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
+
+    job = tmp_path
+    (job / "build").mkdir()
+    (job / "state.json").write_text("{}", encoding="utf-8")
+    bid = "flow_0"
+    _test_jpg(job / "build" / "conveyor_flow" / f"{bid}.jpg")
+    v = {"id": bid, "type": "motion", "prompt": "sunset over the harbour"}
+    s = {"id": "s0", "vo": "at sunset", "visuals": [v]}
+    rec = conveyor.beat({"conveyor_rungs": ["flow"], "frame_check_on": False, "video_qc_mode": "off"}, job, {"sections": [s]}, s, v,
+                        4.0, {"shot": v["prompt"]}, 0, {}, print, lambda: False)
+    assert rec["rung"] == "animated_still"
+    assert v.get("media") == "animated_still" and v.get("conveyor_rung") == "animated_still"
+    assert v.get("animated_still_source") == "flow" and v.get("animated_still_prompt") == v["prompt"]
+    assert rec.get("origin") == "ai"
+
+
+def test_flow_upgrade_counts_animated_still(tmp_path, monkeypatch):
+    import json
+    from studio import flow_batch, story_facts
+
+    monkeypatch.setattr(story_facts, "with_facts", lambda cfg, job, log: cfg)
+    monkeypatch.setattr(flow_batch, "clip_for", lambda p: None)
+    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
+    monkeypatch.setattr(conveyor, "beats", lambda p: [(p["sections"][0], v) for v in p["sections"][0]["visuals"]])
+    monkeypatch.setattr(conveyor, "slot_secs", lambda *a, **k: {})
+
+    job = tmp_path / "j"
+    (job / "build" / "conveyor").mkdir(parents=True)
+    (job / "build" / "conveyor_flow").mkdir(parents=True)
+    bid = "late_flow"
+    _test_jpg(job / "build" / "conveyor_flow" / f"{bid}.jpg")
+    state = {bid: {"rung": "card"}}
+    (job / "build" / "conveyor" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    v = {"id": bid, "type": "motion", "prompt": "cranes at dusk", "stock": "old_card"}
+    plan = {"sections": [{"vo": "x", "visuals": [v]}]}
+
+    up = conveyor.flow_upgrade({"video_qc_mode": "off"}, job, plan, log=lambda *_: None)
+    assert up == 1
+    st = json.loads((job / "build" / "conveyor" / "state.json").read_text(encoding="utf-8"))
+    assert st[bid]["rung"] == "animated_still" and st[bid].get("upgraded_from") == "card"
+    assert v.get("media") == "animated_still" and v.get("animated_still_source") == "flow"
+
+
 def test_find_landed_image_ignores_qa_and_checkframes(tmp_path):
     bid = "qa_beat"
     work = tmp_path / "build" / "conveyor" / "work" / bid / "makers"

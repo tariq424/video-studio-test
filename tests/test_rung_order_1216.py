@@ -215,7 +215,7 @@ def test_late_flow_upgrade_only_below_flow(monkeypatch, tmp_path):
     walked = []
     def fake_beat(cfg, job, plan, s, v, *a, **k):
         walked.append((v["id"], tuple(cfg["conveyor_rungs"])))
-        if v["id"] == "b1": v["stock"] = "flow_b1"; return {"rung": "flow", "file": "x"}
+        if v["id"] == "b1": v["stock"] = "flow_b1"; return {"rung": "animated_still", "file": "x"}
         v.pop("stock", None); return {"rung": "card", "why": "Flow picture failed its check"}
     monkeypatch.setattr(conveyor, "beat", fake_beat)
     assert conveyor.flow_upgrade({}, job, plan, log=lambda *_: None) == 1

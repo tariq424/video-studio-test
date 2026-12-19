@@ -973,9 +973,17 @@ def _r_flow(c):
             return c["out"], f"Flow Veo clip: {how}"
     ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
     if not ok: return _use_standin(c, f"Flow picture rejected: {why}")
+    out, ast_why = _run_animated_still(c, pic, "flow", late=False)
+    if out:
+        c["as_animated"] = True
+        return out, ast_why
     c["ai"] = True
-    c["skip_revisit"] = True
-    return None, "Flow picture on disk; animated_still takes it"
+    out2, how = move_picture(c, pic, "Flow picture")
+    if out2:
+        return out2, f"{how} (animated still failed: {ast_why})"
+    if c["cfg"].get("flow_standins", False):
+        return _use_standin(c, f"Flow animated still failed: {ast_why}")
+    return None, f"Flow picture: animated still failed ({ast_why})"
 
 
 def _r_gallery(c):
@@ -1325,9 +1333,9 @@ def _lock(c, rung, res, why):
         if c.get("snippet"):   # the credited evidence snippet at the head of this clip (licenses / description credit)
             v["credit"] = c["snippet"]["credit"]; v["short_credit"] = c["snippet"]["credit"]
             v["third_party_secs"] = round(c["snippet"]["secs"], 2)
-    lock_rung = "animated_still" if rung == "animated_still_late" else rung
+    lock_rung = "animated_still" if rung in ("animated_still_late",) or (rung == "flow" and c.get("as_animated")) else rung
     v["director_rung"] = "conveyor"; v["conveyor_rung"] = lock_rung
-    if rung in ("animated_still", "animated_still_late"):
+    if lock_rung == "animated_still":
         v["media"] = "animated_still"
         if c.get("animated_still_source"):
             v["animated_still_source"] = c["animated_still_source"]
@@ -1335,8 +1343,8 @@ def _lock(c, rung, res, why):
             v["animated_still_prompt"] = c["animated_still_prompt"]
     try:
         from . import director
-        director.provenance(job, "long", bid, (v.get("director") or {}).get("role") or "context", PROV.get(rung, rung),
-                            [rel] if rel else [], c["log"], made=f"[conveyor {NAMES.get(rung, rung)}] {why}"[:900])
+        director.provenance(job, "long", bid, (v.get("director") or {}).get("role") or "context", PROV.get(lock_rung, lock_rung),
+                            [rel] if rel else [], c["log"], made=f"[conveyor {NAMES.get(lock_rung, lock_rung)}] {why}"[:900])
     except Exception: pass
     return rel
 
@@ -1492,8 +1500,9 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         if res:
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))
-            lock_rung = "animated_still" if rung == "animated_still_late" else rung
-            rec = {"rung": lock_rung, "file": rel, "why": str(why)[:300], "origin": origin_of(rung, why), "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
+            lock_rung = "animated_still" if rung in ("animated_still_late",) or (rung == "flow" and c.get("as_animated")) else rung
+            origin_rung = "animated_still" if lock_rung == "animated_still" else rung
+            rec = {"rung": lock_rung, "file": rel, "why": str(why)[:300], "origin": origin_of(origin_rung, why), "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
                    "look": look_of(pool_row), "fit": c.get("meta", {}).get("score")}
             if c.get("meta", {}).get("unverified"): rec["revisit"] = "check"   # looked at again once the job has the GPU
             return rec
@@ -1844,9 +1853,9 @@ def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):
         except Exception as e:
             if str(e) == "cancelled": raise
             rec = {"rung": "error", "why": f"{type(e).__name__}: {str(e)[:120]}"}
-        if rec.get("rung") == "flow":
+        if rec.get("rung") in ("flow", "animated_still"):
             rec.update(upgraded_from=old.get("rung")); rec.pop("revisit", None); state[v["id"]] = rec; up += 1
-            log(f"  {v['id']}: upgraded {old.get('rung')} -> Flow picture")
+            log(f"  {v['id']}: upgraded {old.get('rung')} -> {rec.get('rung')}")
         else:
             v.clear(); v.update(keep)
             log(f"  {v['id']}: late Flow shot not used ({str(rec.get('why'))[:100]}); keeps its {old.get('rung')}")
