@@ -29,7 +29,7 @@ def test_count_caps_are_off_by_default_and_koda_generation_keeps_twelve():
 
 
 def test_made_chain_order():
-    assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "stage", "flow", "stylized"]
+    assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized"]
     assert conveyor.CHAINS["specific"][:2] == ["source", "koda"]
     assert conveyor.MAKERS_ORDER == ("cloud", "imagebot", "koda_image", "grok", "chatgpt_chain", "meta_chain")
     assert "meta_chain" not in conveyor.MAKERS_SKIP
@@ -111,21 +111,26 @@ def test_stage_slot_never_waits_long(monkeypatch):
     with stage_rung._stage_slot(cfg): pass   # released
 
 
-def test_makers_still_gets_a_scene_move(tmp_path, monkeypatch):
+def test_makers_still_defers_to_animated_still(tmp_path, monkeypatch):
     from studio import rungs as r
-    still = tmp_path / "pic.jpg"; still.write_bytes(b"i")
-    clip = tmp_path / "clip.mp4"; clip.write_bytes(b"v")
+    still = tmp_path / "w" / "makers" / "cloud.jpg"
+    still.parent.mkdir(parents=True, exist_ok=True)
+    still.write_bytes(b"x" * 600)
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"v" * 600)
+
     def walk(*a, **k):
-        k["info"]["still"] = still; return clip, "cloud", "made"
+        k["info"]["still"] = still
+        return clip, "cloud", "made"
+
     monkeypatch.setattr(r, "picture_walk", walk)
     monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
     monkeypatch.setattr(conveyor, "_mid_frame", lambda p, out: out)
     from studio import imagebot_rung
     monkeypatch.setattr(imagebot_rung, "ready_clip", lambda job, bid: None)
-    seen = {}
-    monkeypatch.setattr(conveyor, "move_picture", lambda c, pic, label: (seen.update(share=c["cfg"]["conveyor_seed_scene_share"], pic=pic), (c["out"], f"{label}, Three.js"))[1])
+    monkeypatch.setattr(conveyor, "move_picture", lambda *c, **k: pytest.fail("makers must not scene-move a still"))
     out, how = conveyor._r_makers(_ctx(tmp_path))
-    assert seen == {"share": 1.0, "pic": still} and "Three.js" in how
+    assert out is None and "animated_still takes it" in how and still.is_file()
 
 
 def test_stock_rung_takes_kodas_clip_first(tmp_path, monkeypatch):

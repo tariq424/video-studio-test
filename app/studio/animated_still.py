@@ -32,40 +32,50 @@ def _ok(p):
         return False
 
 
+def _landed_candidate(p):
+    """Beat still on disk, not a QA frame or vision-check grab."""
+    if not _ok(p):
+        return False
+    n = p.name.lower()
+    if "_qa." in n or n.endswith("_qa") or "checkframe" in n:
+        return False
+    return True
+
+
 def find_landed_image(job, bid, cfg=None, log=None):
     """One static image already on disk for this beat. -> (path, source_rung) or (None, None)."""
     job = Path(job)
     bid = str(bid)
 
     flow = job / "build" / "conveyor_flow" / f"{bid}.jpg"
-    if _ok(flow):
+    if _landed_candidate(flow):
         return flow, "flow"
 
-    cloud = job / "build" / "conveyor" / "pictures" / f"{bid}_cloud.jpg"
-    if _ok(cloud):
-        return cloud, "cloud"
+    work = job / "build" / "conveyor" / "work" / bid
+    if work.is_dir():
+        for root in (work / "makers", work):
+            if not root.is_dir():
+                continue
+            for p in sorted(root.iterdir()):
+                if _landed_candidate(p):
+                    return p, "makers"
 
     kodagen = job / "assets" / f"{bid}_kodagen.jpg"
-    if _ok(kodagen):
+    if _landed_candidate(kodagen):
         return kodagen, "koda_image"
 
     if cfg:
         try:
             from . import stock_exchange
             got = stock_exchange.ready_generated(cfg, job, "long", bid, log or (lambda *_: None))
-            if got and _ok(got[0]):
+            if got and _landed_candidate(got[0]):
                 return Path(got[0]), "koda_image"
         except Exception:
             pass
 
-    work = job / "build" / "conveyor" / "work" / bid
-    if work.is_dir():
-        for root in sorted([work, work / "makers"]):
-            if not root.is_dir():
-                continue
-            for p in sorted(root.iterdir()):
-                if _ok(p):
-                    return p, "makers"
+    cloud = job / "build" / "conveyor" / "pictures" / f"{bid}_cloud.jpg"
+    if _landed_candidate(cloud):
+        return cloud, "cloud"
 
     for root in (
         job / "build" / "conveyor" / "pictures",
@@ -75,12 +85,15 @@ def find_landed_image(job, bid, cfg=None, log=None):
     ):
         if not root.is_dir():
             continue
+        stock_first = []
+        other = []
         for p in sorted(root.glob(f"{bid}*")):
-            if "_stylized" in p.stem:
+            if "_stylized" in p.stem or not _landed_candidate(p):
                 continue
-            if _ok(p):
-                kind = "stock" if "stock" in p.name.lower() else "ai_image"
-                return p, kind
+            (stock_first if "stock" in p.name.lower() else other).append(p)
+        for p in stock_first + other:
+            kind = "stock" if "stock" in p.name.lower() else "ai_image"
+            return p, kind
 
     return None, None
 

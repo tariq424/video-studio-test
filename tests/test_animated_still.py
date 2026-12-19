@@ -41,10 +41,13 @@ def test_chain_order_has_animated_still_before_drawn():
     made = conveyor.chain({}, {"look": "made", **gal})
     spec = conveyor.chain({}, {"look": "specific", **gal})
     for ch in (made, spec):
-        assert "animated_still" in ch
-        assert ch.index("animated_still") < ch.index("gallery") < ch.index("stage") < ch.index("stylized")
-    override = conveyor.chain({"conveyor_rungs": ["stock", "gallery", "stage"]}, {"look": "made", **gal})
+        assert "animated_still" in ch and "animated_still_late" in ch
+        assert ch.index("animated_still") < ch.index("gallery") < ch.index("makers")
+        assert ch.index("makers") < ch.index("animated_still_late") < ch.index("stage") < ch.index("stylized")
+    override = conveyor.chain({"conveyor_rungs": ["stock", "gallery", "makers", "stage"]}, {"look": "made", **gal})
     assert override.index("animated_still") < override.index("gallery")
+    assert override.index("makers") < override.index("animated_still_late") < override.index("stage")
+    print(f"made_chain={made}\nspecific_chain={spec}")
 
 
 def test_render_and_mate_audio(tmp_path):
@@ -149,9 +152,81 @@ def test_missing_image_and_ffmpeg_fail_plant_revisit(tmp_path, monkeypatch):
     monkeypatch.setattr(ast, "render", boom)
     _test_jpg(job / "build" / "conveyor_flow" / "b2.jpg")
     v2 = {"id": "b2", "type": "motion", "prompt": "y"}
+    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
     monkeypatch.setattr(conveyor, "RUNGS", {**conveyor.RUNGS, "stock": lambda c: (None, "no stock"),
                                             "gallery": lambda c: (None, "skip")})
     conveyor.beat({"conveyor_rungs": ["stock", "animated_still", "gallery"], "frame_check_on": False}, job,
                   {"sections": [s]}, s, v2, 4.0, {}, 0, {}, print, lambda: False)
     rq2 = json.loads((job / "state.json").read_text(encoding="utf-8")).get("revisit_queue") or []
-    assert any(e.get("rung") == "animated_still" and e.get("id") == "b2" for e in rq2)
+    hit = [e for e in rq2 if e.get("id") == "b2" and e.get("rung") == "animated_still"]
+    assert hit and "render failed" in (hit[0].get("reason") or "").lower()
+
+
+def test_makers_still_fires_animated_still_late_not_drawn_rungs(tmp_path, monkeypatch):
+    import studio.director as d
+
+    monkeypatch.setattr(d, "provenance", lambda *a, **k: None)
+    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
+    drawn = []
+
+    def skip_rung(name):
+        def fn(c):
+            drawn.append(name)
+            return None, f"{name} skipped"
+        return fn
+
+    def makers_still(c):
+        work = c["tmp"] / "makers"
+        work.mkdir(parents=True, exist_ok=True)
+        _test_jpg(work / "cloud.jpg")
+        c["ai"] = True
+        c["skip_revisit"] = True
+        return None, "makers landed a still; animated_still takes it"
+
+    monkeypatch.setattr(conveyor, "RUNGS", {**conveyor.RUNGS, "stock": lambda c: (None, "no stock"),
+                                            "gallery": skip_rung("gallery"), "makers": makers_still,
+                                            "stage": skip_rung("stage"), "stylized": skip_rung("stylized"),
+                                            "flow": lambda c: (None, "skip")})
+    qc_calls = []
+
+    def gate(cfg, job, *, bid, clip, prompt, vo, real, people, rung, more_rungs, log, stop=lambda: False, asker=None, **kw):
+        qc_calls.append({"rung": rung})
+        return "allow", {"verdict": "PASS", "reason": "ok"}
+
+    monkeypatch.setattr(vq, "gate_beat", gate)
+
+    job = tmp_path
+    (job / "build").mkdir()
+    (job / "state.json").write_text("{}", encoding="utf-8")
+    bid = "late_0"
+    v = {"id": bid, "type": "motion", "prompt": "harbour cranes at dusk"}
+    s = {"id": "s0", "vo": "at dusk", "visuals": [v]}
+    gal = {"look": "made", "shot": v["prompt"], "gallery": ["a", "b", "c"]}
+    rec = conveyor.beat({"look": "made", "video_qc_mode": "enforce", "frame_check_on": False}, job, {"sections": [s]}, s, v,
+                        5.0, gal, 0, {}, print, lambda: False)
+    assert rec["rung"] == "animated_still"
+    assert drawn == ["gallery"]
+    assert qc_calls and qc_calls[0]["rung"] == "animated_still"
+    assert v.get("media") == "animated_still" and v.get("animated_still_source") == "makers"
+    assert any(t.get("rung") == "animated_still_late" and t.get("ok") for t in rec.get("tries") or [])
+
+
+def test_find_landed_image_ignores_qa_and_checkframes(tmp_path):
+    bid = "qa_beat"
+    work = tmp_path / "build" / "conveyor" / "work" / bid / "makers"
+    work.mkdir(parents=True, exist_ok=True)
+    _test_jpg(work / "makers_qa.jpg")
+    _test_jpg(work / f"{bid}_checkframe.jpg")
+    real = work / "cloud.jpg"
+    _test_jpg(real)
+    pic, src = ast.find_landed_image(tmp_path, bid)
+    assert pic == real and src == "makers"
+    flow = tmp_path / "build" / "conveyor_flow" / f"{bid}.jpg"
+    _test_jpg(flow)
+    pic2, src2 = ast.find_landed_image(tmp_path, bid)
+    assert pic2 == flow and src2 == "flow"
+    for p in work.iterdir():
+        p.unlink()
+    flow.unlink(missing_ok=True)
+    _test_jpg(work / "stock_qa.jpg")
+    assert ast.find_landed_image(tmp_path, bid) == (None, None)

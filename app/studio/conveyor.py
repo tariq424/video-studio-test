@@ -47,16 +47,19 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # after the picture makers, before Koda's or the keyword stock clip.
 # owner 2026-12-16 (decisions relayed by Grok Bot, confirmed "yes go"): made beats walk source, stock, gallery, makers, stage,
 # flow, stylized - Flow runs in the background only and is used when it is there; specific beats keep Koda stock right after source.
-CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "stage", "flow", "stylized"],
-          "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "stage", "stylized"]}
+CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized"],
+          "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "animated_still_late", "stage", "stylized"]}
 # owner 2026-12-16: inside makers - Cloudflare, ImageBot, Koda's generated still, Grok, the ChatGPT chain, Meta; the rest after
 MAKERS_ORDER = ("cloud", "imagebot", "koda_image", "grok", "chatgpt_chain", "meta_chain")
-NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)"}
+NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)",
+              "animated_still_late": "animated still after makers (eased zoom on landed picture)"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
          "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card",
-         "animated_still": "animated still (eased zoom on landed picture)"}
+         "animated_still": "animated still (eased zoom on landed picture)",
+         "animated_still_late": "animated still after makers (eased zoom on landed picture)"}
 PROV = {"source": "source", "koda": "stock_exchange", "gallery": "threejs", "flow": "flow_batch", "stock": "stock",
-        "cloud": "cloud", "stock_similar": "stock", "card": "card", "animated_still": "animated_still"}
+        "cloud": "cloud", "stock_similar": "stock", "card": "card", "animated_still": "animated_still",
+        "animated_still_late": "animated_still"}
 
 REAL_ORIGIN = {"source", "koda", "stock", "stock_similar"}   # licensed / own real footage
 
@@ -66,7 +69,7 @@ def origin_of(rung, why=""):
     generated pictures), stamped on each beat when it is locked (Grok 12-16); the video inspector's people rule keys off it."""
     if rung in (None, "card", "none"): return None
     w = str(why or "").lower()
-    if rung == "animated_still":
+    if rung in ("animated_still", "animated_still_late"):
         return "real" if "from stock" in w or w.startswith("animated still") and " stock" in w else "ai"
     return "real" if rung in REAL_ORIGIN and not any(k in w for k in ("generated", "kodagen", "_gen")) else "ai"
 
@@ -971,7 +974,8 @@ def _r_flow(c):
     ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
     if not ok: return _use_standin(c, f"Flow picture rejected: {why}")
     c["ai"] = True
-    return move_picture(c, pic, "Flow seed picture")
+    c["skip_revisit"] = True
+    return None, "Flow picture on disk; animated_still takes it"
 
 
 def _r_gallery(c):
@@ -1116,13 +1120,17 @@ def _r_makers(c):
     if not clip: return None, f"no maker gave a picture ({str(why)[:160]})"
     ok, why2 = check(c["cfg"], _mid_frame(clip, c["tmp"] / "maker.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],
                      meta=c.setdefault("meta", {}), avoid=_avoid(c))
+    still = info.get("still")
+    if still and Path(still).is_file():
+        ok2, why3 = check(c["cfg"], Path(still), c["vo"], c["shot"], c["deadline"], True, c["log"],
+                          meta=c.setdefault("meta", {}), avoid=_avoid(c))
+        if not ok2:
+            return None, f"{name} still rejected: {why3}"
+        c["ai"] = True
+        c["skip_revisit"] = True
+        return None, "makers landed a still; animated_still takes it"
     if not ok: return None, f"{name} picture rejected: {why2}"
     c["ai"] = True
-    still = info.get("still")
-    if still and Path(still).is_file() and c["cfg"].get("makers_scene_move", True):
-        # owner 2026-12-16: every still from the makers gets a Three.js scene move (camera move if the scene can't render)
-        return move_picture(dict(c, cfg=dict(c["cfg"], conveyor_seed_scene_share=1.0),
-                                 scene_cap=float(c["cfg"].get("makers_scene_cap_s", 30))), Path(still), name)
     _, how = adapt_clip(clip, c["secs"], c["out"], c["log"])
     return c["out"], f"{name}: {how}"
 
@@ -1154,12 +1162,16 @@ def _r_stage(c, force=False):
     return c["out"], f"STAGE atlas scene: {how}"
 
 
-def _r_animated_still(c):
-    """Eased zoompan on one landed still — never generates a picture."""
+def _animated_still_key(pic):
+    return str(Path(pic).resolve())
+
+
+def _run_animated_still(c, pic, source, *, late=False):
     from . import animated_still as ast
-    pic, source = ast.find_landed_image(c["job"], c["bid"], c["cfg"], c["log"])
-    if not pic:
-        return None, "no landed still on disk for this beat"
+    key = _animated_still_key(pic)
+    if late and c.get("animated_still_tried_image") == key:
+        return None, "animated still already tried this picture"
+    c["animated_still_tried_image"] = key
     ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
     if not ok:
         return None, f"landed still rejected: {why}"
@@ -1175,6 +1187,24 @@ def _r_animated_still(c):
     c["animated_still_prompt"] = c["shot"]
     label = "stock still" if source == "stock" else source
     return c["out"], f"animated still ({motion}) from {label}"
+
+
+def _r_animated_still(c):
+    """Eased zoompan on one landed still — never generates a picture."""
+    from . import animated_still as ast
+    pic, source = ast.find_landed_image(c["job"], c["bid"], c["cfg"], c["log"])
+    if not pic:
+        return None, "no landed still on disk for this beat"
+    return _run_animated_still(c, pic, source, late=False)
+
+
+def _r_animated_still_late(c):
+    """Second chance after picture makers land a still (same render path as animated_still)."""
+    from . import animated_still as ast
+    pic, source = ast.find_landed_image(c["job"], c["bid"], c["cfg"], c["log"])
+    if not pic:
+        return None, "no landed still on disk for this beat"
+    return _run_animated_still(c, pic, source, late=True)
 
 
 def _r_stylized(c):
@@ -1194,7 +1224,7 @@ def _r_stylized(c):
 
 RUNGS = {"source": _r_source, "koda": _r_koda, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
          "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage, "stylized": _r_stylized,
-         "animated_still": _r_animated_still}
+         "animated_still": _r_animated_still, "animated_still_late": _r_animated_still_late}
 NAMES.update(NAMES_MORE)
 PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "stylized"})
 CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs"}   # rungs with their own cap (the shared ladder walks several makers)
@@ -1295,8 +1325,9 @@ def _lock(c, rung, res, why):
         if c.get("snippet"):   # the credited evidence snippet at the head of this clip (licenses / description credit)
             v["credit"] = c["snippet"]["credit"]; v["short_credit"] = c["snippet"]["credit"]
             v["third_party_secs"] = round(c["snippet"]["secs"], 2)
-    v["director_rung"] = "conveyor"; v["conveyor_rung"] = rung
-    if rung == "animated_still":
+    lock_rung = "animated_still" if rung == "animated_still_late" else rung
+    v["director_rung"] = "conveyor"; v["conveyor_rung"] = lock_rung
+    if rung in ("animated_still", "animated_still_late"):
         v["media"] = "animated_still"
         if c.get("animated_still_source"):
             v["animated_still_source"] = c["animated_still_source"]
@@ -1318,14 +1349,20 @@ def locked(job, v, state):
 
 
 def _ensure_animated_still(ch):
-    """Insert animated_still before the first drawn rung when a custom override omitted it."""
+    """Insert animated_still before the first drawn rung, and animated_still_late after makers, when overrides omit them."""
     ch = list(ch)
-    if "animated_still" in ch:
-        return ch
-    for name in ("gallery", "stage", "stylized"):
-        if name in ch:
-            ch.insert(ch.index(name), "animated_still")
-            return ch
+    if "animated_still" not in ch:
+        for name in ("gallery", "stage", "stylized"):
+            if name in ch:
+                ch.insert(ch.index(name), "animated_still")
+                break
+    if "animated_still_late" not in ch and "makers" in ch:
+        at = ch.index("makers") + 1
+        for name in ("stage", "stylized", "flow"):
+            if name in ch and ch.index(name) >= at:
+                at = ch.index(name)
+                break
+        ch.insert(at, "animated_still_late")
     return ch
 
 
@@ -1410,8 +1447,9 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             if video_qc.enforce_on(cfg):
                 ch = flow_ready_first(chain(cfg, pool_row), job, bid, cfg)
                 more = ch[ch.index(rung) + 1:] if rung in ch else []
+                qc_rung = "animated_still" if rung == "animated_still_late" else rung
                 action, _q = video_qc.gate_beat(cfg, job, bid=bid, clip=res, prompt=shot, vo=vo,
-                                                real=(origin_of(rung, why) == "real"), people=named, rung=rung,
+                                                real=(origin_of(rung, why) == "real"), people=named, rung=qc_rung,
                                                 more_rungs=more, log=log, stop=stop)
                 if action == "allow":
                     if qc_retry_armed:
@@ -1448,13 +1486,14 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
                             qc_absent_dropped = True
                         res = None
                         qc_dropped = True
-        if not res and not qc_dropped:
+        if not res and not qc_dropped and not c.get("skip_revisit"):
             flag_why = tries[-1].get("why") if tries else str(why or "")
             _plant_beat_revisit(job, bid, rung, flag_why)
         if res:
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))
-            rec = {"rung": rung, "file": rel, "why": str(why)[:300], "origin": origin_of(rung, why), "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
+            lock_rung = "animated_still" if rung == "animated_still_late" else rung
+            rec = {"rung": lock_rung, "file": rel, "why": str(why)[:300], "origin": origin_of(rung, why), "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
                    "look": look_of(pool_row), "fit": c.get("meta", {}).get("score")}
             if c.get("meta", {}).get("unverified"): rec["revisit"] = "check"   # looked at again once the job has the GPU
             return rec
