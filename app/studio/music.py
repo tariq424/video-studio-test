@@ -215,7 +215,27 @@ def from_koda(cfg, mp4, kind, log):
     return (h[0] if h else None), (b[0] if b else None), (h[1] if h else None), (b[1] if b else None)
 
 
-def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=None):
+def plan_for_job(cfg, job_dir, plan, seed, log=print, kind="long"):
+    """Pick hook/bed tracks during planning so assembly only lays audio."""
+    if not cfg.get("music_on", True):
+        return {}
+    if kind == "long" and not cfg.get("music_long", True):
+        return {}
+    rng = random.Random(seed)
+    text = (plan.get("title") or "") + ": " + " ".join(x.get("vo") or "" for x in plan.get("sections") or [])[:3000]
+    hm, bm = moods_for(cfg, text, log) if text.strip() else ("tense", "calm")
+    hook = choose(cfg, "hook", hm, rng, log)
+    bed = choose(cfg, "bed", bm, rng, log)
+    out = {"hook": str(hook) if hook else None, "bed": str(bed) if bed else None, "moods": [hm, bm]}
+    try:
+        from .pipeline import Job
+        Job(job_dir).save(asset_music=out)
+    except Exception:
+        pass
+    return out
+
+
+def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=None, planned=None):
     """Lay music under the narration of mp4 (in place). -> True if music was added.
     timeline: the video's teaser.json; with it the music follows the word timings (smooth fades into and out of every
     pause), without it a compressor ducks the music under the voice."""
@@ -224,7 +244,11 @@ def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=No
     was = mp4.parent / (mp4.stem + "_music.json")   # owner, 2026-11-09: an edit keeps the video's music (each re-assembly
     try: was = json.loads(was.read_text(encoding="utf-8")) if cfg.get("music_keep", True) and was.exists() else None   # had
     except (OSError, ValueError): was = None                                                                            # re-picked it)
-    if was and (not was.get("hook") or Path(was["hook"]).exists()) and (not was.get("bed") or Path(was["bed"]).exists()):
+    if planned and (not planned.get("hook") or Path(planned["hook"]).exists()) and (not planned.get("bed") or Path(planned["bed"]).exists()):
+        hm, bm = (list(planned.get("moods") or []) + ["", ""])[:2]
+        hook, bed = (Path(planned["hook"]) if planned.get("hook") else None), (Path(planned["bed"]) if planned.get("bed") else None)
+        log(f"  music: planned tracks ({hook.name if hook else '-'} + {bed.name if bed else '-'})")
+    elif was and (not was.get("hook") or Path(was["hook"]).exists()) and (not was.get("bed") or Path(was["bed"]).exists()):
         hm, bm = (list(was.get("moods") or []) + ["", ""])[:2]
         hook, bed = (Path(was["hook"]) if was.get("hook") else None), (Path(was["bed"]) if was.get("bed") else None)
         log(f"  music: kept from the last cut ({hook.name if hook else '-'} + {bed.name if bed else '-'})")

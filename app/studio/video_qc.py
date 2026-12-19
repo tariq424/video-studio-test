@@ -201,6 +201,41 @@ def stock_open(rp, max_age_s=1200, now=None):
     return out
 
 
+def probe_account(cfg, account, log=print, prober=None):
+    """Fast signed-in / availability probe for one QC account (no interactive login)."""
+    if prober:
+        return prober(cfg, account)
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False, "refused under pytest"
+    from . import stock_exchange as sx
+    rp = sx.repo(cfg)
+    if not (rp / ".git").exists():
+        return False, "claude-exchange repo missing"
+    note = rp / "koda_notes" / f"video_qc_{account}.json"
+    if note.is_file():
+        try:
+            data = json.loads(note.read_text(encoding="utf-8"))
+            if data.get("signed_in") is True:
+                return True, "ok"
+            return False, str(data.get("reason") or "signed out")
+        except (OSError, ValueError):
+            pass
+    return True, "exchange present"
+
+
+def probe_accounts(cfg, log=print, prober=None, timeout_s=15):
+    """-> {account: {ok, reason}} within a hard wall-clock cap."""
+    out = {}
+    t0 = time.time()
+    for acct in accounts_of(cfg):
+        if time.time() - t0 > timeout_s:
+            out[acct] = {"ok": False, "reason": "preflight timeout"}
+            continue
+        ok, why = probe_account(cfg, acct, log, prober=prober)
+        out[acct] = {"ok": bool(ok), "reason": str(why)[:200]}
+    return out
+
+
 def ask(cfg, rid, item, timeout_s=180, every=15, stop=lambda: False, account="primary"):
     from . import stock_exchange as sx
     t0 = time.time()
