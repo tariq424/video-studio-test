@@ -158,7 +158,7 @@ def job_disabled(job):
     return bool(load_store(job).get("disabled"))
 
 
-def _loud_disable(job, cfg, reason, accounts_tried, log):
+def _loud_disable(job, cfg, reason, accounts_tried, log, *, beat_id=""):
     job = Path(job)
     msg = f"VIDEO QC DISABLED — absent service is NEVER a pass ({reason}); accounts tried: {', '.join(accounts_tried)}"
     banner = "=" * 72
@@ -169,7 +169,8 @@ def _loud_disable(job, cfg, reason, accounts_tried, log):
     save_store(job, store)
     try:
         from . import revisit
-        revisit.plant(job, stage="video_qc", rung="video_qc", failure_class="deterministic", reason=msg, job_id=job.name)
+        revisit.plant(job, beat_id=beat_id, stage="video_qc", rung="video_qc", failure_class="service_absent",
+                      reason=msg, job_id=job.name)
     except Exception:
         pass
     try:
@@ -339,8 +340,17 @@ def gate_beat(cfg, job, *, bid, clip, prompt, vo, real, people, rung, more_rungs
               pending=None, sleep=time.sleep):
     """Pre-assembly enforce gate. -> (action, record) with action in allow | reject_soft | reject_hard | absent | floor."""
     job = Path(job)
-    if not enforce_on(cfg) or job_disabled(job):
+    if not enforce_on(cfg):
         return "allow", {}
+    if job_disabled(job):
+        rec = {"verdict": None, "reason": "video QC disabled for this job"}
+        try:
+            from . import revisit
+            revisit.plant(job, beat_id=bid, stage="video_qc", rung="video_qc", failure_class="service_absent",
+                          reason="video QC disabled (all accounts absent)")
+        except Exception:
+            pass
+        return "absent", rec
     if not str(clip).endswith(".mp4"):
         return "allow", {}
     mode = mode_of(cfg)
@@ -374,11 +384,11 @@ def gate_beat(cfg, job, *, bid, clip, prompt, vo, real, people, rung, more_rungs
                           reason=f"REJECT: {clean[:200]}")
         except Exception:
             pass
-        if sev == "hard" and not more_rungs:
+        if sev == "hard":
             return "floor", rec
         return "reject_soft" if sev == "soft" else "reject_hard", rec
     if not job_disabled(job):
-        _loud_disable(job, cfg, str(why)[:200], [t["account"] for t in tried], log)
+        _loud_disable(job, cfg, str(why)[:200], [t["account"] for t in tried], log, beat_id=bid)
     log(f"  {bid}: video QC (enforce): no verdict / absent - next rung ({secs} s)")
     return "absent", rec
 

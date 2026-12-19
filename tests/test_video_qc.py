@@ -220,10 +220,95 @@ def test_gate_beat_pass_and_reject_soft(tmp_path):
     def reject_ask(rid, it, t, stop):
         return "REJECT", "wrong subject: shows a car not a harbour", 1.0
 
-    act2, _ = vq.gate_beat({"video_qc_mode": "enforce"}, job, bid="s6_1", clip=clip, prompt="a harbour", vo="harbour",
-                           real=True, people=(), rung="stock", more_rungs=["cloud"], log=lambda *_: None, asker=reject_ask,
-                           pending=lambda: [])
-    assert act2 == "reject_hard"
+    act2, rec2 = vq.gate_beat({"video_qc_mode": "enforce"}, job, bid="s6_1", clip=clip, prompt="a harbour", vo="harbour",
+                              real=True, people=(), rung="stock", more_rungs=["cloud"], log=lambda *_: None, asker=reject_ask,
+                              pending=lambda: [])
+    assert act2 == "floor"
+    assert rec2["verdict"] == "REJECT"
+
+
+def test_hard_reject_floors_even_with_more_rungs(tmp_path):
+    job = _job(tmp_path, {"b1": "cloud"})
+    clip = job / "build" / "conveyor" / "clips" / "b1.mp4"
+
+    def reject_ask(rid, it, t, stop):
+        return "REJECT", "wrong person: shows a dog instead of the harbour", 1.0
+
+    act, _ = vq.gate_beat({"video_qc_mode": "enforce"}, job, bid="b1", clip=clip, prompt="a harbour", vo="harbour",
+                          real=True, people=(), rung="stock", more_rungs=["cloud", "grok"], log=lambda *_: None,
+                          asker=reject_ask, pending=lambda: [])
+    assert act == "floor"
+
+
+def test_multi_beat_absent_qc_never_silent_pass(tmp_path):
+    job = _job(tmp_path, {"b1": "cloud", "b2": "stock"})
+    clip1 = job / "build" / "conveyor" / "clips" / "b1.mp4"
+    clip2 = job / "build" / "conveyor" / "clips" / "b2.mp4"
+    calls = []
+
+    def absent_ask(rid, it, t, stop):
+        calls.append(it.get("bid", rid))
+        return None, "D733 signed out", 1.0
+
+    cfg = {"video_qc_mode": "enforce"}
+    act1, _ = vq.gate_beat(cfg, job, bid="b1", clip=clip1, prompt="p1", vo="v1", real=True, people=(), rung="stock",
+                           more_rungs=["cloud"], log=lambda *_: None, asker=absent_ask, pending=lambda: [])
+    assert act1 == "absent"
+    assert vq.job_disabled(job)
+    st = json.loads((job / "state.json").read_text(encoding="utf-8"))
+    assert st.get("video_qc_disabled") and st.get("video_qc_alert")
+    rq = st.get("revisit_queue") or []
+    assert any(e.get("id") == "b1" for e in rq)
+
+    n_before = len(calls)
+    act2, rec2 = vq.gate_beat(cfg, job, bid="b2", clip=clip2, prompt="p2", vo="v2", real=True, people=(), rung="stock",
+                              more_rungs=["cloud"], log=lambda *_: None, asker=absent_ask, pending=lambda: [])
+    assert act2 == "absent"
+    assert rec2.get("reason") == "video QC disabled for this job"
+    assert len(calls) == n_before
+    st2 = json.loads((job / "state.json").read_text(encoding="utf-8"))
+    assert any(e.get("id") == "b2" for e in (st2.get("revisit_queue") or []))
+
+
+def test_conveyor_soft_reject_one_retry_then_flagged_continue(tmp_path, monkeypatch):
+    from app.studio import conveyor
+    import studio.director as d
+    monkeypatch.setattr(d, "provenance", lambda *a, **k: None)
+    order = []
+
+    def stock_ok(c):
+        Path(c["out"]).write_bytes(b"\0" * 20000)
+        order.append("stock")
+        return c["out"], "stock clip"
+
+    def cloud_ok(c):
+        Path(c["out"]).write_bytes(b"\0" * 20000)
+        order.append("cloud")
+        return c["out"], "cloud clip"
+
+    monkeypatch.setattr(conveyor, "RUNGS", {"stock": stock_ok, "cloud": cloud_ok, "grok": lambda c: (None, "none")})
+    n_ask = [0]
+
+    def gate(cfg, job, *, bid, clip, prompt, vo, real, people, rung, more_rungs, log, stop=lambda: False, **kw):
+        n_ask[0] += 1
+        if rung == "stock":
+            return "reject_soft", {"verdict": "REJECT", "reason": "slightly off"}
+        return "reject_soft", {"verdict": "REJECT", "reason": "still off"}
+
+    monkeypatch.setattr(vq, "gate_beat", gate)
+
+    job = tmp_path
+    (job / "build").mkdir()
+    (job / "state.json").write_text("{}", encoding="utf-8")
+    v = {"id": "s1_0", "type": "motion", "prompt": "harbour"}
+    s = {"id": "s1", "vo": "harbour", "visuals": [v]}
+    rec = conveyor.beat({"conveyor_rungs": ["stock", "cloud", "grok"], "video_qc_mode": "enforce"}, job, {"sections": [s]}, s, v,
+                        6.0, {}, 0, {}, lambda *_: None, lambda: False)
+    assert order == ["stock", "cloud"]
+    assert rec["rung"] == "cloud"
+    assert n_ask[0] == 2
+    st = json.loads((job / "state.json").read_text(encoding="utf-8"))
+    assert any("soft reject on retry" in (e.get("reason") or "") for e in (st.get("revisit_queue") or []))
 
 
 def test_enforce_conveyor_drops_on_absent_qc(tmp_path, monkeypatch):

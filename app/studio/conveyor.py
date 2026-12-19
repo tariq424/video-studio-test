@@ -1295,6 +1295,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     tmp = _dir(job, "work", bid)
     cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
     tries = []; snippet = None; rest = float(secs)
+    qc_retry_armed = False
+    qc_absent_dropped = False
     for rung in flow_ready_first(chain(cfg, pool_row), job, bid, cfg):
         if stop(): raise RuntimeError("cancelled")
         t0 = time.time()
@@ -1354,24 +1356,39 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
                                                 real=(origin_of(rung, why) == "real"), people=named, rung=rung,
                                                 more_rungs=more, log=log, stop=stop)
                 if action == "allow":
-                    if c.pop("qc_retry_armed", None):
+                    if qc_retry_armed:
                         try:
                             from . import revisit
                             revisit.plant(job, beat_id=bid, stage="video_qc", rung="video_qc", failure_class="deterministic",
                                           reason="QC soft reject; kept next rung clip")
                         except Exception:
                             pass
+                        qc_retry_armed = False
                 elif action == "floor":
                     tries[-1].update(ok=False, why="video QC REJECT (wrong subject) - floor")
                     log(f"  {bid}: {rung}: video QC wrong subject; floor")
                     res = None
                     break
                 elif action in ("reject_soft", "reject_hard", "absent"):
-                    tries[-1].update(ok=False, why=f"video QC {action} - next rung")
-                    log(f"  {bid}: {rung}: video QC {action}; next rung")
-                    if action == "reject_soft" and not c.get("qc_retry_armed"):
-                        c["qc_retry_armed"] = True
-                    res = None
+                    if action == "absent" and qc_absent_dropped:
+                        log(f"  {bid}: {rung}: video QC absent (already dropped once); keeping clip")
+                    elif action == "reject_soft" and qc_retry_armed:
+                        tries[-1].update(ok=True, why=f"video QC {action} - flagged, continuing")
+                        log(f"  {bid}: {rung}: video QC soft reject on retry; flagged, continuing")
+                        try:
+                            from . import revisit
+                            revisit.plant(job, beat_id=bid, stage="video_qc", rung="video_qc", failure_class="deterministic",
+                                          reason="QC soft reject on retry; flagged and continuing")
+                        except Exception:
+                            pass
+                    else:
+                        tries[-1].update(ok=False, why=f"video QC {action} - next rung")
+                        log(f"  {bid}: {rung}: video QC {action}; next rung")
+                        if action == "reject_soft":
+                            qc_retry_armed = True
+                        elif action == "absent":
+                            qc_absent_dropped = True
+                        res = None
         if res:
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))
