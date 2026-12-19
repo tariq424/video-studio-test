@@ -1188,6 +1188,16 @@ def _timed(fn, c, cap, name="rung"):
     return res or (None, "nothing")
 
 
+def _plant_beat_revisit(job, beat_id, rung, why):
+    """Dec 18 ruling part 4: a conveyor rung that did not lock an accepted clip plants one revisit flag and the walk continues."""
+    try:
+        from . import revisit
+        revisit.plant(job, beat_id=beat_id, stage="conveyor", rung=rung,
+                      failure_class=revisit.classify_failure(str(why or "")), reason=str(why or "")[:240])
+    except Exception:
+        pass
+
+
 # ------------------------------------------------------------------ another creator's footage: a short evidence snippet only
 EVIDENCE = ("evidence", "reaction")
 
@@ -1295,6 +1305,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     tmp = _dir(job, "work", bid)
     cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
     tries = []; snippet = None; rest = float(secs)
+    qc_retry_armed = False
+    qc_absent_dropped = False
     for rung in flow_ready_first(chain(cfg, pool_row), job, bid, cfg):
         if stop(): raise RuntimeError("cancelled")
         t0 = time.time()
@@ -1322,6 +1334,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             dt = round(time.time() - t0, 1)
             tries.append({"rung": rung, "ok": bool(snippet), "secs": dt, "why": str(why)[:200]})
             log(f"  {bid}: source: {'snippet' if snippet else 'failed'} ({dt:.0f}s): {why}")
+            if not snippet:
+                _plant_beat_revisit(job, bid, rung, why)
             continue
         c = {"cfg": cfg, "job": job, "v": v, "s": s, "bid": bid, "vo": vo, "shot": shot, "secs": rest, "pool": pool_row,
              "idx": idx, "prev_move": prev.get("move"), "prev_tpl": prev.get("tpl"), "log": log, "tmp": tmp,
@@ -1334,6 +1348,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200],
                       **({"sub": c["meta"]["sub"]} if c.get("meta", {}).get("sub") else {})})
         log(f"  {bid}: {rung}: {'fired' if res else 'failed'} ({dt:.0f}s): {why}")
+        qc_dropped = False
         if res and res != "source" and rung != "source" and cfg.get("frame_check_on", True):
             bad = frame_problem(res, rung, tmp)
             if bad:
@@ -1345,6 +1360,52 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             except Exception as e:
                 log(f"  {bid}: snippet not joined ({str(e)[:80]}); our own picture alone")
                 legal["used"] -= snippet["secs"]
+        if res and str(res).endswith(".mp4"):
+            from . import video_qc
+            if video_qc.enforce_on(cfg):
+                ch = flow_ready_first(chain(cfg, pool_row), job, bid, cfg)
+                more = ch[ch.index(rung) + 1:] if rung in ch else []
+                action, _q = video_qc.gate_beat(cfg, job, bid=bid, clip=res, prompt=shot, vo=vo,
+                                                real=(origin_of(rung, why) == "real"), people=named, rung=rung,
+                                                more_rungs=more, log=log, stop=stop)
+                if action == "allow":
+                    if qc_retry_armed:
+                        try:
+                            from . import revisit
+                            revisit.plant(job, beat_id=bid, stage="video_qc", rung="video_qc", failure_class="deterministic",
+                                          reason="QC soft reject; kept next rung clip")
+                        except Exception:
+                            pass
+                        qc_retry_armed = False
+                elif action == "floor":
+                    tries[-1].update(ok=False, why="video QC REJECT (wrong subject) - floor")
+                    log(f"  {bid}: {rung}: video QC wrong subject; floor")
+                    res = None
+                    break
+                elif action in ("reject_soft", "reject_hard", "absent"):
+                    if action == "absent" and qc_absent_dropped:
+                        log(f"  {bid}: {rung}: video QC absent (already dropped once); keeping clip")
+                    elif action == "reject_soft" and qc_retry_armed:
+                        tries[-1].update(ok=True, why=f"video QC {action} - flagged, continuing")
+                        log(f"  {bid}: {rung}: video QC soft reject on retry; flagged, continuing")
+                        try:
+                            from . import revisit
+                            revisit.plant(job, beat_id=bid, stage="video_qc", rung="video_qc", failure_class="deterministic",
+                                          reason="QC soft reject on retry; flagged and continuing")
+                        except Exception:
+                            pass
+                    else:
+                        tries[-1].update(ok=False, why=f"video QC {action} - next rung")
+                        log(f"  {bid}: {rung}: video QC {action}; next rung")
+                        if action == "reject_soft":
+                            qc_retry_armed = True
+                        elif action == "absent":
+                            qc_absent_dropped = True
+                        res = None
+                        qc_dropped = True
+        if not res and not qc_dropped:
+            flag_why = tries[-1].get("why") if tries else str(why or "")
+            _plant_beat_revisit(job, bid, rung, flag_why)
         if res:
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))
@@ -1587,8 +1648,11 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
             cap = end - time.time()
             if cap < 10: break
             if rung == "stage" and _gpu_taken():   # never wait for the GPU for a backdrop: the web makers need none
-                tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": "GPU held by another job; skipped", "skipped": True})
-                log(f"  {bid} (chart picture): stage: skipped (the GPU is busy elsewhere)"); continue
+                why_skip = "GPU held by another job; skipped"
+                tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": why_skip, "skipped": True})
+                log(f"  {bid} (chart picture): stage: skipped (the GPU is busy elsewhere)")
+                _plant_beat_revisit(job, bid, rung, why_skip)
+                continue
             c["out"] = tmp / f"{rung}.mp4"; c["meta"] = {}; c["deadline"] = end; t0 = time.time()
             res, why = _timed(RUNGS[rung], c, cap, rung)
             tries.append({"rung": rung, "ok": bool(res), "secs": round(time.time() - t0, 1), "why": str(why)[:200],
@@ -1602,6 +1666,9 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
                 if pic.is_file() and near_black(pic):
                     tries[-1].update(ok=False, why="near-black frame"); log(f"  {bid} (chart picture): {rung} gave a near-black frame")
                 pic = None
+                _plant_beat_revisit(job, bid, rung, tries[-1].get("why", why))
+            else:
+                _plant_beat_revisit(job, bid, rung, why)
         if pic:
             v["chart_bg"] = str(pic.relative_to(job)).replace("\\", "/")
             if c.get("named"): v["chart_bg_tag"] = "GENERATED · AI picture"

@@ -13,6 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from studio import conveyor, scene_lib, pipeline, media  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_enforce_video_qc(monkeypatch):
+  from studio import video_qc
+  monkeypatch.setattr(video_qc, "gate_beat", lambda *a, **k: ("allow", {}))
+
+
 def _plan():
     return {"sections": [
         {"id": "s0", "vo": "one two three four five six", "visuals": [
@@ -56,6 +62,7 @@ def test_timed_abandons_a_rung_past_its_cap():
 
 def test_beat_drops_to_next_rung_at_once_and_locks_the_first_that_passes(tmp_path, monkeypatch):
     job = tmp_path; (job / "build").mkdir()
+    (job / "state.json").write_text("{}", encoding="utf-8")
     calls = []
 
     def fail(c): calls.append("koda"); return None, "nothing delivered"
@@ -78,6 +85,8 @@ def test_beat_drops_to_next_rung_at_once_and_locks_the_first_that_passes(tmp_pat
     assert v["stock"] == "build/conveyor/clips/s1_0.mp4" and (job / v["stock"]).is_file()
     assert v["director_rung"] == "conveyor" and "picture" not in v
     assert conveyor.locked(job, v, {"s1_0": rec})
+    rq = json.loads((job / "state.json").read_text(encoding="utf-8")).get("revisit_queue") or []
+    assert [e["rung"] for e in rq if e.get("id") == "s1_0" and e.get("stage") == "conveyor"] == ["koda", "flow"]
 
 
 def test_no_rung_passes_gives_the_card(tmp_path, monkeypatch):
@@ -111,10 +120,11 @@ def test_vision_check_rejects_and_accepts(tmp_path, monkeypatch):
                     '{"score": 3, "mostly_text": true, "seen": "a headline"}', '{"score": 1, "seen": "a mill"}'])
     monkeypatch.setattr(conveyor, "_vision", lambda *a: next(answers))
     dl = time.time() + 60
-    assert conveyor.check({}, img, "a factory", "factory floor", dl)[0] is False
-    assert conveyor.check({}, img, "a factory", "factory floor", dl)[0] is True
-    assert conveyor.check({}, img, "a factory", "factory floor", dl)[0] is False
-    assert conveyor.check({}, img, "a factory", "factory floor", dl, strict=False)[0] is True   # similar stock: related is enough
+    cfg = {"judge_cache_off": True}
+    assert conveyor.check(cfg, img, "a factory", "factory floor", dl)[0] is False
+    assert conveyor.check(cfg, img, "a factory", "factory floor", dl)[0] is True
+    assert conveyor.check(cfg, img, "a factory", "factory floor", dl)[0] is False
+    assert conveyor.check(cfg, img, "a factory", "factory floor", dl, strict=False)[0] is True   # similar stock: related is enough
 
 
 def test_vision_outage_never_stops_the_belt(tmp_path, monkeypatch):
@@ -328,22 +338,24 @@ _vision_says.prompts = []
 
 def test_specific_subject_must_be_shown(tmp_path, monkeypatch):
     img = tmp_path / "f.jpg"; img.write_bytes(b"x"); dl = time.time() + 60
+    cfg = {"judge_cache_off": True}
     _vision_says(monkeypatch, '{"score": 3, "subject_shown": false, "seen": "a snowy mountain"}')
-    ok, why = conveyor.check({}, img, "Mount Fuji at dawn", "x", dl, subject="Mount Fuji")
+    ok, why = conveyor.check(cfg, img, "Mount Fuji at dawn", "x", dl, subject="Mount Fuji")
     assert not ok and "Mount Fuji" in why and "Mount Fuji" in _vision_says.prompts[-1]
     _vision_says(monkeypatch, '{"score": 2, "subject_shown": true, "seen": "Mount Fuji"}')
     meta = {}
-    assert conveyor.check({}, img, "Mount Fuji at dawn", "x", dl, subject="Mount Fuji", meta=meta)[0] and meta["score"] == 2
+    assert conveyor.check(cfg, img, "Mount Fuji at dawn", "x", dl, subject="Mount Fuji", meta=meta)[0] and meta["score"] == 2
 
 
 def test_made_beat_stock_needs_the_line_itself(tmp_path, monkeypatch):
     img = tmp_path / "f.jpg"; img.write_bytes(b"x"); dl = time.time() + 60
+    cfg = {"judge_cache_off": True}
     _vision_says(monkeypatch, '{"score": 1, "seen": "a person typing on a laptop"}')
-    c = {"pool": {"look": "made"}, "cfg": {}}   # Grok spec 12-16: 2 of 3 is enough (was 3); a mood-only 1 still fails
-    assert conveyor.check({}, img, "the editor runs offline", "x", dl, **conveyor._real_media(c))[0] is False
+    c = {"pool": {"look": "made"}, "cfg": cfg}   # Grok spec 12-16: 2 of 3 is enough (was 3); a mood-only 1 still fails
+    assert conveyor.check(cfg, img, "the editor runs offline", "x", dl, **conveyor._real_media(c))[0] is False
     _vision_says(monkeypatch, '{"score": 2, "seen": "a person typing on a laptop"}')
-    assert conveyor.check({}, img, "the editor runs offline", "x", dl, **conveyor._real_media(c))[0] is True
-    assert conveyor.check({}, img, "the editor runs offline", "x", dl)[0] is True   # a made picture: the right kind is enough
+    assert conveyor.check(cfg, img, "the editor runs offline", "x", dl, **conveyor._real_media(c))[0] is True
+    assert conveyor.check(cfg, img, "the editor runs offline", "x", dl)[0] is True   # a made picture: the right kind is enough
 
 
 def test_specific_beats_walk_first_and_report_coherence(tmp_path, monkeypatch):

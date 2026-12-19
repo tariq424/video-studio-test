@@ -1307,9 +1307,9 @@ class Studio:
         except Exception as e:
             if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
             log(f"Smoke test skipped ({type(e).__name__}: {str(e)[:200]})")
-        try:   # owner 2026-12-16 ("yes go"): Koda checks our final clips with ChatGPT - shadow first, in the background, never waited for
+        try:   # owner 2026-12-16: Koda checks clips; 2026-12-18: enforce gates in conveyor; shadow only when configured
             from . import video_qc
-            if video_qc.mode_of(cfg) != "off" and not stop():
+            if video_qc.mode_of(cfg) == "shadow" and not stop():
                 video_qc.start(cfg, j.dir, log, flagged=[b for v in (j.state.get("smoke_open") or {}).values() for b in v])
         except Exception as e:
             log(f"Video QC not started ({type(e).__name__}: {str(e)[:120]})")
