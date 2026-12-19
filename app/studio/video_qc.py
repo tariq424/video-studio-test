@@ -363,7 +363,13 @@ def gate_beat(cfg, job, *, bid, clip, prompt, vo, real, people, rung, more_rungs
     try:
         shutil.copyfile(clip, copy)
     except OSError as e:
-        return "absent", {"verdict": None, "reason": f"clip not copied ({e})"}
+        msg = f"clip not copied ({e})"
+        try:
+            from . import revisit
+            revisit.plant(job, beat_id=bid, stage="video_qc", rung="video_qc", failure_class="service_absent", reason=msg)
+        except Exception:
+            pass
+        return "absent", {"verdict": None, "reason": msg}
     item["clip"] = str(copy)
     v, why, secs, tried, acct = ask_accounts(cfg, f"qc_{job.name}_{bid}", item, timeout_s, stop, asker=asker,
                                              pending=pending, sleep=sleep)

@@ -62,6 +62,7 @@ def test_timed_abandons_a_rung_past_its_cap():
 
 def test_beat_drops_to_next_rung_at_once_and_locks_the_first_that_passes(tmp_path, monkeypatch):
     job = tmp_path; (job / "build").mkdir()
+    (job / "state.json").write_text("{}", encoding="utf-8")
     calls = []
 
     def fail(c): calls.append("koda"); return None, "nothing delivered"
@@ -84,6 +85,8 @@ def test_beat_drops_to_next_rung_at_once_and_locks_the_first_that_passes(tmp_pat
     assert v["stock"] == "build/conveyor/clips/s1_0.mp4" and (job / v["stock"]).is_file()
     assert v["director_rung"] == "conveyor" and "picture" not in v
     assert conveyor.locked(job, v, {"s1_0": rec})
+    rq = json.loads((job / "state.json").read_text(encoding="utf-8")).get("revisit_queue") or []
+    assert [e["rung"] for e in rq if e.get("id") == "s1_0" and e.get("stage") == "conveyor"] == ["koda", "flow"]
 
 
 def test_no_rung_passes_gives_the_card(tmp_path, monkeypatch):

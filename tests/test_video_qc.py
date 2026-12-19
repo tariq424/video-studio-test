@@ -205,6 +205,22 @@ def test_finished_run_leaves_no_queue_file(tmp_path):
     assert not (job / "build" / "video_qc_queue.json").exists()
 
 
+def test_gate_beat_copy_failure_plants_revisit(tmp_path, monkeypatch):
+    job = _job(tmp_path, {"b1": "cloud"})
+    clip = job / "build" / "conveyor" / "clips" / "b1.mp4"
+
+    def boom(a, b):
+        raise OSError(13, "permission denied")
+
+    monkeypatch.setattr(vq.shutil, "copyfile", boom)
+    act, rec = vq.gate_beat({"video_qc_mode": "enforce"}, job, bid="b1", clip=clip, prompt="harbour", vo="harbour",
+                            real=True, people=(), rung="stock", more_rungs=["cloud"], log=lambda *_: None,
+                            asker=lambda *a: ("PASS", "ok", 1.0), pending=lambda: [])
+    assert act == "absent" and "clip not copied" in rec["reason"]
+    rq = json.loads((job / "state.json").read_text(encoding="utf-8")).get("revisit_queue") or []
+    assert any(e.get("id") == "b1" and e.get("rung") == "video_qc" and e.get("class") == "service_absent" for e in rq)
+
+
 def test_gate_beat_pass_and_reject_soft(tmp_path):
     job = _job(tmp_path, {"b1": "cloud"})
     clip = job / "build" / "conveyor" / "clips" / "b1.mp4"
