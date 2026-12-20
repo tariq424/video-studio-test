@@ -58,7 +58,7 @@ def test_preflight_wangp_installed_not_running_not_disabled(tmp_path, monkeypatc
 def test_manifest_before_assemble_splice_only(tmp_path, monkeypatch):
     job = _job(tmp_path)
     plan = json.loads((job / "plan.json").read_text(encoding="utf-8"))
-    cfg = {"video_qc_mode": "enforce", "music_on": False, "music_long": False, "flow_late_upgrade": False}
+    cfg = {"video_qc_mode": "enforce", "music_on": False, "music_long": False, "flow_late_upgrade": False, "broll_acceptance": False}   # placeholder files; acceptance has its own test
     vq.save_store(job, {"records": [{"bid": "s0_0", "verdict": "PASS", "account": "primary", "reason": "ok"}]})
     pm.finish_planning(cfg, job, plan, "seed1", lambda *_: None, save_plan=lambda p: (job / "plan.json").write_text(json.dumps(p), encoding="utf-8"))
     man = json.loads((job / "build" / "asset_manifest.json").read_text(encoding="utf-8"))

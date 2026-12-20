@@ -172,6 +172,37 @@ def _beat_ready(job, v, cstate):
     return bool(files) and all((job / f).is_file() for f in files)
 
 
+_VID = (".mp4", ".mov", ".webm", ".mkv")
+_IMG = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def accept_media(path, slot=None, *, min_luma=8.0, min_frac=0.5):
+    """Phase B (2026-12-19) B-roll acceptance: the landed file decodes, is not black, and a clip covers at least half its slot
+    (the assembler loops/holds the rest). -> (ok, why). Missing tools never fail a beat (ok, 'unchecked')."""
+    import subprocess
+    p = Path(path)
+    try:
+        if not p.is_file() or p.stat().st_size < 1024: return False, "file missing or empty"
+        from . import media, ffsplice
+        ext = p.suffix.lower()
+        if ext in _VID:
+            o = subprocess.run([media._bin("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)],
+                               capture_output=True, text=True, timeout=60).stdout.strip()
+            try: d = float(o)
+            except ValueError: return False, "clip does not decode"
+            if slot and d < float(slot) * min_frac: return False, f"clip {d:.1f}s for a {float(slot):.1f}s slot"
+            idx = max(0, int(d * 15))   # middle frame at 30 fps
+        elif ext in _IMG: idx = 0
+        else: return True, "unchecked type"
+        fr = ffsplice.frame_rgb(p, idx)
+        if fr is None: fr = ffsplice.frame_rgb(p, 0)
+        if fr is None: return False, "no frame decodes"
+        if float(fr.mean()) < min_luma: return False, f"black frame (mean {float(fr.mean()):.1f})"
+        return True, "ok"
+    except Exception as e:
+        return True, f"unchecked ({type(e).__name__})"
+
+
 def _beat_path(job, v, cstate):
     if v.get("stock"):
         return v["stock"]
@@ -215,6 +246,17 @@ def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
             path = _beat_path(job, v, cstate)
             rung = v.get("conveyor_rung") or v.get("director_rung") or (cstate.get(bid) or {}).get("rung") or ""
             ready = _beat_ready(job, v, cstate)
+            acc = None
+            if ready and path and cfg.get("broll_acceptance", True) and (cstate.get(bid) or {}).get("rung") != "card":
+                ok_, why_ = accept_media(job / path, (cstate.get(bid) or {}).get("slot"))
+                acc = why_
+                if not ok_:
+                    ready = False
+                    log(f"  {bid}: B-roll not accepted ({why_})")
+                    try:
+                        from . import revisit
+                        revisit.plant(job, beat_id=bid, stage="assemble", rung=rung or "?", failure_class="broll_rejected", reason=why_)
+                    except Exception: pass
             qv, acct, fl = _qc_fields(job, qrec, cfg, bid, flagged)
             if (cstate.get(bid) or {}).get("rung") == "card":
                 qv = qv if qv not in ("", "PENDING", "OFF") else "FLOOR"
@@ -227,6 +269,7 @@ def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
                 "qc_account": acct,
                 "flagged": fl,
                 "ready": ready,
+                "accept": acc,
             })
     assets = {
         "voice": (job / "voice" / "full.wav").is_file() or any((job / "voice" / f"{s['id']}.wav").is_file()
