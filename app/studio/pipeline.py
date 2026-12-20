@@ -9,7 +9,8 @@ STAGES = ["transcript", "script", "short_script", "review", "short_stock", "shor
 LONG = {"script", "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"}
 SHORT = {"short_script", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render"}
 POST_STAGES = [("smoke", "smoke test", 900), ("smoke_repair", "smoke repair (re-splice flagged beats)", 1500),
-               ("video_qc", "video QC (Koda)", 180), ("gemini", "final judge", 900), ("qc", "frame QC", 1800)]
+               ("video_qc", "video QC (Koda)", 180), ("mismatch", "picture vs narration check", 900), ("gemini", "final judge", 900),
+               ("qc", "frame QC", 1800)]
 
 
 class PostStage:
@@ -1367,7 +1368,12 @@ class Studio:
             if video_qc.mode_of(cfg) == "shadow" and not stop():
                 video_qc.start(cfg, j.dir, log, flagged=[b for v in (j.state.get("smoke_open") or {}).values() for b in v])
             else: log("  (enforce mode: clips were judged in the conveyor)")
-        _gem = PostStage(j, "gemini", log, stop, cfg, 4, _npost)
+        if cfg.get("mismatch_qc_on", True) and not stop():
+            with PostStage(j, "mismatch", log, stop, cfg, 4, _npost) as _mm:   # Phase B: picture vs what is said, finished video
+                if not gpu_held: gpu_lock.acquire(desc=f"job:{jid}:mismatch"); gpu_held = True
+                from . import mismatch_qc
+                mismatch_qc.run(cfg, j.dir, log, _mm.stop)
+        _gem = PostStage(j, "gemini", log, stop, cfg, 5, _npost)
         if cfg.get("gemini_judge_on", True) and not stop():
           with _gem:
             # owner 2026-12-05: "once the video is done ... Gemini ... ask about issues like narration mismatch, judder and other
@@ -1392,7 +1398,7 @@ class Studio:
         if cfg.get("qc_on", False) and not gpu_held:   # frame QC uses the GPU (vision model): keep/take the lock (Claude)
             gpu_lock.acquire(desc=f"job:{jid}:qc"); gpu_held = True
         if cfg.get("qc_on", False):
-          with PostStage(j, "qc", log, stop, cfg, 5, _npost) as _qcs:   # (off until calibrated: the first run flagged most news frames) owner, 2026-10-24: frame QC on every video (fingers, smudges, sideways, blur, giant faces)
+          with PostStage(j, "qc", log, stop, cfg, 6, _npost) as _qcs:   # (off until calibrated: the first run flagged most news frames) owner, 2026-10-24: frame QC on every video (fingers, smudges, sideways, blur, giant faces)
             try:
                 from . import qc
                 if qc.available(cfg):
