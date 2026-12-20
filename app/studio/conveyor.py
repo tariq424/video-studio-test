@@ -885,7 +885,7 @@ def _r_koda(c):
     if kv == "REJECT": return None, f"Koda rejected her own clip: {str(res.get('reason') or '')[:100]}"
     still = still_clip(c["cfg"], src)
     if still: return None, f"Koda clip rejected: {still}"
-    if c["cfg"].get("koda_spot_check", True):
+    if c["cfg"].get("koda_spot_check", False):
         # Tariq 2026-12-20: a lenient spot-check of her clip - only a TOTALLY wrong subject (nothing of the line) or a watermark
         # (Coverr+ etc.) is refused; a near miss stays hers to judge
         try:
@@ -1759,6 +1759,12 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     if snippet: legal["used"] -= snippet["secs"]   # the card alone; the snippet is not shown
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
     log(f"  {bid}: card (no rung passed in {time.time() - t_b:.0f}s)")
+    try:   # ABSTRACT-MEDIA-DELIVERY: a floor is never silent - flagged; the beat's Koda media ask (stock_exchange.note) collects it later
+        from . import revisit as _rv
+        _rv.plant(job, beat_id=bid, stage="conveyor", rung="card", failure_class="floor_awaiting_koda_media",
+                  reason="no local rung passed its checks; headline card until Koda delivers finished media")
+    except Exception:
+        pass
     rec = {"rung": "card", "file": None, "why": "no rung passed", "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
            "look": look_of(pool_row), "fit": None}
     if gave:   # owner 2026-12-14: a GPU rung was skipped because another job held the GPU - walk this beat again once it is free
@@ -2111,7 +2117,9 @@ def qc_come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep
         if rej in ("stock", "koda"): drop |= {"stock", "koda", "stock_similar"}   # a wrong real clip: shoot our own instead
         ch = [x for x in chain(cfg, pool.get(v["id"]) or {}) if x not in drop]
         log(f"  {v['id']}: QC REJECTED its {rej} clip - walking again without {', '.join(sorted(drop))} (shoot our own)")
-        rec = beat(dict(cfg, conveyor_rungs=ch), job, plan, s, v, round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2),
+        # 2026-12-20 (job 20261220_122552): the re-walked picture was gated under the SAME qc_ id and read Koda's OLD reject as
+        # its verdict - 9 beats fell to cards unseen. A re-walked beat is never sent through the QC ferry again.
+        rec = beat(dict(cfg, conveyor_rungs=ch, koda_qc_ferry=False), job, plan, s, v, round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2),
                    pool.get(v["id"]) or {}, idx, {}, log, stop, named, None, allow_pend=False)
         rec.update(qc_rewalk=True, qc_rejected_rung=rej)
         state[v["id"]] = rec; _write(sf, state); n += 1

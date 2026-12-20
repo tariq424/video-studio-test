@@ -42,6 +42,10 @@ _QUEUE = {}
 
 
 def mode_of(cfg):
+    # Tariq 2026-12-20 (ABSTRACT-MEDIA-DELIVERY): no QC ferry - the pipeline never sends its own candidates to Koda for a
+    # verdict (no qc_* asks, no frame ferry). Koda QCs what she delivers herself. koda_qc_ferry (default false in config)
+    # turns the old exchange path back on only on purpose.
+    if not (cfg or {}).get("koda_qc_ferry", True): return "off"
     m = str((cfg or {}).get("video_qc_mode") or "enforce").strip().lower()
     return m if m in MODES else "off"
 

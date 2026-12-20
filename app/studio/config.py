@@ -171,6 +171,8 @@ DEFAULTS = {
     "video_qc_timeout_s": 720,   # shadow: same as the Factory (Koda's first live check ~9.5 min)
     "video_qc_enforce_timeout_s": 30,   # Tariq 2026-12-20: wait briefly, then PENDING (collected before assembly), never a disable
     "video_qc_never_disable": True,
+    "koda_qc_ferry": False,   # Tariq 2026-12-20 ABSTRACT-MEDIA-DELIVERY: no qc_* asks for our own candidates; Koda QCs her own deliveries
+    "koda_spot_check": False,   # her delivered media is used on HER verdict (only deterministic checks: frozen / broken)
     "koda_stock_max": None,   # 2026-12-16: Koda stock asks - no cap (owner: only image generation is limited)
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures
