@@ -105,28 +105,36 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
         revisit.plant(job, stage="preflight", rung="koda_qc", failure_class="qc_offline", reason=str(awhy)[:200])
     guard = rung_guard.for_job(job)
     from . import wangp
-    if not wangp.installed(cfg):
-        wok, wwhy = False, "not installed"
-    elif wangp.is_down() and not cfg.get("wangp_on_demand", True):
-        wok, wwhy = False, wangp.UNREACHABLE
-    else:
-        wok, wwhy = wangp.quick_available(cfg)
-        if not wok and cfg.get("wangp_on_demand", True) and wangp.installed(cfg):
-            wok, wwhy = True, "on-demand (not running)"
+    try:   # each check on its own: one broken probe never skips the source / QC checks below (job 20261220_093402)
+        if not wangp.installed(cfg):
+            wok, wwhy = False, "not installed"
+        elif wangp.is_down() and not cfg.get("wangp_on_demand", True):
+            wok, wwhy = False, wangp.UNREACHABLE
+        else:
+            wok, wwhy = wangp.quick_available(cfg)
+            if not wok and cfg.get("wangp_on_demand", True) and wangp.installed(cfg):
+                wok, wwhy = True, "on-demand (not running)"
+    except Exception as e:
+        wok, wwhy = False, f"probe error ({type(e).__name__}: {str(e)[:100]})"
+        log(f"  preflight: WanGP check failed ({wwhy}); continuing with the other checks")
     pf["services"]["wangp"] = {"ok": wok, "reason": wwhy}
     if not wok:
         _disable_rung(guard, "wangp", wwhy, log)
         revisit.plant(job, stage="preflight", rung="wangp", failure_class="service_absent", reason=wwhy)
         pf["disabled_rungs"].append("wangp")
     from . import flow_batch as fb
-    on, fwhy = fb.enabled(cfg)
+    try: on, fwhy = fb.enabled(cfg)
+    except Exception as e:
+        on, fwhy = False, f"check error ({type(e).__name__}: {str(e)[:100]})"
+        log(f"  preflight: Flow check failed ({fwhy}); continuing with the other checks")
     pf["services"]["flow_batch"] = {"ok": on, "reason": fwhy}
     if cfg.get("flow_batch_on", True) and not on:
         _disable_rung(guard, "flow", fwhy or "flow batch unavailable", log)
         revisit.plant(job, stage="preflight", rung="flow", failure_class="service_absent", reason=fwhy or "flow absent")
         pf["disabled_rungs"].append("flow")
     from . import source_visuals
-    s_ok, s_why = source_visuals.availability(job)
+    try: s_ok, s_why = source_visuals.availability(job)
+    except Exception as e: s_ok, s_why = True, f"not checked ({type(e).__name__}: {str(e)[:100]})"
     pf["services"]["source"] = {"ok": s_ok, "reason": s_why}
     if not s_ok:
         log(f"  RUNG OFF: source -> {s_why} (source excerpts will be 0 for this job by design, not by failure)")

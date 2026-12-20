@@ -143,6 +143,15 @@ def release(log=print, why="generation finished"):
     return True
 
 
+def urls(cfg):
+    """Every MCP URL WanGP may answer on, best first (the setting, Pinokio's log, the defaults). quick_available probes them;
+    it called this name since b9d60ab while it did not exist - the planning preflight died on a NameError (job 20261220_093402)."""
+    out = []
+    for u in ([cfg["wangp_mcp"]] if cfg.get("wangp_mcp") else []) + _from_pinokio_log(cfg) + ["http://127.0.0.1:8000/mcp", "http://127.0.0.1:42004/mcp/"]:
+        if u not in out: out.append(u)
+    return out
+
+
 def find_url(cfg, fresh=False):
     """Return a WanGP MCP URL that answers, or the best guess if none does."""
     if not fresh and _found["url"] and time.time() - _found["t"] < 30: return _found["url"]

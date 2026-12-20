@@ -184,3 +184,19 @@ def test_stock_breaker_ignores_fit_rejections(tmp_path, monkeypatch):
     for _ in range(5):
         out, why = conveyor._r_stock(dict(c))
     assert "stock off" not in why and conveyor._STOCK_MISSES.get(str(tmp_path), 0) == 0
+
+
+def test_preflight_runs_every_check_even_if_one_probe_breaks(tmp_path, monkeypatch):
+    """Job 20261220_093402: wangp.quick_available called a missing urls() -> NameError killed the whole preflight."""
+    from studio import wangp, flow_batch, rung_guard, revisit
+    assert wangp.urls({"wangp_mcp": "http://x/mcp"})[0] == "http://x/mcp"
+    monkeypatch.setattr(wangp, "installed", lambda cfg: True)
+    monkeypatch.setattr(wangp, "quick_available", lambda cfg: (_ for _ in ()).throw(NameError("urls")))
+    monkeypatch.setattr(flow_batch, "enabled", lambda cfg: (True, ""))
+    monkeypatch.setattr(vq, "route_preflight", lambda cfg, job, log=print: {"ok": True, "why": "answering"})
+    job = tmp_path / "j"; (job / "build").mkdir(parents=True); (job / "state.json").write_text("{}", encoding="utf-8")
+    (job / "src").mkdir(); (job / "src" / "meta.json").write_text(json.dumps({"source_kind": "text"}), encoding="utf-8")
+    logs = []
+    pf = pm.preflight_services({"video_qc_mode": "enforce"}, job, logs.append, mode="short")
+    assert pf["services"]["source"]["ok"] is False and pf["qc_accounts"]["koda"]["ok"] is True
+    assert any("WanGP check failed" in m for m in logs) and any("RUNG OFF: source" in m for m in logs)
