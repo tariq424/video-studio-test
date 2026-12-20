@@ -373,6 +373,20 @@ def job_rungs(jid):
     except Exception as e: return jsonify(error=str(e)[:300], kind=None, beats=[])
     return jsonify(kind=out.get("kind"), beats=[{k: b.get(k) for k in ("id", "start", "dur", "label", "rungs")} for b in out.get("beats", [])])
 
+@app.get("/api/jobs/<jid>/provenance")
+def job_provenance(jid):
+    """Read-only (Tariq 2026-12-19): each beat's exact rung / provider / licence (build/provenance_trace.json), the per-rung
+    yield (build/rung_yield.json) and the planning preflight (build/rung_preflight.json)."""
+    import json as _json
+    from studio import rung_yield
+    j = studio.job(jid); b = j.dir / "build"
+    def rd(p):
+        try: return _json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError): return {}
+    beats = [dict(v, id=k) for k, v in rd(b / "provenance_trace.json").items() if isinstance(v, dict)]
+    return jsonify(beats=beats, yield_=rung_yield.read(j.dir), preflight=rd(b / "rung_preflight.json"),
+                   crash_flag=j.state.get("crash_flag"), stall_warn=j.state.get("stall_warn"))
+
 def _editor_ns():
     return None if VS_PORT == 42020 else str(VS_PORT)
 

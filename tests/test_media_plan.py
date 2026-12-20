@@ -12,7 +12,9 @@ def test_rules_send_animatable_beats_away_from_stock():
     assert mp.rule("The plane suddenly dropped 3,000 feet over the Gulf") == "animate"     # trajectory / figures
     assert mp.rule("The germ spreads from one cell to the next") == "animate"              # spread
     assert mp.rule("Nvidia's share of the market rose 40 percent") == "animate"            # chart
-    assert mp.rule("A container ship waits in a harbor at night") == "ai"              # Flow batch does scenery
+    # Tariq 2026-12-19: stock first wherever moving footage fits; the old scenery-to-Flow default only with stock_first off
+    assert mp.rule("A container ship waits in a harbor at night") == "stock"
+    assert mp.rule("A container ship waits in a harbor at night", stock_first=False) == "ai"
     assert mp.rule("Crowds of protesters march on the capitol") == "stock"               # real people, news
     assert mp.rule("Traders shout on the trading floor", named=True) == "stock"         # a known person: real free footage
     assert mp.rule("A man coughs into his elbow on a crowded train") == "stock"         # owner's example: a person coughing
@@ -28,9 +30,11 @@ def test_model_stock_pick_without_people_or_news_goes_to_flow(monkeypatch):
                               {"id": "l:p2", "use": "stock", "query": "man coughing on a train"}]}
     import studio.llm
     monkeypatch.setattr(studio.llm, "LLM", FakeLLM)
-    j = mp.judge({}, [{"id": i, "kind": "long", "vo": "x", "shot": "", "queries": [], "source": False} for i in ("p1", "p2")],
-                 lambda m: None)
+    beats = [{"id": i, "kind": "long", "vo": "x", "shot": "", "queries": [], "source": False} for i in ("p1", "p2")]
+    j = mp.judge({"stock_first": False}, beats, lambda m: None)   # the old rule, switch off
     assert j[("long", "p1")]["use"] == "ai" and j[("long", "p2")]["use"] == "stock"
+    j = mp.judge({}, beats, lambda m: None)   # Tariq 2026-12-19: stock-first keeps the scenery pick on stock
+    assert j[("long", "p1")]["use"] == "stock" and j[("long", "p2")]["use"] == "stock"
 
 
 def test_order_puts_stock_on_top_or_removes_it():

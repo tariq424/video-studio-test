@@ -258,10 +258,13 @@ def _rung_stock(ctx):
     for q in qs:
         cands += footage.pexels(q, orient, log, want) + footage.pixabay(q, orient, log, want)
     tried, goods, have = 0, [], 0.0   # owner, 2026-11-07: several clips cover a long span (one clip froze for 26 s on a hook)
+    # Tariq 2026-12-19 (Dec 17 lost 241 candidates here): title/tags are only an ORDER, not a reject - on-subject titles are
+    # judged first, the rest still get the vision check if the on-subject ones run out
+    on = [footage.on_subject(c, qs, narration=vo) for c in cands]
+    cands = [c for c, o in zip(cands, on) if o] + [c for c, o in zip(cands, on) if not o]
+    if on and not any(on): _log(log, f"    stock: no title/tags share terms with the beat; judging by the picture instead")
     for c in cands:
         if tried >= 6 or have >= ctx["need"] - 0.3: break
-        if not footage.on_subject(c, qs, narration=vo):
-            _log(log, f"    stock {c['id']}: title/tags share no terms with the beat"); continue
         why_t = footage.title_contradicts(cfg, c.get("desc", ""), vo, story=vo)
         if why_t: _log(log, f"    stock {c['id']}: title contradicts the story ({why_t})"); continue
         tried += 1

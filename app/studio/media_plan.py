@@ -30,17 +30,17 @@ AI_RUNGS = ("asset_bible", "flow_batch", "ai_image", "grok", "imagebot", "meta_c
             "marble", "local_i2v_own_frame", "wangp")
 ANIM_RUNGS = ("physics_react", "blender", "threejs", "motion", "hyperframes", "studio3d", "physics", "unreal")
 
-SYSTEM = """You plan the pictures of a narrated video, beat by beat, BEFORE anything is rendered. Most pictures are made in ONE
-batch by an image/video generator (Google Flow), so a stock search is only worth it where real footage clearly beats a
-generated picture. For every beat choose ONE use:
-- "ai" (the DEFAULT, most beats): a generated picture from the batch - places, buildings, rooms, offices, devices, screens,
-  objects, landscapes, ships, factories, a data center humming, an anonymous person typing at a computer, symbolic or
-  imagined images, the story's own setting. (Stock stays their backup if the picture fails.)
-- "stock": ONLY when real footage is clearly better: real unnamed PEOPLE doing real things (crowds, protests, workers,
-  traders on a floor, commuters, a press pack) or a person's small bodily action or emotion close up (coughing, sneezing,
-  crying, laughing, hugging, a tired face) - generated people look fake there, NEWS-type real events (rallies, disasters, police or military operations,
-  hearings, launches), or real-world motion hard to generate convincingly (sports, storms, traffic, fire, water).
-  Give "query": 3-8 plain words a person would type into a stock site (no style words, no names of real people, no logos).
+SYSTEM = """You plan the pictures of a narrated video, beat by beat, BEFORE anything is rendered. Real moving footage is the
+first choice (Tariq, 2026-12-19: stock video first; an AI still only where stock does not fit). For every beat choose ONE use:
+- "stock" (the DEFAULT, most beats): any beat that real moving footage could show - places, buildings, rooms, offices,
+  devices, screens, objects, landscapes, animals, ships, factories, vehicles, weather, water, real people doing real things,
+  news-type events, a person's small action or emotion. Licence-free footage from ANY source counts (the licence is
+  checked, not the site); licensed footage of real people is fine.
+  Give "query": 2-5 plain SUBJECT words a person would type into a stock site ("mule mountain trail", "empty congress
+  chamber") - the subject, not a cinematic shot description: no camera words, no style or mood words, no logos.
+- "ai": ONLY where stock will not have it: an imagined or symbolic image, a specific invented scene, something never
+  filmed (history before film, the inside of a body, the future), or a picture that must show an exact detail of THIS
+  story that generic footage cannot. (Stock stays its backup if the picture fails.)
 - "animate": the point is a process, a quantity or a movement an animation explains better than footage: figures, charts,
   comparisons, maps, routes, timelines, trajectories (a plane suddenly dropping), physics (forces, collisions, falling),
   spread or growth (a germ spreading, a market spreading), a mechanism (how a chip or a weapon works).
@@ -80,12 +80,21 @@ def needs_real(text):
     return bool(STOCK_WORDS.search(text or "") or PEOPLE.search(text or ""))
 
 
-def rule(vo, shot="", named=False):
-    """The answer without the model: animate on the hard signals; stock only for real people / news / hard-to-generate
-    motion with no named person; everything else is a Flow-batch picture (ai)."""
+def rule(vo, shot="", named=False, stock_first=True):
+    """The answer without the model: animate on the hard signals; otherwise stock (Tariq 2026-12-19: stock video first) -
+    with stock_first off, the older rule: stock only for real people / news / hard-to-generate motion, else ai."""
     if hard(vo, shot): return "animate"
-    if named: return "stock"   # owner 2026-12-10: a known person shown -> real free footage of them (a person request)
+    if named or stock_first: return "stock"   # owner 2026-12-10: a known person shown -> real free footage of them
     return "stock" if STOCK_WORDS.search(f"{vo or ''} {shot or ''}") else "ai"
+
+
+def subject_query(q, words=5):
+    """A stock query is the subject in a few plain words, never a cinematic description (the fit gate's main reject)."""
+    from . import stock_exchange
+    q = stock_exchange.compact(q or "")
+    q = re.sub(r"\b(cinematic|shot|footage|video|clip|close[- ]?up|wide|aerial|drone|slow motion|4k|hd|golden hour|moody|"
+               r"dramatic|establishing|tracking|low angle|high angle|bokeh|shallow depth of field)\b", " ", q, flags=re.I)
+    return " ".join(q.split()[:words])
 
 
 _NOT_NAME = re.compile(r"^(the|a|an|but|and|or|so|if|when|then|even|our|his|her|their|this|that|these|those|host|mr|mrs|ms|"
@@ -196,7 +205,8 @@ def judge(cfg, beats, log=print):
         if b["source"]:
             out[key] = {"use": "source", "why": "the plan's source moment", "by": "plan"}; continue
         m = got.get(key) or {}
-        use, by = (str(m.get("use")), "model") if m else (rule(b["vo"], b["shot"], _named(b["vo"])), "rules")
+        stock_first = bool((cfg or {}).get("stock_first", True))
+        use, by = (str(m.get("use")), "model") if m else (rule(b["vo"], b["shot"], _named(b["vo"]), stock_first), "rules")
         if hard(b["vo"], b["shot"]) and use != "animate":
             use, by = "animate", "rules (figures / physics / process)"   # the hard signals always win
         # owner 2026-12-10: "for known persons especially use stock requests ... we DO want real person provided it is in
@@ -208,12 +218,12 @@ def judge(cfg, beats, log=print):
             use = "stock"
         else:
             person = ""
-        q = stock_exchange.compact(str(m.get("query") or "")) if use == "stock" else ""
+        q = subject_query(str(m.get("query") or "")) if use == "stock" else ""
         if use == "stock" and not q:
-            q = stock_exchange.compact(b["queries"][0] if b["queries"] else b["shot"]) or stock_exchange.compact(b["vo"])
+            q = subject_query(b["queries"][0] if b["queries"] else b["shot"]) or subject_query(b["vo"])
         if person and person.split()[-1].lower() not in q.lower():
             q = f"{person} {stock_exchange.compact(b['vo'])}".strip()   # the person in the line's own context
-        if use == "stock" and not person and not needs_real(f"{q} {b['shot']}"):   # a place / object: the Flow batch makes it
+        if use == "stock" and not person and not stock_first and not needs_real(f"{q} {b['shot']}"):   # older rule (stock_first off)
             use, q, by = "ai", "", by + "; no people / news / hard motion -> Flow"
         out[key] = {"use": use, "query": q, "why": str(m.get("why") or "")[:120], "by": by}
         if person: out[key]["person"] = person
@@ -400,6 +410,7 @@ def plan(cfg, job, log=print):
     dedupe_shots(job, log)
     beats = beats_of(job)
     if not beats: return {}
+    source_preflight(cfg, job, beats, log)
     j = judge(cfg, beats, log)
     people_pass(cfg, job, beats, j, log)
     mp = {"long": {}, "short": {}}
@@ -411,6 +422,66 @@ def plan(cfg, job, log=print):
         c = Counter(e["use"] for e in mp[kind].values())
         if c: log(f"Media plan ({'Short' if kind == 'short' else 'explainer'}): " + ", ".join(f"{n} {u}" for u, n in c.most_common()))
     return mp
+
+
+PREFLIGHT = "rung_preflight.json"
+
+
+def source_preflight(cfg, job, beats=None, log=print):
+    """Tariq 2026-12-19 (Dec 15-19: the source rung landed 0 of 32 with no word why): decide at planning whether the source
+    rung can land anything, and say so - "RUNG OFF at planning: source (reason)" - never a silent zero at render time.
+    Writes build/rung_preflight.json {"source": {"on", "planned", "beats", "reason"}} and plants a revisit flag when off."""
+    job = Path(job)
+    beats = beats if beats is not None else beats_of(job)
+    try: meta = json.loads((job / "src" / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError): meta = {}
+    planned = sum(1 for b in beats if b.get("source"))
+    try:
+        from . import source_visuals as sv
+        own = sv.own(job); budget = sv.max_uses(dict(cfg or {}, **({"_own_footage": True} if own else {})), job=job)
+    except Exception:
+        own, budget = False, 1
+    reason = ""
+    if not (cfg or {}).get("source_visuals", True): reason = "source_visuals is off in settings"
+    elif not own and not str(meta.get("webpage_url") or meta.get("url") or "").strip() and not any((job / "src").glob("*.mp4")):
+        reason = "this job has no source video (topic/text job)"
+    elif not budget: reason = "source excerpt budget is 0"
+    elif not planned:
+        held = 0
+        for p in ("plan.json",):
+            try:
+                for s in json.loads((job / p).read_text(encoding="utf-8")).get("sections") or []:
+                    held += sum(1 for v in s.get("visuals") or [] if v.get("source_visual")
+                                and not (v.get("director") or {}).get("source_allowed"))
+            except (OSError, ValueError):
+                pass
+        reason = (f"the director kept 0 source moments ({held} cued moments held back by the evidence-only rule)" if held
+                  else "no beat has a source moment cued in the plan")
+    rec = {"on": not reason, "planned": planned, "beats": len(beats), "reason": reason}
+    try:
+        p = job / "build" / PREFLIGHT
+        have = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        have["source"] = rec
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(have, indent=1, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+    if reason:
+        log(f"RUNG OFF at planning: source ({reason}) - its beats go straight to stock; not counted as source failures")
+        try:
+            from . import revisit
+            revisit.plant(job, stage="plan", rung="source", failure_class="rung_off_at_planning", reason=reason)
+        except Exception:
+            pass
+    else:
+        log(f"Source rung on at planning: {planned} of {len(beats)} beats have a source moment")
+    return rec
+
+
+def rung_off(job, rung):
+    """-> the planning preflight's reason the rung is off for this job, or ""."""
+    try: return str((json.loads((Path(job) / "build" / PREFLIGHT).read_text(encoding="utf-8")).get(rung) or {}).get("reason") or "")
+    except (OSError, ValueError): return ""
 
 
 def planned_use(job, kind, bid):

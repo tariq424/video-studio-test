@@ -660,8 +660,12 @@ def _check(cfg, image, vo, shot, deadline, strict=True, log=print, subject="", n
     except (TypeError, ValueError): score = 2 if yes("fits") else (1 if yes("related") else 0)
     if meta is not None: meta.update(score=score, seen=seen)
     need = need or (2 if strict else 1)   # an exact rung wants the right subject; the similar rung the same setting or mood
-    if score < need: return False, f"fit {score}/3, needs {need} ({seen})"
+    # real media (a subject is given): the subject clearly shown with a related scene is good enough (Tariq 2026-12-19)
+    good_enough = bool(cfg.get("fit_good_enough", True)) and bool(subject) and yes("subject_shown") and score >= 1
+    if score < need and not good_enough: return False, f"fit {score}/3, needs {need} ({seen})"
     if subject and not yes("subject_shown"): return False, f"does not clearly show {subject} ({seen})"
+    if score < need:   # Tariq 2026-12-19: the subject is there; a cinematic-wording mismatch alone is no reject (Koda judges last)
+        log(f"    fit {score}/3 under {need}, but the subject is shown - good enough, passed")
     facts = cfg.get("story_facts") or ""
     if facts and seen and deadline - time.time() > 8:
         try:
@@ -845,7 +849,9 @@ def adapt_clip(src, secs, out, log=print):
 def _r_source(c):
     v = c["v"]
     if not (v.get("source_visual") and (v.get("director") or {}).get("source_allowed")):
-        return None, "no source moment planned for this line"
+        from . import media_plan
+        off = media_plan.rung_off(c["job"], "source") if c.get("job") else ""
+        return None, (f"n/a: rung off at planning ({off})" if off else "n/a: no source moment planned for this line")
     from . import source_visuals
     item = source_visuals.make(c["cfg"], c["job"], c["job"] / "build", {**v, "vo": c["vo"]}, c["log"])
     if not item: return None, "no source clip cut"
@@ -1028,7 +1034,8 @@ def _stock_try(c, cands, strict, label):
             if not frame.is_file(): frame = d / f"{cand['id']}.jpg"
         except Exception as e:
             c["log"](f"    {label} {cand.get('id')}: preview failed ({str(e)[:60]})"); continue
-        ok, why = check(c["cfg"], frame, c["vo"], c["shot"], c["deadline"] - 20, strict, c["log"], **(_real_media(c) if strict else {"meta": c.setdefault("meta", {}), "avoid": _avoid(c)}))
+        want = (_stock_subject(c) if c["cfg"].get("fit_good_enough", True) else "") or c["shot"]   # the subject, not the cinematic shot
+        ok, why = check(c["cfg"], frame, c["vo"], want, c["deadline"] - 20, strict, c["log"], **(_real_media(c) if strict else {"meta": c.setdefault("meta", {}), "avoid": _avoid(c)}))
         if not ok:
             c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: {why}"); continue
         try:
@@ -1134,7 +1141,21 @@ def _real_media(c):
     row = c.get("pool") or {}
     if look_of(row) == "specific": return {"subject": row.get("subject") or "", "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
     # Grok spec 12-16 ("speed over polish", replaces need=3): 2 of 3 = right subject, fits the line, nothing contradicting it
-    return {"need": int(c["cfg"].get("made_real_media_need", 2)), "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
+    out = {"need": int(c["cfg"].get("made_real_media_need", 2)), "meta": c.setdefault("meta", {}), "avoid": _avoid(c)}
+    q = _stock_subject(c)
+    if q and c["cfg"].get("fit_good_enough", True): out["subject"] = q   # Tariq 2026-12-19: the planned subject shown = good enough
+    return out
+
+
+def _stock_subject(c):
+    """The planned stock subject (media plan's short query, e.g. "mule mountain trail") - what real footage is judged against,
+    not the cinematic shot description (Dec 15-19: most stock rejects were wording mismatches)."""
+    try:
+        from . import media_plan
+        e = media_plan.use(c["job"], c.get("kind") or "long", c.get("bid") or "") or {}
+        return str(e.get("query") or "").strip() if e.get("use") == "stock" else ""
+    except Exception:
+        return ""
 
 
 MAKERS_SKIP = ("wangp", "local_i2v_own_frame", "marble", "video", "physics_react", "blender")   # Meta back in (owner 2026-12-16)
@@ -1517,6 +1538,17 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
                     log(f"  {bid}: {rung}: video QC wrong subject; floor")
                     res = None
                     break
+                elif action == "absent" and cfg.get("qc_absent_keeps_clip", True):
+                    # Tariq 2026-12-19: 48 landed stock clips were thrown away on Dec 19 only because QC was down. No verdict is
+                    # not a reject: keep the clip, flag it; the pre-assembly gate checks flagged clips when QC is alive.
+                    tries[-1].update(ok=True, why="video QC absent - kept, flagged for QC before assembly")
+                    log(f"  {bid}: {rung}: video QC absent; clip kept and flagged (checked before assembly when QC is up)")
+                    try:
+                        from . import revisit
+                        revisit.plant(job, beat_id=bid, stage="video_qc", rung="video_qc", failure_class="qc_absent",
+                                      reason="no QC verdict when the clip landed; kept, check before assembly")
+                    except Exception:
+                        pass
                 elif action in ("reject_soft", "reject_hard", "absent"):
                     if action == "absent" and qc_absent_dropped:
                         log(f"  {bid}: {rung}: video QC absent (already dropped once); keeping clip")
@@ -1551,6 +1583,9 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             if c.get("meta", {}).get("unverified"): rec["revisit"] = "check"   # looked at again once the job has the GPU
             rec["provenance"] = provenance_of(c, lock_rung, why)
             _trace_provenance(job, bid, rec["provenance"], log)
+            pv = rec["provenance"]
+            log(f"  {bid}: PROVENANCE rung={lock_rung}; provider={pv.get('provider') or '?'}; licence={pv.get('licence') or '?'}"
+                + (f"; page={pv['page'][:120]}" if pv.get("page") else ""))
             return rec
     if snippet: legal["used"] -= snippet["secs"]   # the card alone; the snippet is not shown
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
@@ -1676,6 +1711,11 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
     log(f"Conveyor: done in {(time.time() - t_all) / 60:.1f} min, {n_new} beat(s) walked: "
         + ", ".join(f"{NAMES.get(k, k)} {n}" for k, n in sorted(tally.items(), key=lambda x: -x[1])))
     report(job, plan)
+    try:   # Tariq 2026-12-19: yield per rung (attempts, landed, seconds, reject reasons) -> build/rung_yield.json
+        from . import rung_yield
+        rung_yield.write(job, state, log)
+    except Exception as e:
+        log(f"  rung yield not written ({str(e)[:80]})")
     log("  " + coherence(state))
     med = scene_median(job)
     if med is not None or _SCENE_CAPPED.get(str(job)):

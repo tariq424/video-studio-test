@@ -795,6 +795,30 @@ class Studio:
             return "stopped"
         return st or "unknown"
 
+    def _crash_loop(self, j, jid, stg, e):
+        """Tariq 2026-12-19 (Dec 17: a crash loop sat idle 8.3 h): a stage that still crashes after its 3 retries is flagged
+        loudly and resumed on its own after crash_auto_resume_min minutes, up to crash_auto_resume_max rounds per stage; then it
+        stays failed with a CRASH LOOP flag. Never a silent idle."""
+        cfg = config.load()
+        rounds = int(j.state.get("crash_resumes", 0)) if j.state.get("crash_stage") == stg else 0
+        top, mins = int(cfg.get("crash_auto_resume_max", 2)), float(cfg.get("crash_auto_resume_min", 15))
+        try:
+            from . import revisit
+            revisit.plant(j.dir, stage=stg, failure_class="crash_loop", reason=f"round {rounds + 1}: {str(e)[:160]}")
+        except Exception: pass
+        if rounds >= top or mins <= 0:
+            j.save(crash_flag=f"CRASH LOOP at {stg or 'start'}: {rounds} auto-resumes used; needs a fix")
+            j.log(f"CRASH LOOP FLAG: {stg or 'start'} crashed through {rounds} auto-resumes; left failed for the fix")
+            return
+        j.save(crash_resumes=rounds + 1, crash_stage=stg, crash_flag=f"CRASH LOOP at {stg or 'start'}: auto-resume {rounds + 1} of {top}")
+        j.log(f"CRASH LOOP FLAG: auto-resuming from {stg or 'start'} in {mins:.0f} min (round {rounds + 1} of {top})")
+        def go(jid=jid, n=rounds + 1):
+            jj = self.job(jid)
+            if jj.state.get("status") != "error" or jj.state.get("crash_resumes") != n or jid in self.cancel: return
+            jj.save(status="queued", error="", auto_retries=0, retry_stage=stg); jj.log("Crash-loop auto-resume: queued again")
+            self._enqueue(jid)
+        t = threading.Timer(mins * 60, go); t.daemon = True; t.start()
+
     def _worker(self):
         while True:
             jid = self.q.get()
@@ -822,6 +846,7 @@ class Studio:
                     j.save(status="error", error=str(e)[:500])
                     if not hard and not needs_owner(e):
                         j.log("Still crashing after 3 tries at this stage: kept as failed for the fix; Resume continues from here")
+                        if jid not in self.cancel: self._crash_loop(j, jid, stg, e)
             finally:
                 self.current = None
                 try:   # a job never leaves an on-demand WanGP holding VRAM (error, cancel or success)

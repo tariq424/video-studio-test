@@ -330,7 +330,16 @@ def test_conveyor_soft_reject_one_retry_then_flagged_continue(tmp_path, monkeypa
     assert any("soft reject on retry" in (e.get("reason") or "") for e in (st.get("revisit_queue") or []))
 
 
+def test_enforce_conveyor_keeps_landed_clip_on_absent_qc(tmp_path, monkeypatch):
+    """Tariq 2026-12-19: a landed clip is never discarded only because QC was absent - kept, flagged for QC before assembly."""
+    _absent_case(tmp_path, monkeypatch, {}, "stock")
+
+
 def test_enforce_conveyor_drops_on_absent_qc(tmp_path, monkeypatch):
+    _absent_case(tmp_path, monkeypatch, {"qc_absent_keeps_clip": False}, "card")
+
+
+def _absent_case(tmp_path, monkeypatch, extra, want):
     from app.studio import conveyor
     import studio.director as d
     monkeypatch.setattr(d, "provenance", lambda *a, **k: None)
@@ -352,9 +361,9 @@ def test_enforce_conveyor_drops_on_absent_qc(tmp_path, monkeypatch):
     (job / "state.json").write_text("{}", encoding="utf-8")
     v = {"id": "s1_0", "type": "motion", "prompt": "harbour"}
     s = {"id": "s1", "vo": "harbour", "visuals": [v]}
-    rec = conveyor.beat({"conveyor_rungs": ["stock", "cloud"], "video_qc_mode": "enforce"}, job, {"sections": [s]}, s, v,
+    rec = conveyor.beat({"conveyor_rungs": ["stock", "cloud"], "video_qc_mode": "enforce", **extra}, job, {"sections": [s]}, s, v,
                         6.0, {}, 0, {}, print, lambda: False)
-    assert rec["rung"] == "card"
+    assert rec["rung"] == want
     store = vq.load_store(job)
     assert store.get("disabled")
     st = json.loads((job / "state.json").read_text(encoding="utf-8"))

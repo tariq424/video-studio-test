@@ -16,6 +16,7 @@ scripts/flow_signin.py), flow_cdp_port (9232), flow_batch_veo_on (true), flow_ba
 import json
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -134,6 +135,14 @@ def _one(cfg, job, beats, log, stop, sub, wd, project, first_n, k):
     try:
         pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        # Tariq 2026-12-19 (Dec 18: a silent driver hung the job 90 min - the time check below only ran when a line came):
+        # a watchdog kills the driver at the deadline even when it prints nothing
+        def _dog(pr=pr):
+            if pr.poll() is None:
+                log(f"Flow batch: no finish after {wait + 20:g} min (driver silent); stopped it")
+                try: pr.kill()
+                except OSError: pass
+        dog = threading.Timer((wait + 20) * 60, _dog); dog.daemon = True; dog.start()
         for line in pr.stdout:
             line = line.rstrip()
             if line and not line.startswith("FLOW_BATCH_DONE"):
@@ -142,6 +151,7 @@ def _one(cfg, job, beats, log, stop, sub, wd, project, first_n, k):
                 pr.kill(); raise RuntimeError("cancelled")
             if time.time() - t0 > (wait + 20) * 60:
                 pr.kill(); log("Flow batch: took too long; stopped it"); break
+        dog.cancel()
         code = pr.wait(timeout=60)
     except RuntimeError:
         raise

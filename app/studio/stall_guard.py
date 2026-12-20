@@ -76,7 +76,7 @@ def spinning(lines, count=6, minutes=20):
     return worst
 
 
-def check(job_dir, state, cfg, offset, stage_since, now=None):
+def check(job_dir, state, cfg, offset, stage_since, now=None, quiet_since=None):
     """-> a reason string when this running job is stalled, else None. Only this run counts: the log from `offset` (its
     size when the guard started watching), so failures from before a resume are never held against it."""
     now = now or time.time()
@@ -90,7 +90,7 @@ def check(job_dir, state, cfg, offset, stage_since, now=None):
     spin = spinning(since, int(cfg.get("stall_spin_count", 6)), float(cfg.get("stall_spin_minutes", 20)))
     if spin:
         return f"spinning: the same failure came back {spin[1]} times over {spin[2]} min in '{state.get('stage')}': {spin[0][:160]}"
-    quiet = (now - size_mtime) / 60
+    quiet = (now - (quiet_since if quiet_since else size_mtime)) / 60   # the guard's own warning line is not progress
     if quiet >= float(cfg.get("stall_quiet_minutes", 90)):
         return f"hung: no log output for {quiet:.0f} min in '{state.get('stage')}'"
     if (now - stage_since) / 3600 >= float(cfg.get("stall_stage_hours", 6)):
@@ -156,11 +156,36 @@ class Guard:
                 self.studio.stop(jid)
                 self.flagged[jid] = now + 10 ** 9   # once
             return
-        reason = check(j.dir, s, cfg, w["offset"], w["since"], now)
+        try: mtime = (j.dir / "log.txt").stat().st_mtime
+        except OSError: mtime = now
+        if mtime != w.get("warn_mtime"): w.pop("quiet_since", None)   # real output since the warning
+        reason = check(j.dir, s, cfg, w["offset"], w["since"], now, quiet_since=w.get("quiet_since"))
         if not reason:
+            self._warn(j, s, cfg, w, mtime, now)
             return
         report(j.dir, s, reason)
         j.log(f"STALL GUARD: {reason}. Stopping this job (stall_report.md has the details); the queue moves on.")
         j.save(stall=dict(reason=reason, at=now), error=f"Stopped by the stall guard: {reason[:300]}")
         self.flagged[jid] = now
         self.studio.cancel_job(jid)
+
+    def _warn(self, j, s, cfg, w, mtime, now):
+        """Tariq 2026-12-19 (Dec 18: a Flow batch hung 90 min with no word): after stall_warn_minutes of silence the job gets a
+        STALL WARNING line, a stall_warn flag and a revisit entry - it keeps running (the hard stop stays at stall_quiet_minutes)."""
+        warn = float(cfg.get("stall_warn_minutes", 20))
+        start = w.get("quiet_since") or mtime
+        quiet = (now - start) / 60
+        if warn <= 0 or quiet < warn or w.get("warned_for") == start:
+            return
+        w["warned_for"] = start
+        msg = f"STALL WARNING: no progress output for {quiet:.0f} min in '{s.get('stage')}' (stops at {float(cfg.get('stall_quiet_minutes', 90)):.0f} min)"
+        j.log(msg)
+        j.save(stall_warn=dict(reason=msg, at=now))
+        try:
+            from . import revisit
+            revisit.plant(j.dir, stage=str(s.get("stage") or ""), failure_class="stall_warning", reason=msg)
+        except Exception:
+            pass
+        try: w["warn_mtime"] = (j.dir / "log.txt").stat().st_mtime
+        except OSError: w["warn_mtime"] = None
+        w["quiet_since"] = start

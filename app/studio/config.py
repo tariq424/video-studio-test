@@ -166,6 +166,13 @@ DEFAULTS = {
     "scene_lib_max_secs": 24,
     "koda_generate_on": False,   # owner addendum 2026-12-19: no explicit "generate" asks; the pipeline asks Koda for media only
     "koda_max_per_job": 12,   # 2026-12-16: Koda image GENERATION per job (her only limit)
+    "stock_first": True,          # Tariq 2026-12-19: the planner asks stock video first; an AI still only where stock does not fit
+    "qc_absent_keeps_clip": True,  # a landed clip with no QC verdict (QC down) is kept and flagged, never thrown away for that alone
+    "fit_good_enough": True,       # stock fit gate: the subject shown (or fit 2/3) passes; cinematic-wording mismatch alone is no reject
+    "crash_auto_resume_min": 15,   # after 3 quick retries a crashed job resumes once more on its own after this many minutes
+    "crash_auto_resume_max": 2,    # ... at most this many times; then it is flagged failed and the queue moves on
+    "stall_warn_minutes": 20,      # a job whose log is quiet this long gets a STALL WARNING flag (the guard stops it at stall_quiet_minutes)
+    "stills_to_mp4": True,         # every landed still becomes its own MP4 (camera move, slot length) before assembly - Tariq 2026-12-19
     "video_qc_mode": "enforce",   # 2026-12-18: pre-assembly QC gate (off / shadow post-job log / enforce); shadow when configured
     "video_qc_accounts": ["primary", "yahoo_shadow"],   # ChatGPT accounts tried in order (failover on absent / signed-out / no verdict)
     "video_qc_timeout_s": 720,   # shadow: same as the Factory (Koda's first live check ~9.5 min)

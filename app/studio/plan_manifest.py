@@ -82,6 +82,17 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
     # Koda directly, clip by clip; a clip with no verdict is never a silent pass (video_qc.gate_beat: next rung / floor).
     if vq.mode_of(cfg) != "off":
         pf["qc_accounts"] = {"koda": {"ok": None, "why": "asked directly per clip (no login check)"}}
+        # Tariq 2026-12-19: a QC liveness check before the beats (Koda's helper heartbeat - no ChatGPT login probe). QC
+        # offline never turns QC off and never drops landed stock: clips are kept, flagged, and gated once QC is back.
+        try:
+            from . import stock_exchange as _sx
+            alive, awhy = _sx.helper_state(cfg)
+        except Exception as e:
+            alive, awhy = True, f"unknown ({str(e)[:80]})"
+        pf["qc_alive"] = {"ok": bool(alive), "reason": str(awhy)[:200]}
+        if not alive:
+            log(f"  QC OFFLINE at preflight ({awhy}): landed clips are kept and flagged for QC before assembly")
+            revisit.plant(job, stage="preflight", rung="koda_qc", failure_class="qc_offline", reason=str(awhy)[:200])
     guard = rung_guard.for_job(job)
     from . import wangp
     if not wangp.installed(cfg):
@@ -233,6 +244,54 @@ def _qc_fields(job, rec, cfg, bid, flagged):
     return "ABSENT", rec.get("account") or "", True
 
 
+def stills_to_mp4(cfg, job, plan, beats, bare, cstate, log=print):
+    """Tariq 2026-12-19 (RUNG-YIELD-FIXES 7): every landed still (GIF / JPG / PNG ...) becomes its own MP4 before assembly -
+    one image per clip, the slot's narration length, a camera move (animated_still: 1280x720, 30 fps, verified), no overlay -
+    so assembly only splices. The beat's manifest entry and conveyor state point at the MP4, labelled with where it came from.
+    -> set of converted beat ids (a failed conversion stays bare and is flagged by the caller)."""
+    from . import animated_still as an
+    vo = {}
+    for s in plan.get("sections") or []:
+        for v in s.get("visuals") or []:
+            if v.get("id"): vo[v["id"]] = (v.get("director") or {}).get("vo") or v.get("vo") or s.get("vo") or ""
+    by = {b["id"]: b for b in beats}; done = set(); upd = {}
+    d = job / "build" / "conveyor" / "stills_mp4"
+    for bid in bare:
+        b = by[bid]; src = str(b["path"]); img = job / src
+        secs = float((cstate.get(bid) or {}).get("slot") or cfg.get("still_mp4_default_secs", 4.0))
+        secs = max(1.0, secs)
+        out = d / f"{bid}.mp4"
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            motion = an.pick_motion(vo.get(bid, ""))
+            an.render(img, secs, out, motion)
+            ok, info = an.verify(out, secs)
+            if not ok: raise RuntimeError(info.get("why") or "verify failed")
+        except Exception as e:
+            log(f"  {bid}: still -> MP4 failed ({str(e)[:120]}); left flagged")
+            continue
+        rel = out.relative_to(job).as_posix()
+        label = f"animated_still from {b['rung'] or '?'} still ({Path(src).name}, {motion}, {secs:.1f}s)"
+        b.update(path=rel, media="video", converted_from=src, label=label)
+        upd[bid] = (rel, src, label)
+        done.add(bid)
+        log(f"  {bid}: landed still -> own MP4 ({label})")
+    if upd:
+        try:   # the conveyor state too, so assembly and the editor splice the MP4 (latest write wins; never raises)
+            from . import conveyor as conv
+            sf = conv._dir(job) / "state.json"; st = conv._read(sf, {})
+            for bid, (rel, src, label) in upd.items():
+                r = st.get(bid)
+                if isinstance(r, dict):
+                    r.update(file=rel, converted_from=src, label=label)
+                    pv = r.get("provenance")
+                    if isinstance(pv, dict): pv["animated_still_from"] = src
+            conv._write(sf, st)
+        except Exception as e:
+            log(f"  stills -> MP4: conveyor state not updated ({str(e)[:100]})")
+    return done
+
+
 def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
     job = Path(job_dir)
     cstate = _conv_state(job)
@@ -282,6 +341,9 @@ def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
         assets["captions"] = False
     # owner addendum 2026-12-19: EACH landed still gets its own MP4 (animated / camera move), every beat; never a bare image
     bare = [b["id"] for b in beats if b["ready"] and b.get("path") and Path(str(b["path"])).suffix.lower() in _IMG and b["rung"] != "card"]
+    if bare and cfg.get("stills_to_mp4", True):   # Tariq 2026-12-19: convert them before assembly (splice-only), never a bare image
+        made = stills_to_mp4(cfg, job, plan, beats, bare, cstate, log)
+        bare = [x for x in bare if x not in made]
     for bid in bare:
         log(f"  {bid}: landed still has no MP4 of its own (every-still coverage)")
         try:

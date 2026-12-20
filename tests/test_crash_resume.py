@@ -73,8 +73,10 @@ def test_crash_in_an_early_stage_is_saved_and_retried(tmp_path, monkeypatch):
 def test_three_tries_per_stage_then_failed(tmp_path, monkeypatch):
     job = FakeJob(tmp_path / "jobs" / "J1"); job.state.update(auto_retries=3, retry_stage="plan")
     st = _studio(tmp_path, job, IndexError("boom"))
-    assert not _one(st, monkeypatch)
+    timers = _one(st, monkeypatch)
     assert job.state["status"] == "error"
+    # Tariq 2026-12-19: no 60 s retry any more, but a flagged crash-loop auto-resume (or the needs-a-fix flag) - never silent
+    assert len(timers) <= 1 and "CRASH LOOP" in str(job.state.get("crash_flag"))
 
 
 def test_new_stage_gets_fresh_tries(tmp_path, monkeypatch):
