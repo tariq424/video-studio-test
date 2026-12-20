@@ -12,13 +12,14 @@ def test_rules_send_animatable_beats_away_from_stock():
     assert mp.rule("The plane suddenly dropped 3,000 feet over the Gulf") == "animate"     # trajectory / figures
     assert mp.rule("The germ spreads from one cell to the next") == "animate"              # spread
     assert mp.rule("Nvidia's share of the market rose 40 percent") == "animate"            # chart
-    assert mp.rule("A container ship waits in a harbor at night") == "ai"              # Flow batch does scenery
+    assert mp.rule("A container ship waits in a harbor at night") == "stock"           # spec 12-19: stock is the default
+    assert mp.rule("An imagined future city of glass towers") == "ai"                  # only imagined / symbolic -> AI
     assert mp.rule("Crowds of protesters march on the capitol") == "stock"               # real people, news
     assert mp.rule("Traders shout on the trading floor", named=True) == "stock"         # a known person: real free footage
     assert mp.rule("A man coughs into his elbow on a crowded train") == "stock"         # owner's example: a person coughing
 
 
-def test_model_stock_pick_without_people_or_news_goes_to_flow(monkeypatch):
+def test_model_stock_pick_without_people_stays_stock_with_short_terms(monkeypatch):
     class FakeLLM:
         def __init__(self, *a, **k): pass
         def __enter__(self): return self
@@ -30,7 +31,9 @@ def test_model_stock_pick_without_people_or_news_goes_to_flow(monkeypatch):
     monkeypatch.setattr(studio.llm, "LLM", FakeLLM)
     j = mp.judge({}, [{"id": i, "kind": "long", "vo": "x", "shot": "", "queries": [], "source": False} for i in ("p1", "p2")],
                  lambda m: None)
-    assert j[("long", "p1")]["use"] == "ai" and j[("long", "p2")]["use"] == "stock"
+    # spec 12-19 item 1: places / objects stay stock (no demotion to Flow), searched with 2-4 short subject words
+    assert j[("long", "p1")]["use"] == "stock" and j[("long", "p1")]["query"] == "container port cranes fog"
+    assert j[("long", "p2")]["use"] == "stock" and j[("long", "p2")]["query"] == "man coughing train"
 
 
 def test_order_puts_stock_on_top_or_removes_it():
@@ -61,7 +64,7 @@ def test_judge_model_answer_but_hard_signals_win(monkeypatch):
     import studio.llm
     monkeypatch.setattr(studio.llm, "LLM", FakeLLM)
     j = mp.judge({}, beats, lambda m: None)
-    assert j[("long", "s1")]["use"] == "stock" and j[("long", "s1")]["query"] == "dock workers at night"
+    assert j[("long", "s1")]["use"] == "stock" and j[("long", "s1")]["query"] == "dock workers night"
     assert j[("long", "s2")]["use"] == "animate"          # figures always animate, whatever the model said
     assert j[("short", "b1")]["use"] == "ai" and j[("short", "b2")]["use"] == "source"
 

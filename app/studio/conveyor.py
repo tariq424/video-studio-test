@@ -302,7 +302,8 @@ its narration and the shot the writer first wanted. Reply {{"beats": [{{
    ("hummingbird torpor night", "hummingbird hovering feeder") - never a pose, angle or mood word alone ("hanging upside
    down", "silhouette"), which pulls the wrong clips; then two broader phrasings or synonyms that still show
    the same thing (a stock library matches words, so cast a wide net): ["black cat green eyes sitting on sofa", "black cat
-   on couch indoors", "cat resting living room"]; 3-8 words each; things, places, actions - never a person's name,
+   on couch indoors", "cat resting living room"]; 2-5 short subject words each, the subject first (spec 12-19: short terms
+   find more licence-free clips); things, places, actions - never a person's name,
  "shot": "the picture for this beat as ONE photorealistic 16:9 shot, 60-100 words of flowing description, because the picture
    maker knows nothing of this story and you do: the subject and its exact look (colour, age, build, clothes, material,
    brand-free details), what it is doing, the place and era it belongs to, time of day, light, camera angle and lens, mood.
@@ -426,6 +427,9 @@ def _flow_thread(cfg, job, fb, log, stop, st, project=None, first_n=1):
         st["flow_done"].set()
 
 
+WIDE_STOCK = {"commons": True}   # tests switch it off; cfg commons_on sets it per job
+
+
 def api_search(q, vo, log, k=4):
     """Pexels + Pixabay, interleaved (owner 2026-12-12: legal stock from the two APIs; they answer in seconds - no browser search,
     no slow archive). A query naming a person is not sent (footage.queries_for_stock)."""
@@ -433,7 +437,11 @@ def api_search(q, vo, log, k=4):
     qs = footage.queries_for_stock([q], vo) if q else []
     if not qs: return []
     lists = []
-    for fn in (footage.pexels, footage.pixabay):
+    from . import extra_footage
+    # spec 12-19 item 1: the best licence-free clip from wherever - Commons (PD / CC, credited) beside the two stock APIs
+    wide = WIDE_STOCK.get("commons", True) and not __import__("os").environ.get("PYTEST_CURRENT_TEST")   # tests stay offline
+    fns = (footage.pexels, footage.pixabay) + ((extra_footage.commons,) if wide else ())
+    for fn in fns:
         try: lists.append(fn(qs[0], "landscape", log, 1920)[:k])
         except Exception as e: log(f"    {fn.__name__} '{qs[0]}' failed ({str(e)[:60]})")
     return [x for pair in __import__("itertools").zip_longest(*lists) for x in pair if x]
@@ -457,16 +465,20 @@ def wide_search(qs, vo, log, want=8, k=4):
 
 
 def _stock_cands(cfg, job, items, pool, source_ids, log, stop):
-    """Stock candidates searched in the pool: a specific beat over all its queries; a made beat (stock is its last resort)
-    over its first query only - the APIs' hourly limits stay far away."""
+    """Stock candidates searched in the pool for every beat over all its queries (spec 12-19 item 1: stock first wherever
+    moving footage fits; specific beats searched first). The stock prefetch budget still bounds it."""
     cf = _dir(job) / "stock_cands.json"; have = _read(cf, {})
     n = 0
+    WIDE_STOCK["commons"] = bool(cfg.get("commons_on", True))
+    until = time.time() + 60 * float(cfg.get("stock_prefetch_min", 20) or 20)
     for b, vo, sh in sorted(items, key=lambda it: look_of(pool.get(it[0])) != "specific"):
         if stop(): return
+        if time.time() > until:   # bounded: the rest search on demand in the stock rung (seconds a beat)
+            log(f"  conveyor pool: stock prefetch budget spent; {len(items) - len(have)} beat(s) search when the belt reaches them"); break
         if b in have or b in source_ids: continue
         r = pool.get(b) or {}
         qs = queries_of(r, sh)
-        have[b] = wide_search(qs if look_of(r) == "specific" else qs[:1], vo, log)
+        have[b] = wide_search(qs, vo, log)   # spec 12-19 item 1: every beat over all its queries (stock is the default)
         n += 1
         if n % 10 == 0: _write(cf, have)
     _write(cf, have)
@@ -553,6 +565,8 @@ CHECK = """You check one picture before it is used as B-roll in a news video.
 Narration over it: "{vo}"
 The shot wanted: "{shot}"
 B-roll rarely shows every detail of a line; judge it the way a film editor would.
+Judge the SUBJECT, not the styling: lens, framing, camera angle, light, time of day, colour grade, mood and other cinematic
+wording in the shot wanted are never a reason to lower the score - the right subject shot differently still fits.
 If the shot wanted says NOT something and the picture shows that thing, score 0.
 If the narration names a real person, a close-up or portrait of one stranger scores 0 (viewers would take him or her for
 that person); crowds, places, hands and objects are fine.
@@ -596,8 +610,10 @@ def _vision(cfg, image, prompt, timeout):
 
 
 SUBJECT = """
-This beat needs one specific subject: "{subject}". Add "subject_shown": true only if the picture clearly shows exactly that (that
-place, that kind of object or vehicle, that person) - not something merely similar, nearby or in the same setting."""
+This beat needs one specific subject: "{subject}". Add "subject_shown": true if the picture shows that subject recognisably - that
+place, that kind of object or vehicle, a good-enough instance of it (spec 12-19: a fair match passes; framing, angle, light or
+styling never matter). For a named real person it must be that person, not a look-alike stranger. False only when it shows
+something else, or merely the same setting without the subject."""
 
 
 def judge_version(cfg):
@@ -1017,6 +1033,55 @@ def _r_gallery(c):
     return c["out"], f"scene library: {why}"
 
 
+_STYLE_WORDS = re.compile(r"\b(shot on|\d+ ?mm|lens|cinematic|photorealistic|shallow depth of field|depth of field|bokeh|"
+                          r"wide (?:framing|shot|angle)|close-up|medium shot|tracking shot|aerial|low angle|high angle|"
+                          r"golden hour|tungsten|daylight|lighting|lit|mood|moody|documentary[- ]style|style|16:9|"
+                          r"no text|no logos|film grain|color grade|colour grade)\b", re.I)
+
+
+def fit_shot(c):
+    """Spec 12-19 item 4: real footage is judged on its SUBJECT - the planner's subject / first search, else the shot with its
+    cinematic wording (lens, light, angle, mood) removed - so a right-subject clip is never rejected for its styling."""
+    row = c.get("pool") or {}
+    subj = str(row.get("subject") or "").strip()
+    qs = queries_of(row, "")
+    lead = subj or (qs[0] if qs else "")
+    first = re.split(r"(?<=[.;])\s", str(c.get("shot") or ""))[0]
+    plain = " ".join(_STYLE_WORDS.sub(" ", first).replace(",", " ").split())[:200]
+    return f"{lead}: {plain}" if lead and plain else (lead or plain or str(c.get("shot") or "")[:200])
+
+
+def _koda_decides(c, why):
+    """Spec 12-19 item 4: Koda is the final judge. A real clip our local check found good-enough-but-not-exact (the right kind
+    of subject, fit 2 of 3, or subject_shown missing with fit 2+) goes on to Koda's video QC instead of being dropped here -
+    only while that QC is alive (otherwise our check stands). Faces / stand-ins / quality / contradictions never pass."""
+    try:
+        from . import video_qc
+        if not video_qc.enforce_on(c["cfg"]) or video_qc.job_disabled(c["job"]): return False
+    except Exception:
+        return False
+    if reject_class(why) != "subject" or "contradicts" in str(why): return False
+    sc = (c.get("meta") or {}).get("score")
+    return isinstance(sc, int) and sc >= 2
+
+
+def reject_class(why):
+    """Spec 12-19 item 8: one fit/QC/rung rejection -> licence | faces | stand_in | subject | provenance | quality | other."""
+    w = str(why or "").lower().split("(")[0]   # the reason, not the vision model's description in brackets
+    if "qc absent" in w or "qc unavailable" in w: return "qc_absent"
+    if "off at planning" in w or "stock off for this job" in w or "unavailable" in w or "service absent" in w: return "unavailable"
+    if any(x in w for x in ("not a gallery beat", "not in this video's flow batch", "landed a still", "hasn't delivered",
+                            "no koda clip delivered", "skipped:", "already fired", "no landed still")): return "not_applicable"
+    if "primary-source" in w or "third-party budget" in w: return "licence"   # the legal gate on another creator's footage
+    if "licen" in w: return "licence"
+    if "provenance" in w: return "provenance"
+    if "stand-in" in w or "stand in" in w or "look-alike" in w or "lookalike" in w or "stranger" in w: return "stand_in"
+    if "face" in w or "people" in w or "person" in w or "portrait" in w: return "faces"
+    if any(x in w for x in ("fit ", "subject", "does not clearly show", "wrong", "contradicts", "none of", "rejected")): return "subject"
+    if any(x in w for x in ("broken", "watermark", "mostly text", "collage", "black", "still", "frame edge", "words touch")): return "quality"
+    return "other"
+
+
 def _stock_try(c, cands, strict, label):
     from . import footage
     d = _dir(c["job"], "stock")
@@ -1028,7 +1093,11 @@ def _stock_try(c, cands, strict, label):
             if not frame.is_file(): frame = d / f"{cand['id']}.jpg"
         except Exception as e:
             c["log"](f"    {label} {cand.get('id')}: preview failed ({str(e)[:60]})"); continue
-        ok, why = check(c["cfg"], frame, c["vo"], c["shot"], c["deadline"] - 20, strict, c["log"], **(_real_media(c) if strict else {"meta": c.setdefault("meta", {}), "avoid": _avoid(c)}))
+        ok, why = check(c["cfg"], frame, c["vo"], fit_shot(c), c["deadline"] - 20, strict, c["log"], **(_real_media(c) if strict else {"meta": c.setdefault("meta", {}), "avoid": _avoid(c)}))
+        if not ok and strict and _koda_decides(c, why):
+            c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: borderline ({why[:80]}); kept for Koda's QC - Koda is the final judge")
+            c["borderline"] = True; ok = True
+        if not ok: c.setdefault("rejects", []).append(reject_class(why))
         if not ok:
             c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: {why}"); continue
         try:
@@ -1041,7 +1110,7 @@ def _stock_try(c, cands, strict, label):
         _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
         c["clip"] = cand
         c["prov"] = {"provider": cand.get("src") or "stock", "id": cand.get("id"), "page": cand.get("page") or "", "media_url": cand.get("file") or "",
-                     "author": cand.get("author") or "", "licence": STOCK_LICENCE.get(cand.get("src"), cand.get("licence") or "unknown"), "query": cand.get("query") or ""}
+                     "author": cand.get("author") or "", "licence": STOCK_LICENCE.get(cand.get("src"), cand.get("licence") or cand.get("license") or "unknown"), "query": cand.get("query") or ""}
         return c["out"], f"{label} {cand.get('src', '')} {cand.get('id')}: {how}"
     return None, f"{label}: none of {min(3, len(cands))} candidate(s) passed"
 
@@ -1054,7 +1123,7 @@ def _r_stock(c):
         if out: return out, why
         c.setdefault("meta", {}).setdefault("sub", []).append(f"koda: {str(why)[:80]}")
         if "rejected" in str(why): c["log"](f"    {why}")   # Grok 12-16: a judged Muse/Koda clip shows in the log, not only in meta
-    k = str(c["job"]); n = int(c["cfg"].get("stock_breaker_misses", 6) or 0)
+    k = str(c["job"]); n = int(c["cfg"].get("stock_breaker_misses", 12) or 0)
     if n and _STOCK_MISSES.get(k, 0) >= n:
         return None, f"stock off for this job ({_STOCK_MISSES[k]} misses in a row, no hit)"
     cands = (_read(_dir(c["job"]) / "stock_cands.json", {}) or {}).get(c["bid"])
@@ -1062,6 +1131,9 @@ def _r_stock(c):
         cands = wide_search(queries_of(c["pool"], c["shot"]), c["vo"], c["log"])
     out, why = _stock_try(c, cands, True, "stock") if cands else (None, "no stock candidates")
     if out: _STOCK_MISSES[k] = 0   # a hit resets the count: a source that dies later in the job still trips it (Grok 12-16)
+    elif cands:
+        pass   # spec 12-19: candidates came back but none fit - the stock source works; only EMPTY answers trip the breaker
+               # (job 20261219_131139: six fit rejections switched stock off for 34 beats)
     else:
         _STOCK_MISSES[k] = _STOCK_MISSES.get(k, 0) + 1
         if n and _STOCK_MISSES[k] == n:   # Grok 12-16: loudly, so a broken stock source shows instead of hiding
@@ -1309,6 +1381,19 @@ def _plant_beat_revisit(job, beat_id, rung, why):
 
 # ------------------------------------------------------------------ another creator's footage: a short evidence snippet only
 EVIDENCE = ("evidence", "reaction")
+_SRC_AVAIL = {}
+
+
+def _source_available(job):
+    """(ok, why) of source_visuals.availability, once per job (the planning preflight logs it loudly)."""
+    k = str(job)
+    if k not in _SRC_AVAIL:
+        try:
+            from . import source_visuals
+            _SRC_AVAIL[k] = source_visuals.availability(job)
+        except Exception as e:
+            _SRC_AVAIL[k] = (True, f"availability unknown ({str(e)[:80]})")
+    return _SRC_AVAIL[k]
 
 
 def legal_budget(cfg, job, total_secs):
@@ -1440,14 +1525,23 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
     tries = []; snippet = None; rest = float(secs)
     qc_retry_armed = False
-    qc_absent_dropped = False
     for rung in flow_ready_first(chain(cfg, pool_row), job, bid, cfg):
         if stop(): raise RuntimeError("cancelled")
         t0 = time.time()
+        if rung == "source":
+            s_ok, s_why = _source_available(job)
+            if not s_ok:
+                tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": f"rung off at planning: {s_why}", "reject": "unavailable"})
+                log(f"  {bid}: source: skipped: rung off at planning ({s_why})"); continue
         if rung == "source" and legal is not None:
-            role = (v.get("director") or {}).get("role") or "context"
+            dirx = v.get("director") or {}
+            role = dirx.get("role") or "context"
+            # Spec 12-19 item 2: the owner's legal rule (2026-12-07) stands - another creator's footage only as primary-source
+            # evidence. source_snippet_director_ok (default OFF) would also take the Director's context / quote / follow-on
+            # picks; the yield report counts these skips as "licence" so a zero is never silent.
+            approved = role in EVIDENCE or (bool(cfg.get("source_snippet_director_ok", False)) and bool(dirx.get("source_allowed")))
             piece = min(legal["clip_max"], float(secs) - OVERLAP - 1.5)
-            why = ("not primary-source evidence (role " + role + "): another creator's footage only as evidence" if role not in EVIDENCE
+            why = ("not primary-source evidence (role " + role + "): another creator's footage only as evidence" if not approved
                    else f"third-party budget spent ({legal['used']:.0f} of {legal['cap']:.0f} s)" if legal["used"] + piece > legal["cap"]
                    else "beat too short for a snippet plus our own picture" if piece < 1.5 else "")
             if why:
@@ -1480,7 +1574,9 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         res, why = _timed(RUNGS[rung], c, float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap, rung)
         dt = round(time.time() - t0, 1)
         tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200],
-                      **({"sub": c["meta"]["sub"]} if c.get("meta", {}).get("sub") else {})})
+                      **({"sub": c["meta"]["sub"]} if c.get("meta", {}).get("sub") else {}),
+                      **({"rejects": c["rejects"][:12]} if c.get("rejects") else {}),
+                      **({"provider": (c.get("prov") or {}).get("provider")} if res and c.get("prov") else {})})
         log(f"  {bid}: {rung}: {'fired' if res else 'failed'} ({dt:.0f}s): {why}")
         qc_dropped = False
         if res and res != "source" and rung != "source" and cfg.get("frame_check_on", True):
@@ -1517,10 +1613,15 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
                     log(f"  {bid}: {rung}: video QC wrong subject; floor")
                     res = None
                     break
-                elif action in ("reject_soft", "reject_hard", "absent"):
-                    if action == "absent" and qc_absent_dropped:
-                        log(f"  {bid}: {rung}: video QC absent (already dropped once); keeping clip")
-                    elif action == "reject_soft" and qc_retry_armed:
+                elif action == "absent":
+                    # Spec 12-19 item 3: an absent QC service never discards a landed clip - keep it, flag it, and the
+                    # pre-assembly QC pass (video_qc.pending_gate) checks it if QC comes back
+                    video_qc.mark_pending(job, bid=bid, rung=qc_rung, clip=res, prompt=shot, vo=vo,
+                                          real=(origin_of(rung, why) == "real"), people=named)
+                    tries[-1].update(qc="absent_kept")
+                    log(f"  {bid}: {rung}: video QC absent; clip KEPT, flagged for the pre-assembly QC pass")
+                elif action in ("reject_soft", "reject_hard"):
+                    if action == "reject_soft" and qc_retry_armed:
                         tries[-1].update(ok=True, why=f"video QC {action} - flagged, continuing")
                         log(f"  {bid}: {rung}: video QC soft reject on retry; flagged, continuing")
                         try:
@@ -1534,8 +1635,6 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
                         log(f"  {bid}: {rung}: video QC {action}; next rung")
                         if action == "reject_soft":
                             qc_retry_armed = True
-                        elif action == "absent":
-                            qc_absent_dropped = True
                         res = None
                         qc_dropped = True
         if not res and not qc_dropped and not c.get("skip_revisit"):
@@ -1947,3 +2046,51 @@ def coherence(state):
     return (f"Coherence: {sum(1 for f in fits if f >= 3)} of {len(fits)} picture(s) show what the line says, "
             f"{sum(1 for f in fits if f == 2)} the right kind of subject, {sum(1 for f in fits if f < 2)} only the mood; "
             f"average fit {sum(fits) / len(fits):.1f}/3; {sum(1 for r in state.values() if r.get('rung') == 'card')} card(s)")
+
+
+
+# ------------------------------------------------------------------ spec 12-19 item 8: yield accounting per rung
+REJECT_KEYS = ("licence", "faces", "stand_in", "subject", "provenance", "quality", "qc_absent", "unavailable", "not_applicable", "other")
+
+
+def rung_yield(job):
+    """Per rung over every beat's tries: attempts, fired, yield %, seconds, and why it failed split licence / faces / stand-in /
+    subject / provenance / quality / unavailable / other (candidate rejections inside a try count too). Written to
+    build/rung_yield.json. -> {rung: {...}}"""
+    st = _read(_dir(job) / "state.json", {})
+    out = {}
+    for bid, rec in st.items():
+        if not isinstance(rec, dict): continue
+        for t in rec.get("tries") or []:
+            r = out.setdefault(t.get("rung") or "?", {"attempts": 0, "fired": 0, "secs": 0.0, "landed": 0,
+                                                       "rejects": {k: 0 for k in REJECT_KEYS}, "providers": {}})
+            if t.get("skipped"): continue
+            r["attempts"] += 1; r["secs"] += float(t.get("secs") or 0)
+            if t.get("ok"):
+                r["fired"] += 1
+                if t.get("provider"): r["providers"][t["provider"]] = r["providers"].get(t["provider"], 0) + 1
+            else:
+                k = t.get("reject") or reject_class(t.get("why"))
+                r["rejects"][k if k in REJECT_KEYS else "other"] += 1
+            for k in t.get("rejects") or []:
+                r["rejects"][k if k in REJECT_KEYS else "other"] += 1
+        if rec.get("rung") in out: out[rec["rung"]]["landed"] += 1
+    for r in out.values():
+        r["secs"] = round(r["secs"], 1)
+        r["yield_pct"] = round(100.0 * r["fired"] / r["attempts"], 1) if r["attempts"] else 0.0
+        r["avg_secs"] = round(r["secs"] / r["attempts"], 1) if r["attempts"] else 0.0
+    try: _write(Path(job) / "build" / "rung_yield.json", out)
+    except Exception: pass
+    return out
+
+
+def log_yield(job, log=print):
+    y = rung_yield(job)
+    if not y: return y
+    log("Rung yield (attempts / fired / yield / seconds / rejects licence-faces-stand_in-subject-provenance):")
+    for name, r in sorted(y.items(), key=lambda kv: -kv[1]["attempts"]):
+        rj = r["rejects"]
+        log(f"  {name}: {r['attempts']} / {r['fired']} / {r['yield_pct']}% / {r['secs']:.0f}s (avg {r['avg_secs']}s), landed {r['landed']}; "
+            f"rejects {rj['licence']}-{rj['faces']}-{rj['stand_in']}-{rj['subject']}-{rj['provenance']}"
+            f" (quality {rj['quality']}, QC absent {rj['qc_absent']}, unavailable {rj['unavailable']}, n/a {rj['not_applicable']}, other {rj['other']})")
+    return y

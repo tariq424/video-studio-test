@@ -558,6 +558,30 @@ def own(job):
     except (OSError, ValueError): return False
 
 
+_VIDEO_EXT = (".mp4", ".mov", ".mkv", ".webm", ".m4v")
+
+
+def availability(job):
+    """Can the source rung ever land a clip for this job? -> (ok, why). Spec 12-19 item 2: a job whose source is text only
+    (pasted notes, a topic) has no video to excerpt, so the rung is off from planning on and says so - never a silent zero."""
+    src = Path(job) / "src"
+    if not src.is_dir():
+        return True, "no src folder: not checked"   # a job always has one; a bare folder (tests, tools) is not judged
+    try: meta = json.loads((src / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError): meta = {}
+    vids = [p for p in src.rglob("*") if p.suffix.lower() in _VIDEO_EXT] if src.is_dir() else []
+    if str(meta.get("source_kind") or "") == "text" and not vids:
+        return False, "text source (pasted notes / topic): no source video to excerpt"
+    if not meta and not vids:
+        return False, "no source metadata or video in src/"
+    if not (meta.get("webpage_url") or meta.get("url") or vids):
+        return False, "no source video URL or file"
+    cues = src / "source_cues.json"
+    if not cues.is_file() and not (src / "transcript.txt").is_file():
+        return False, "no source captions/cues: no moment can be matched to a line"
+    return True, f"source video: {str(meta.get('title') or (vids[0].name if vids else ''))[:80]}"
+
+
 def side_credit(job):
     """owner 2026-11-30: a clip of someone else's video (a YouTube channel's report) is credited on screen while it plays - a
     small vertical line along the side, never over the picture's middle. The owner's own footage carries none (and a faceless

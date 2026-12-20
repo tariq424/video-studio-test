@@ -7,11 +7,11 @@
 
 Every beat of the Short and the explainer gets one use:
   source   - the plan's own source moment (the clip itself); stock only after it
-  stock    - a real-world scene a free stock library is likely to have: stock is the FIRST rung, searched in the plan,
+  stock    - (spec 12-19: the DEFAULT) any beat real moving footage fits: stock is the FIRST rung, searched in the plan,
              asked of Muse; if it fails the walk goes down the rungs
   animate  - figures, charts, maps, trajectories, physics, spread / growth, a mechanism: STAGE / Atlas / physics first,
              never stock, never Muse
-  ai       - a specific scene stock will not have and an animation would not explain: Flow / AI pictures; no stock search
+  ai       - only an imagined / symbolic / unfilmed scene stock cannot show: Flow / AI pictures (stock still their backup)
 One DeepSeek call judges every beat (with a stock search term for the stock beats); the hard signals (figures, physics,
 process words, map / trajectory words) always win, and a beat the model could not judge gets the rule-based answer.
 Written to build/media_plan.json: {"long": {bid: {...}}, "short": {bid: {...}}}."""
@@ -30,17 +30,16 @@ AI_RUNGS = ("asset_bible", "flow_batch", "ai_image", "grok", "imagebot", "meta_c
             "marble", "local_i2v_own_frame", "wangp")
 ANIM_RUNGS = ("physics_react", "blender", "threejs", "motion", "hyperframes", "studio3d", "physics", "unreal")
 
-SYSTEM = """You plan the pictures of a narrated video, beat by beat, BEFORE anything is rendered. Most pictures are made in ONE
-batch by an image/video generator (Google Flow), so a stock search is only worth it where real footage clearly beats a
-generated picture. For every beat choose ONE use:
-- "ai" (the DEFAULT, most beats): a generated picture from the batch - places, buildings, rooms, offices, devices, screens,
-  objects, landscapes, ships, factories, a data center humming, an anonymous person typing at a computer, symbolic or
-  imagined images, the story's own setting. (Stock stays their backup if the picture fails.)
-- "stock": ONLY when real footage is clearly better: real unnamed PEOPLE doing real things (crowds, protests, workers,
-  traders on a floor, commuters, a press pack) or a person's small bodily action or emotion close up (coughing, sneezing,
-  crying, laughing, hugging, a tired face) - generated people look fake there, NEWS-type real events (rallies, disasters, police or military operations,
-  hearings, launches), or real-world motion hard to generate convincingly (sports, storms, traffic, fire, water).
-  Give "query": 3-8 plain words a person would type into a stock site (no style words, no names of real people, no logos).
+SYSTEM = """You plan the pictures of a narrated video, beat by beat, BEFORE anything is rendered. Spec 2026-12-19: real moving
+footage is the DEFAULT - licence-free stock (Pexels, Pixabay, Wikimedia Commons, public-domain archives) is searched for every
+beat it can fit, and a generated still is only the fallback. For every beat choose ONE use:
+- "stock" (the DEFAULT, most beats): any beat where real moving footage fits - people and crowds, workers, places, cities,
+  buildings, rooms, offices, landscapes, weather, vehicles, ships, factories, devices, screens, objects, animals, food, money,
+  news-type events, a known real person (licensed free footage of real people and faces is fine). Give "query": 2-4 short
+  plain subject words a person would type into a stock site, the subject first ("cattle farm kentucky", "capitol building",
+  "trading floor") - no style, mood, lens or camera words, no logos.
+- "ai": ONLY when stock cannot show it: an imagined, symbolic or impossible scene, a specific historical moment no camera
+  filmed, a private interior or event no free library would have, or a picture that must match an exact described look.
 - "animate": the point is a process, a quantity or a movement an animation explains better than footage: figures, charts,
   comparisons, maps, routes, timelines, trajectories (a plane suddenly dropping), physics (forces, collisions, falling),
   spread or growth (a germ spreading, a market spreading), a mechanism (how a chip or a weapon works).
@@ -75,6 +74,16 @@ PEOPLE = re.compile(r"\b(man|men|woman|women|person|people|child(?:ren)?|kids?|b
                     r"students?|teachers?|engineers?|farmers?|drivers?|pilots?|speakers?|audience|staff|employees?|face|hands?)\b", re.I)
 
 
+IMAGINED = re.compile(r"\b(imagin\w*|symbol\w*|metaphor\w*|surreal|fantasy|dream\w*|hypothetical|futuristic|"
+                      r"illustrat\w*|concept(?:ual)?|allegor\w*|ancient|medieval|centur(?:y|ies) ago|prehistoric)\b", re.I)
+
+
+def short_query(q, words=4):
+    """Spec 12-19 item 1: stock searches are short subject terms (2-4 words), style / camera words already stripped."""
+    w = [x for x in str(q or "").split() if x.lower() not in ("a", "an", "the", "of", "in", "on", "at", "with", "and")]
+    return " ".join(w[:words])
+
+
 def needs_real(text):
     """owner 2026-12-10: real footage beats a Flow picture only for people, news / real events or hard-to-generate motion."""
     return bool(STOCK_WORDS.search(text or "") or PEOPLE.search(text or ""))
@@ -85,7 +94,8 @@ def rule(vo, shot="", named=False):
     motion with no named person; everything else is a Flow-batch picture (ai)."""
     if hard(vo, shot): return "animate"
     if named: return "stock"   # owner 2026-12-10: a known person shown -> real free footage of them (a person request)
-    return "stock" if STOCK_WORDS.search(f"{vo or ''} {shot or ''}") else "ai"
+    # spec 2026-12-19 item 1: stock is the default wherever moving footage fits; ai only for imagined / symbolic scenes
+    return "ai" if IMAGINED.search(f"{vo or ''} {shot or ''}") else "stock"
 
 
 _NOT_NAME = re.compile(r"^(the|a|an|but|and|or|so|if|when|then|even|our|his|her|their|this|that|these|those|host|mr|mrs|ms|"
@@ -213,8 +223,10 @@ def judge(cfg, beats, log=print):
             q = stock_exchange.compact(b["queries"][0] if b["queries"] else b["shot"]) or stock_exchange.compact(b["vo"])
         if person and person.split()[-1].lower() not in q.lower():
             q = f"{person} {stock_exchange.compact(b['vo'])}".strip()   # the person in the line's own context
-        if use == "stock" and not person and not needs_real(f"{q} {b['shot']}"):   # a place / object: the Flow batch makes it
-            use, q, by = "ai", "", by + "; no people / news / hard motion -> Flow"
+        if use == "stock" and not person:   # spec 12-19: places / objects ARE stock now (was demoted to Flow); short terms
+            q = short_query(q) or q
+        if use == "stock" and not q.strip():
+            use, by = "ai", by + "; no searchable subject -> generated picture"
         out[key] = {"use": use, "query": q, "why": str(m.get("why") or "")[:120], "by": by}
         if person: out[key]["person"] = person
     return out
