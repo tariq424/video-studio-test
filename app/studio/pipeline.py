@@ -13,6 +13,16 @@ POST_STAGES = [("smoke", "smoke test", 900), ("smoke_repair", "smoke repair (re-
                ("qc", "frame QC", 1800)]
 
 
+def _asset_preflight(cfg, j, log, mode):
+    """Spec 12-19 item 3: login / service / source preflight before the FIRST beat of either cut (idempotent, never fatal)."""
+    try:
+        from . import plan_manifest as _pm
+        _pm.preflight_services(cfg, j.dir, log, mode=mode)
+    except Exception as e_:
+        _bn = "=" * 72
+        log(f"{_bn}\nASSET PREFLIGHT FAILED ({type(e_).__name__}: {str(e_)[:400]})\n{_bn}")
+
+
 class PostStage:
     """Phase A4 (2026-12-19): one named post-assembly stage. The job page shows what is running (stage + prog.where), each stage
     has a wall-clock budget (its stop() turns true past it, so loops end between beats), and its outcome is recorded as
@@ -821,7 +831,13 @@ class Studio:
                 else:
                     j.save(status="error", error=str(e)[:500])
                     if not hard and not needs_owner(e):
-                        j.log("Still crashing after 3 tries at this stage: kept as failed for the fix; Resume continues from here")
+                        j.log("Still crashing after 3 tries at this stage: kept as failed for the fix; Resume continues from here"
+                              + ("" if j.state.get("crash_resumed") else "; the idle watchdog resumes it once more after a cool-down"))
+                        try:   # spec 12-19 item 5: a crash loop is FLAGGED, never a silent failed job
+                            from . import revisit
+                            revisit.plant(j.dir, stage=stg, rung="crash", failure_class="crash_loop",
+                                          reason=f"crash loop at {stg}: {str(e)[:200]}")
+                        except Exception: pass
             finally:
                 self.current = None
                 try:   # a job never leaves an on-demand WanGP holding VRAM (error, cancel or success)
@@ -1137,6 +1153,7 @@ class Studio:
                 from . import premake; premake.run_short(j.dir, j.short_plan(), cfg, log, stop)
             elif st in ("short_stock", "short_voice", "short_fallback", "short_render"):
                 sp = j.short_plan()
+                if st == "short_stock": _asset_preflight(cfg, j, log, mode)
                 if st == "short_stock" and not gpu_held:
                     # owner 2026-12-14 (GPU-light): another job holds the GPU - the footage (network + DeepSeek) is searched now
                     # without it, and only the narration waits for the GPU
@@ -1210,13 +1227,7 @@ class Studio:
             else:
                 plan = j.plan()
                 if st == "charts":
-                    if mode in ("long", "both"):
-                        try:
-                            from . import plan_manifest as _pm
-                            _pm.preflight_services(cfg, j.dir, log, mode=mode)
-                        except Exception as e_:
-                            _bn = "=" * 72
-                            log(f"{_bn}\nASSET PREFLIGHT FAILED ({type(e_).__name__}: {str(e_)[:400]})\n{_bn}")
+                    _asset_preflight(cfg, j, log, mode)
                     render.do_charts(j.dir, plan, cfg, log)
                 elif st == "voice":
                     try:   # owner 2026-12-10 (plan item 10): the web picture rungs work while the narrator reads

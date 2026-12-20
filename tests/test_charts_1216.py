@@ -212,9 +212,15 @@ class StockAndEcho1216(unittest.TestCase):
         logs = []
         c = {"cfg": {"stock_breaker_misses": 3}, "job": job, "bid": "b", "koda_tried": True, "pool": {}, "shot": "s", "vo": "v",
              "log": logs.append}
+        # spec 12-19: only EMPTY stock answers trip the breaker; candidates that fail the fit gate never switch stock off
         with mock.patch.object(conveyor, "_read", lambda *a, **k: {"b": [{"id": 1}]}), \
              mock.patch.object(conveyor, "_dir", lambda *a, **k: __import__("pathlib").Path("G:/nowhere")), \
              mock.patch.object(conveyor, "_stock_try", lambda *a, **k: (None, "none passed")):
+            for _ in range(4): out, why = conveyor._r_stock(c)
+        self.assertNotIn("stock off", why)
+        with mock.patch.object(conveyor, "_read", lambda *a, **k: {"b": []}), \
+             mock.patch.object(conveyor, "_dir", lambda *a, **k: __import__("pathlib").Path("G:/nowhere")), \
+             mock.patch.object(conveyor, "wide_search", lambda *a, **k: []):
             for _ in range(3): conveyor._r_stock(c)
             out, why = conveyor._r_stock(c)
         self.assertIsNone(out); self.assertIn("stock off", why)

@@ -587,7 +587,49 @@ def _prompt_of(P, bid):
     return {"prompt": r.get("prompt", ""), "prompt_by": r.get("by", "")}
 
 
+def _prov_maps(job):
+    """build/provenance_trace.json (provider, licence, id, page - conveyor locks) and build/provenance.json (rung per beat)."""
+    out = []
+    for name in ("provenance_trace.json", "provenance.json"):
+        try: out.append(json.loads((Path(job) / "build" / name).read_text(encoding="utf-8")))
+        except (OSError, ValueError): out.append({})
+    return out
+
+
+def provenance_label(trace, prov, bid):
+    """Spec 12-19 item 6: the exact rung and provider of one beat, for the job page. -> (label, record) or ("", None)."""
+    t = trace.get(bid) or {}; p = prov.get(bid) or {}
+    if not t and not p: return "", None
+    rung = t.get("rung") or p.get("rung") or "?"
+    provider = t.get("provider") or ""
+    if not provider:
+        m = re.match(r"\[([^\]]+)\]", str(p.get("made_with") or ""))
+        provider = m.group(1) if m else ""
+    bits = [f"rung {rung}"] + ([f"provider {provider}"] if provider else [])
+    if t.get("licence"): bits.append(f"licence {t['licence']}")
+    if t.get("id"): bits.append(f"id {t['id']}")
+    if t.get("animated_still_from"): bits.append(f"animated from {t['animated_still_from']}")
+    rec = {"rung": rung, "provider": provider, **{k: t[k] for k in ("licence", "id", "page", "author", "query") if t.get(k)}}
+    return "Made by: " + " · ".join(bits), rec
+
+
 def beats(job, want=None):
+    """Timeline plus, per beat, `provenance` {rung, provider, licence, ...} and a "Made by:" line in its source note."""
+    r = _beats_raw(job, want)
+    try:
+        trace, prov = _prov_maps(job)
+        if trace or prov:
+            for b in r.get("beats") or []:
+                lab, rec = provenance_label(trace, prov, b.get("id"))
+                if rec:
+                    b["provenance"] = rec
+                    b["source"] = f"{b['source']}; {lab}" if b.get("source") else lab
+    except Exception:
+        pass
+    return r
+
+
+def _beats_raw(job, want=None):
     """The timeline for the job page: {kind, beats: [{id, start, dur, label, editable, rungs}]}. want: "short" / "long" to read
     that output's timeline without changing the editor's target (Newsroom's rung strip)."""
     if _iv(job): return _ie().beats(job)

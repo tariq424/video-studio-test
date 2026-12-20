@@ -122,6 +122,9 @@ class Guard:
         self.studio = studio
         self.watch = {}     # jid -> {"offset": log size when watching began, "stage": ..., "since": time the stage was first seen}
         self.flagged = {}   # jid -> time the guard asked it to stop
+        self.warned = {}    # jid -> log mtime of the quiet spell already flagged
+        self.idle_since = None
+        self.last_scan = 0.0
         threading.Thread(target=self._loop, name="stall-guard", daemon=True).start()
 
     def _loop(self):
@@ -139,10 +142,26 @@ class Guard:
             return
         jid = self.studio.current
         if not jid:
+            self.idle_tick(cfg, now)
             return
+        self.idle_since = None
         j = self.studio.job(jid); s = j.state
         if s.get("status") != "running":
             return
+        try: quiet = (now - (j.dir / "log.txt").stat().st_mtime) / 60
+        except OSError: quiet = 0
+        warn = float(cfg.get("stall_warn_minutes", 20))
+        if quiet >= warn and self.warned.get(jid) != int((j.dir / "log.txt").stat().st_mtime):
+            # spec 12-19 item 5: a quiet job is FLAGGED early - never a silent 90-minute hang
+            self.warned[jid] = int((j.dir / "log.txt").stat().st_mtime)
+            msg = (f"STALL WARNING: no log output for {quiet:.0f} min in '{s.get('stage')}' (flagged; stopped at "
+                   f"{cfg.get('stall_quiet_minutes', 90)} min if still quiet)")
+            j.log(msg); j.save(stall_warning=dict(reason=msg, at=now))
+            try:
+                from . import revisit
+                revisit.plant(j.dir, stage=str(s.get("stage") or ""), rung="stall_guard", failure_class="timeout", reason=msg)
+            except Exception:
+                pass
         w = self.watch.get(jid)
         if w is None:
             try: size = (j.dir / "log.txt").stat().st_size
@@ -164,3 +183,55 @@ class Guard:
         j.save(stall=dict(reason=reason, at=now), error=f"Stopped by the stall guard: {reason[:300]}")
         self.flagged[jid] = now
         self.studio.cancel_job(jid)
+
+
+def stranded(jobs_dir, now, idle_min=15, crash_cool_min=30, days=3):
+    """Spec 12-19 item 5 (no 8 h idle): jobs that should be running while the studio sits idle. -> [(jid, why, kind)]:
+    kind "queued" (queued but not in the worker's queue: re-queue) or "crash_loop" (failed after its 3 crash retries, cooled
+    down: one more automatic resume, then it stays flagged for the fix)."""
+    out = []
+    cut = time.strftime("%Y%m%d", time.localtime(now - days * 86400))
+    for d in sorted(Path(jobs_dir).iterdir()) if Path(jobs_dir).is_dir() else []:
+        if not d.is_dir() or d.name[:8] < cut: continue
+        f = d / "state.json"
+        try: st = json.loads(f.read_text(encoding="utf-8")); age = (now - f.stat().st_mtime) / 60
+        except (OSError, ValueError): continue
+        if st.get("status") == "queued" and age >= idle_min and not st.get("cancelled"):
+            out.append((d.name, f"queued {age:.0f} min with nothing running", "queued"))
+        elif (st.get("status") == "error" and int(st.get("auto_retries") or 0) >= 3 and not st.get("crash_resumed")
+              and age >= crash_cool_min and not st.get("stall")):
+            out.append((d.name, f"crash loop at '{st.get('retry_stage') or st.get('stage')}', cooled {age:.0f} min", "crash_loop"))
+    return out
+
+
+def _idle_tick(self, cfg, now):
+    """Nothing running: after stall_idle_minutes, a stranded queued job is re-queued and a cooled crash-looped job gets one
+    more automatic resume - each FLAGGED in its log and revisit. Checked every 5 min; never while the queue holds work."""
+    if self.idle_since is None: self.idle_since = now
+    if now - self.last_scan < 300: return
+    self.last_scan = now
+    try:
+        if self.studio.q.qsize(): return
+    except Exception:
+        return
+    idle_min = float(cfg.get("stall_idle_minutes", 15))
+    if (now - self.idle_since) / 60 < idle_min: return
+    for jid, why, kind in stranded(self.studio.jobs_dir(), now, idle_min, float(cfg.get("crash_resume_cooldown_min", 30))):
+        j = self.studio.job(jid)
+        if kind == "crash_loop":
+            j.save(status="queued", error="", auto_retries=0, crash_resumed=True)
+            msg = f"IDLE WATCHDOG: {why}; one automatic resume from the saved state (flagged; a 4th crash stays failed for the fix)"
+        else:
+            msg = f"IDLE WATCHDOG: {why}; re-queued (flagged)"
+        j.log(msg)
+        try:
+            from . import revisit
+            revisit.plant(j.dir, stage="queue", rung="stall_guard", failure_class="timeout", reason=msg)
+        except Exception:
+            pass
+        self.studio._enqueue(jid)
+        self.idle_since = None
+        return   # one at a time: the queue takes it from here
+
+
+Guard.idle_tick = _idle_tick

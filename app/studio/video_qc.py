@@ -620,3 +620,86 @@ def start(cfg, job, log=print, flagged=()):
     _RUNNING[key] = t
     t.start()
     return t
+
+# ------------------------------------------------------------------ spec 12-19 item 3: absent QC keeps clips
+def route_preflight(cfg, job, log=print, prober=None):
+    """Before the first beat: is Koda's QC route usable? Reads the exchange repo and the newest QC results (no interactive
+    login). -> {"ok": True | False | None, "why"}. Known absent -> QC is marked absent for the job up front, so no beat waits
+    minutes for a verdict that cannot come; landed clips are kept and flagged (pending_gate checks them if QC comes back)."""
+    if mode_of(cfg) == "off":
+        return {"ok": None, "why": "QC off in settings"}
+    from . import stock_exchange as sx
+    try:
+        rp = sx.repo(cfg)
+    except Exception as e:
+        rp = None
+    if rp is None or not (Path(rp) / ".git").exists():
+        out = {"ok": False, "why": "claude-exchange repo missing: Koda cannot be asked"}
+    else:
+        seen = {a: probe_account(cfg, a, log, prober=prober) for a in accounts_of(cfg)}
+        oks = [ok for ok, _ in seen.values()]
+        detail = "; ".join(f"{a}: {w}" for a, (_, w) in seen.items())[:300]
+        if any(ok is True for ok in oks):
+            out = {"ok": True, "why": f"QC answering ({detail})"}
+        elif oks and all(ok is False for ok in oks):
+            out = {"ok": False, "why": f"every QC account's last answer was absent ({detail})"}
+        else:
+            out = {"ok": None, "why": f"QC state unknown; asked per clip ({detail})"}
+    if out["ok"] is False and not job_disabled(job):
+        _loud_disable(job, cfg, "preflight: " + out["why"], list(accounts_of(cfg)), log)
+    return out
+
+
+def _pending_path(job):
+    return Path(job) / "build" / "video_qc_pending.json"
+
+
+def load_pending(job):
+    try: return json.loads(_pending_path(job).read_text(encoding="utf-8"))
+    except (OSError, ValueError): return {}
+
+
+def mark_pending(job, *, bid, rung, clip, prompt, vo, real, people):
+    """A clip kept without a QC verdict (service absent). Never a pass: flagged in revisit and listed for pending_gate."""
+    job = Path(job)
+    d = load_pending(job)
+    d[bid] = {"bid": bid, "rung": rung, "clip": str(clip), "prompt": str(prompt or "")[:1500], "vo": str(vo or "")[:1500],
+              "real": bool(real), "people": list(people or ()), "verdict": None, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    (job / "build").mkdir(parents=True, exist_ok=True)
+    _pending_path(job).write_text(json.dumps(d, indent=1), encoding="utf-8")
+    try:
+        from . import revisit
+        revisit.plant(job, beat_id=bid, stage="video_qc", rung=rung, failure_class="service_absent",
+                      reason="clip kept without QC verdict (QC absent); checked before assembly if QC is alive")
+    except Exception:
+        pass
+
+
+def pending_gate(cfg, job, log=print, stop=lambda: False, asker=None, sleep=time.sleep):
+    """Before assembly, ONLY when QC is alive: ask for a verdict on every kept-unverified clip. A REJECT flags the beat for
+    the splice repair (revisit, from gate_beat); nothing is dropped here. -> {"checked", "rejected", "left", "skipped"}."""
+    job = Path(job)
+    d = load_pending(job)
+    todo = [r for r in d.values() if r.get("verdict") is None]
+    res = {"checked": 0, "rejected": 0, "left": len(todo), "skipped": ""}
+    if not todo:
+        return res
+    if not enforce_on(cfg) or job_disabled(job):
+        res["skipped"] = "QC absent/off"
+        log(f"Pre-assembly QC: skipped (QC absent); {len(todo)} kept clip(s) stay UNVERIFIED and flagged - never counted as passed")
+        return res
+    for r in todo:
+        if stop(): break
+        if not Path(r["clip"]).is_file():
+            r["verdict"] = "missing"; continue
+        action, rec = gate_beat(cfg, job, bid=r["bid"], clip=r["clip"], prompt=r["prompt"], vo=r["vo"], real=r["real"],
+                                people=r["people"], rung=r["rung"], more_rungs=[], log=log, stop=stop, asker=asker, sleep=sleep)
+        if action == "absent":
+            log("Pre-assembly QC: service went absent again; the rest stay flagged"); break
+        r["verdict"] = (rec or {}).get("verdict") or action
+        res["checked"] += 1
+        if action != "allow": res["rejected"] += 1
+    _pending_path(job).write_text(json.dumps(d, indent=1), encoding="utf-8")
+    res["left"] = sum(1 for r in d.values() if r.get("verdict") is None)
+    log(f"Pre-assembly QC: {res['checked']} kept clip(s) checked, {res['rejected']} flagged for repair, {res['left']} still unverified")
+    return res

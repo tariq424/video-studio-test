@@ -58,6 +58,20 @@ def _disable_rung(guard, name, reason, log):
             log(f"  RUNG OFF: {name} -> service absent ({str(reason)[:120]})")
 
 
+def _qc_login_preflight(cfg, job, pf, log):
+    """Spec 12-19 item 3: Koda's QC route checked before the first beat (no ChatGPT login, no interactive sign-in)."""
+    from . import video_qc as vq
+    if vq.mode_of(cfg) == "off":
+        return
+    try:
+        r = vq.route_preflight(cfg, job, log)
+    except Exception as e:
+        r = {"ok": None, "why": f"preflight error ({type(e).__name__}: {str(e)[:120]}); asked per clip"}
+    pf["qc_accounts"] = {"koda": r}
+    log(f"  QC route (Koda): {'answering' if r['ok'] else 'ABSENT - clips kept + flagged, no per-beat wait' if r['ok'] is False else 'unknown - asked per clip'}"
+        f" ({str(r['why'])[:160]})")
+
+
 def preflight_services(cfg, job_dir, log=print, *, mode="long"):
     """Once per job before the explainer asset stages (charts+). Idempotent."""
     from .pipeline import Job
@@ -72,16 +86,12 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
             am = {}
     if (am.get("preflight") or {}).get("done"):
         return am.get("preflight")
-    if mode == "short":
-        return {}
     log("== asset preflight (login / service availability) ==")
     pf = {"done": True, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "qc_accounts": {}, "services": {}, "disabled_rungs": []}
     from . import video_qc as vq, rung_guard, revisit
 
     # Phase A 2026-12-19 (owner): planning never checks a ChatGPT login and never turns QC off up front. QC is asked of
     # Koda directly, clip by clip; a clip with no verdict is never a silent pass (video_qc.gate_beat: next rung / floor).
-    if vq.mode_of(cfg) != "off":
-        pf["qc_accounts"] = {"koda": {"ok": None, "why": "asked directly per clip (no login check)"}}
     guard = rung_guard.for_job(job)
     from . import wangp
     if not wangp.installed(cfg):
@@ -104,6 +114,14 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
         _disable_rung(guard, "flow", fwhy or "flow batch unavailable", log)
         revisit.plant(job, stage="preflight", rung="flow", failure_class="service_absent", reason=fwhy or "flow absent")
         pf["disabled_rungs"].append("flow")
+    from . import source_visuals
+    s_ok, s_why = source_visuals.availability(job)
+    pf["services"]["source"] = {"ok": s_ok, "reason": s_why}
+    if not s_ok:
+        log(f"  RUNG OFF: source -> {s_why} (source excerpts will be 0 for this job by design, not by failure)")
+        revisit.plant(job, stage="preflight", rung="source", failure_class="service_absent", reason=s_why)
+        pf["disabled_rungs"].append("source")
+    _qc_login_preflight(cfg, job, pf, log)
     am["preflight"] = pf
     am.setdefault("beats", [])
     am.setdefault("assets", {})
@@ -233,6 +251,59 @@ def _qc_fields(job, rec, cfg, bid, flagged):
     return "ABSENT", rec.get("account") or "", True
 
 
+def still_mp4(job, bid, image, secs, vo="", rung="", provider=""):
+    """Spec 12-19 item 7: one landed still -> its own MP4: that single image, the beat's narration length, an eased camera
+    move, NO overlay (no text, caption or chip), labelled in the file's metadata. -> rel path (from the job dir)."""
+    from . import animated_still, media
+    job = Path(job)
+    d = job / "build" / "stills_mp4"; d.mkdir(parents=True, exist_ok=True)
+    raw, out = d / f"{bid}_raw.mp4", d / f"{bid}.mp4"
+    animated_still.render(image, max(1.0, float(secs or 5.0)), raw, animated_still.pick_motion(vo or ""))
+    label = f"beat={bid}; rung={rung or '?'}; provider={provider or '?'}; still={Path(image).name}; made=still_own_mp4"
+    media.ff("-i", str(raw), "-c", "copy", "-metadata", f"title={job.name}:{bid}", "-metadata", f"comment={label}",
+             "-movflags", "+faststart", str(out), timeout=120)
+    try: raw.unlink()
+    except OSError: pass
+    if not media.ok(out, 0.2): raise RuntimeError("still MP4 not written")
+    return out.relative_to(job).as_posix()
+
+
+def still_mp4s(job, plan, beats, bare, cstate, log=print):
+    """Every bare still of the manifest gets its MP4; the conveyor state points at it (the still stays as still_file), so
+    assembly strings clips only. -> set of beat ids made."""
+    from . import conveyor as conv
+    job = Path(job); made = set()
+    vo_of = {v["id"]: conv.vo_of(plan, s, v) for s in plan.get("sections") or [] for v in s.get("visuals") or []}
+    try: trace = json.loads((job / "build" / "provenance_trace.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError): trace = {}
+    by = {b["id"]: b for b in beats}
+    vis = {v["id"]: v for s in plan.get("sections") or [] for v in s.get("visuals") or []}
+    sf = conv._dir(job) / "state.json"; st = conv._read(sf, {})
+    for bid in bare:
+        b = by[bid]; rec = st.get(bid) or cstate.get(bid) or {}
+        try:
+            rel = still_mp4(job, bid, job / b["path"], rec.get("slot") or 5.0, vo_of.get(bid, ""), b.get("rung"),
+                            (trace.get(bid) or {}).get("provider", ""))
+        except Exception as e:
+            log(f"  {bid}: still MP4 failed ({type(e).__name__}: {str(e)[:120]}); flagged"); continue
+        if bid in st:
+            st[bid] = dict(st[bid], still_file=st[bid].get("file"), file=rel)
+        v = vis.get(bid)
+        if v is not None:   # assembly reads the plan: the beat now strings its MP4, the still is kept beside it
+            if v.get("stock"): v["still_file"] = v["stock"]
+            v.update(stock=rel, type="motion")
+        b["path"] = rel; made.add(bid)
+        log(f"  {bid}: landed still -> its own MP4 ({rel}, {float(rec.get('slot') or 5.0):.1f}s, no overlay, labelled)")
+    if made:
+        conv._write(sf, st)
+        try:
+            from .pipeline import Job
+            Job(job).save_plan(plan)
+        except Exception as e:
+            log(f"  still MP4s: plan not saved ({str(e)[:100]})")
+    return made
+
+
 def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
     job = Path(job_dir)
     cstate = _conv_state(job)
@@ -282,6 +353,9 @@ def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
         assets["captions"] = False
     # owner addendum 2026-12-19: EACH landed still gets its own MP4 (animated / camera move), every beat; never a bare image
     bare = [b["id"] for b in beats if b["ready"] and b.get("path") and Path(str(b["path"])).suffix.lower() in _IMG and b["rung"] != "card"]
+    if bare and cfg.get("still_own_mp4", True):   # spec 12-19 item 7: make each one's MP4 now, before stringing
+        made = still_mp4s(job, plan, beats, bare, cstate, log)
+        bare = [b for b in bare if b not in made]
     for bid in bare:
         log(f"  {bid}: landed still has no MP4 of its own (every-still coverage)")
         try:
@@ -379,4 +453,15 @@ def finish_planning(cfg, job_dir, plan, jid, log=print, stop=lambda: False, save
     tracks = {}
     if cfg.get("music_on", True) and cfg.get("music_long", True):
         tracks = music.plan_for_job(cfg, job_dir, plan, jid, log, kind="long")
+    try:   # spec 12-19 item 8: per-rung yield for this job (log + build/rung_yield.json)
+        conv.log_yield(job, log)
+    except Exception as e:
+        log(f"Rung yield not computed ({str(e)[:120]})")
+    try:   # spec 12-19 item 3: kept-unverified clips get their QC verdict now, only if QC is alive
+        from . import video_qc
+        video_qc.pending_gate(cfg, job, log, stop)
+    except Exception as e:
+        if str(e) == "cancelled":
+            raise
+        log(f"Pre-assembly QC skipped ({type(e).__name__}: {str(e)[:160]}); kept clips stay flagged")
     return build_manifest(cfg, job_dir, plan, log, music=tracks, jid=jid)

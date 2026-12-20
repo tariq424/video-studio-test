@@ -330,7 +330,8 @@ def test_conveyor_soft_reject_one_retry_then_flagged_continue(tmp_path, monkeypa
     assert any("soft reject on retry" in (e.get("reason") or "") for e in (st.get("revisit_queue") or []))
 
 
-def test_enforce_conveyor_drops_on_absent_qc(tmp_path, monkeypatch):
+def test_enforce_conveyor_keeps_landed_clip_on_absent_qc(tmp_path, monkeypatch):
+    """Spec 12-19 item 3: an absent QC never discards a landed clip - kept, flagged, listed for the pre-assembly QC pass."""
     from app.studio import conveyor
     import studio.director as d
     monkeypatch.setattr(d, "provenance", lambda *a, **k: None)
@@ -354,8 +355,9 @@ def test_enforce_conveyor_drops_on_absent_qc(tmp_path, monkeypatch):
     s = {"id": "s1", "vo": "harbour", "visuals": [v]}
     rec = conveyor.beat({"conveyor_rungs": ["stock", "cloud"], "video_qc_mode": "enforce"}, job, {"sections": [s]}, s, v,
                         6.0, {}, 0, {}, print, lambda: False)
-    assert rec["rung"] == "card"
+    assert rec["rung"] == "stock"
     store = vq.load_store(job)
     assert store.get("disabled")
+    assert "s1_0" in vq.load_pending(job) and vq.load_pending(job)["s1_0"]["verdict"] is None
     st = json.loads((job / "state.json").read_text(encoding="utf-8"))
     assert st.get("revisit_queue")
