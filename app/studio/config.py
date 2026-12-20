@@ -164,6 +164,7 @@ DEFAULTS = {
     "conveyor_gallery_max": None,      # beats a video that get a 3D scene-library template (carousel / curved wall / screen grid)
     "conveyor_pool_wait_secs": 300,
     "scene_lib_max_secs": 24,
+    "koda_generate_on": False,   # owner addendum 2026-12-19: no explicit "generate" asks; the pipeline asks Koda for media only
     "koda_max_per_job": 12,   # 2026-12-16: Koda image GENERATION per job (her only limit)
     "video_qc_mode": "enforce",   # 2026-12-18: pre-assembly QC gate (off / shadow post-job log / enforce); shadow when configured
     "video_qc_accounts": ["primary", "yahoo_shadow"],   # ChatGPT accounts tried in order (failover on absent / signed-out / no verdict)
