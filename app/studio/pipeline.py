@@ -8,6 +8,46 @@ STAGES = ["transcript", "script", "short_script", "review", "short_stock", "shor
           "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"]
 LONG = {"script", "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"}
 SHORT = {"short_script", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render"}
+POST_STAGES = [("smoke", "smoke test", 900), ("smoke_repair", "smoke repair (re-splice flagged beats)", 1500),
+               ("video_qc", "video QC (Koda)", 180), ("gemini", "final judge", 900), ("qc", "frame QC", 1800)]
+
+
+class PostStage:
+    """Phase A4 (2026-12-19): one named post-assembly stage. The job page shows what is running (stage + prog.where), each stage
+    has a wall-clock budget (its stop() turns true past it, so loops end between beats), and its outcome is recorded as
+    post_stages[name] = done | timeout | failed | skipped with seconds. Never raises out of the job: a failed stage is logged."""
+    def __init__(self, j, name, log, stop, cfg, i, n):
+        self.j, self.name, self.log, self.outer, self.i, self.n = j, name, log, stop, i, n
+        lab = {k: (l, b) for k, l, b in POST_STAGES}[name]
+        self.label = lab[0]
+        self.budget = float((cfg.get("post_stage_timeouts") or {}).get(name, lab[1]))
+        self.t0 = time.time(); self.timed_out = False
+
+    def stop(self):
+        if self.outer(): return True
+        if time.time() - self.t0 > self.budget:
+            if not self.timed_out: self.log(f"Post-assembly {self.label}: TIMEOUT after {self.budget:.0f}s - stopping it; what is left goes to the beat editor")
+            self.timed_out = True
+        return self.timed_out
+
+    def __enter__(self):
+        where = f"Post-assembly {self.i}/{self.n}: {self.label}"
+        self.j.save(stage=f"post:{self.name}", prog={"out": "both", "stage": where, "n": 0, "of": 0, "where": where, "post_n": self.i, "post_of": self.n})
+        self.log(f"{where} - started (budget {self.budget:.0f}s)")
+        return self
+
+    def __exit__(self, et, ev, tb):
+        secs = round(time.time() - self.t0, 1)
+        if et is not None and (str(ev) == "cancelled" or et.__name__ == "Paused"): status = "stopped"
+        elif et is not None: status = "failed"
+        else: status = "timeout" if self.timed_out else "done"
+        ps = dict(self.j.state.get("post_stages") or {}); ps[self.name] = {"status": status, "secs": secs, "label": self.label}
+        if et is not None and status == "failed": ps[self.name]["error"] = f"{et.__name__}: {str(ev)[:200]}"
+        self.j.save(post_stages=ps)
+        self.log(f"Post-assembly {self.label}: {status.upper()} in {secs:.0f}s" + (f" ({et.__name__}: {str(ev)[:160]})" if status == "failed" else ""))
+        return status == "failed"   # a failed stage never stops the job; stop/pause propagate
+
+
 def stages_for(mode): return [s for s in STAGES if not ((mode == "short" and s in LONG) or (mode == "long" and s in SHORT))]
 
 SMOKE_SECS = 30.0   # "smoke test" Shorts: about 75 words of narration including the closing line
@@ -1303,32 +1343,33 @@ class Studio:
                 j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); finish_partial(j, cfg, log); return
             d = j.state.get("done", []); d.append(st); j.save(done=d)
             if st in ("script", "short_script"): _send_music(j, cfg, log, ("long",) if st == "script" else ("short",))
-        try:   # owner 2026-12-05: every beat of every finished video scanned for the bugs already fixed once (beat_smoke.CATALOG)
+        _npost = len(POST_STAGES); j.save(post_stages={})
+        smoke = {}
+        with PostStage(j, "smoke", log, stop, cfg, 1, _npost) as ps_:   # owner 2026-12-05: every beat scanned against beat_smoke.CATALOG
             from . import beat_smoke
-            smoke = {}
             for mp4 in sorted((j.dir / "output").glob("*.mp4")):
                 tj = j.dir / ("short" if "short" in mp4.stem.lower() else "build") / "public" / "teaser.json"
-                if not tj.exists() or stop(): continue
+                if not tj.exists() or ps_.stop(): continue
                 log(f"Smoke test: {mp4.name}")
                 bad = beat_smoke.scan(mp4, json.loads(tj.read_text(encoding="utf-8")), log)
                 if bad: smoke[mp4.name] = sorted(bad)
             j.save(smoke_open=smoke)
-            if smoke and cfg.get("smoke_repair_on", True) and not stop():
-                # 2026-12-16 (job 20261215_232549 shipped with flags on Short b1-b5): picture bugs are re-spliced from media on
-                # disk (smoke_repair), then only those beats are scanned again. What is left stays for the beat editor.
+        with PostStage(j, "smoke_repair", log, stop, cfg, 2, _npost) as ps_:
+            # 2026-12-16 (job 20261215_232549 shipped with flags on Short b1-b5): picture bugs are re-spliced from media on
+            # disk (smoke_repair), then only those beats are scanned again. What is left stays for the beat editor.
+            if smoke and cfg.get("smoke_repair_on", True) and not ps_.stop():
                 from . import smoke_repair
                 log(f"Smoke repair: {sum(len(v) for v in smoke.values())} flagged beat(s)")
-                smoke_repair.repair(j.dir, cfg, log, stop)
-        except Exception as e:
-            if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
-            log(f"Smoke test skipped ({type(e).__name__}: {str(e)[:200]})")
-        try:   # owner 2026-12-16: Koda checks clips; 2026-12-18: enforce gates in conveyor; shadow only when configured
+                smoke_repair.repair(j.dir, cfg, log, ps_.stop)
+            else: log("  nothing flagged" if not smoke else "  smoke repair off")
+        with PostStage(j, "video_qc", log, stop, cfg, 3, _npost):   # owner 2026-12-16: Koda checks clips; enforce gates in the conveyor
             from . import video_qc
             if video_qc.mode_of(cfg) == "shadow" and not stop():
                 video_qc.start(cfg, j.dir, log, flagged=[b for v in (j.state.get("smoke_open") or {}).values() for b in v])
-        except Exception as e:
-            log(f"Video QC not started ({type(e).__name__}: {str(e)[:120]})")
+            else: log("  (enforce mode: clips were judged in the conveyor)")
+        _gem = PostStage(j, "gemini", log, stop, cfg, 4, _npost)
         if cfg.get("gemini_judge_on", True) and not stop():
+          with _gem:
             # owner 2026-12-05: "once the video is done ... Gemini ... ask about issues like narration mismatch, judder and other
             # bugs we have found". Gemini watches each finished video; its findings, mapped to beats, are kept as judge_open for
             # the beat editor. Every confirmed new kind of finding becomes a beat_smoke check (and the guard then fixes it in
@@ -1339,7 +1380,7 @@ class Studio:
                 for mp4 in sorted((j.dir / "output").glob("*.mp4")):
                     k = "short" if "short" in mp4.stem.lower() else "long"
                     tj = j.dir / ("short" if k == "short" else "build") / "public" / "teaser.json"
-                    if not tj.exists() or stop(): continue
+                    if not tj.exists() or _gem.stop(): continue
                     tz = json.loads(tj.read_text(encoding="utf-8"))
                     units = _edit.short_frames(tz)[0] if k == "short" else _edit._frames_of(tz)[0]
                     rep = gemini_judge.judge(cfg, j.dir, k, mp4, tz, units, log)
@@ -1350,12 +1391,13 @@ class Studio:
                 log(f"Gemini judge skipped ({type(e).__name__}: {str(e)[:200]})")
         if cfg.get("qc_on", False) and not gpu_held:   # frame QC uses the GPU (vision model): keep/take the lock (Claude)
             gpu_lock.acquire(desc=f"job:{jid}:qc"); gpu_held = True
-        if cfg.get("qc_on", False):   # (off until calibrated: the first run flagged most news frames) owner, 2026-10-24: frame QC on every video (fingers, smudges, sideways, blur, giant faces)
+        if cfg.get("qc_on", False):
+          with PostStage(j, "qc", log, stop, cfg, 5, _npost) as _qcs:   # (off until calibrated: the first run flagged most news frames) owner, 2026-10-24: frame QC on every video (fingers, smudges, sideways, blur, giant faces)
             try:
                 from . import qc
                 if qc.available(cfg):
                     for mp4 in sorted((j.dir / "output").glob("*.mp4")):
-                        if stop(): break
+                        if _qcs.stop(): break
                         vert = "short" in mp4.stem.lower() or "9_16" in mp4.stem
                         log(f"Quality check: {mp4.name}")
                         fix = str(cfg.get("qc_mode", "report")).strip().lower() == "fix"
@@ -1393,7 +1435,10 @@ class Studio:
                 from . import insert
                 insert.reapply(j.dir, cfg, log)
             except Exception as e: log(f"Your inserts not put back ({str(e)[:200]})")
-        j.save(status="finished", stage="done"); log("Finished.")
+        _ps = j.state.get("post_stages") or {}
+        _left = [f"{v.get('label', k)} {v['status']}" for k, v in _ps.items() if v.get("status") not in ("done",)]
+        j.save(status="finished", stage="done", prog={"out": "post", "stage": "done", "n": 0, "of": 0, "where": "done"})
+        log("Finished." + (f" Post-assembly notes: {'; '.join(_left)}" if _left else ""))
         _backup(j, log)
         if j.state.get("trace"):
             debug.trace(j.dir, {"ev": "finished"}); p = debug.render_md(j.dir)
