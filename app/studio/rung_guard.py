@@ -281,6 +281,9 @@ def timed(call, secs, name, log, label, stop=None):
     return box.get("r"), None
 
 
+NO_RETRY = {"meta_chain"}
+
+
 def run(guard, name, call, outcome, why_of, log, label, stop=lambda: False, cfg=None):
     """Run one rung through the guard. `call()` -> result; `outcome(result)` -> "fired" / "failed" / "skipped";
     `why_of(result)` -> reason. -> (result, off_reason). When the rung is off, call is not made and result is None.
@@ -300,7 +303,8 @@ def run(guard, name, call, outcome, why_of, log, label, stop=lambda: False, cfg=
     result = once()
     secs = time.time() - t0
     why = str(why_of(result) or "")
-    if outcome(result) == "failed" and not why.startswith("runaway") and not stop() and secs < RETRY_IF_UNDER and guard.transient(why):
+    # owner addendum 2026-12-19: meta_chain (Meta AI account, own allowance) - one failure = flag + move on, no retry loop
+    if outcome(result) == "failed" and name not in NO_RETRY and not why.startswith("runaway") and not stop() and secs < RETRY_IF_UNDER and guard.transient(why):
         log(f"{label}{name}: transient failure ({why[:100]}); one backoff retry")
         time.sleep(RETRY_PAUSE)
         t1 = time.time(); result = once(); secs += time.time() - t1

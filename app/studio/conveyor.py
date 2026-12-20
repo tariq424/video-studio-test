@@ -50,7 +50,9 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized"],
           "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "animated_still_late", "stage", "stylized"]}
 # owner 2026-12-16: inside makers - Cloudflare, ImageBot, Koda's generated still, Grok, the ChatGPT chain, Meta; the rest after
-MAKERS_ORDER = ("cloud", "imagebot", "koda_image", "grok", "chatgpt_chain", "meta_chain")
+# owner addendum 2026-12-19: media Koda makes herself is not a pipeline rung (the pipeline only asks her for media; what she
+# does behind that ask is hers). meta_chain stays: Meta AI account allowance, independent of Koda.
+MAKERS_ORDER = ("cloud", "imagebot", "grok", "chatgpt_chain", "meta_chain")
 NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)",
               "animated_still_late": "animated still after makers (eased zoom on landed picture)"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",

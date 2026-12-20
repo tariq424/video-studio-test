@@ -31,7 +31,8 @@ def test_count_caps_are_off_by_default_and_koda_generation_keeps_twelve():
 def test_made_chain_order():
     assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized"]
     assert conveyor.CHAINS["specific"][:2] == ["source", "koda"]
-    assert conveyor.MAKERS_ORDER == ("cloud", "imagebot", "koda_image", "grok", "chatgpt_chain", "meta_chain")
+    assert conveyor.MAKERS_ORDER == ("cloud", "imagebot", "grok", "chatgpt_chain", "meta_chain")   # addendum 12-19: Koda-made is not a rung
+    assert "koda_image" not in conveyor.MAKERS_ORDER
     assert "meta_chain" not in conveyor.MAKERS_SKIP
 
 
@@ -84,7 +85,7 @@ def test_makers_order_is_followed(tmp_path, monkeypatch):
     monkeypatch.setattr(rung_guard, "run", lambda g, name, fn, ok, why, log, pre: (fn(), None))
     rungs.picture_walk({}, "x", tmp_path / "w", tmp_path, 1920, 1080, 5, lambda *a: None,
                        order=conveyor.MAKERS_ORDER, extra={"koda_image": fake("koda_image")})
-    assert tried[:6] == list(conveyor.MAKERS_ORDER) and len(tried) == len(set(tried))
+    assert tried[:len(conveyor.MAKERS_ORDER)] == list(conveyor.MAKERS_ORDER) and len(tried) == len(set(tried))
 
 
 def test_run_tree_kills_a_child_that_overruns(tmp_path):

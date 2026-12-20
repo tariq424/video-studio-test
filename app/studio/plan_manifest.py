@@ -280,6 +280,14 @@ def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
     }
     if cfg.get("captions") is False:
         assets["captions"] = False
+    # owner addendum 2026-12-19: EACH landed still gets its own MP4 (animated / camera move), every beat; never a bare image
+    bare = [b["id"] for b in beats if b["ready"] and b.get("path") and Path(str(b["path"])).suffix.lower() in _IMG and b["rung"] != "card"]
+    for bid in bare:
+        log(f"  {bid}: landed still has no MP4 of its own (every-still coverage)")
+        try:
+            from . import revisit
+            revisit.plant(job, beat_id=bid, stage="assemble", rung="animated_still", failure_class="still_not_animated", reason="bare still")
+        except Exception: pass
     complete = all(b["ready"] or b["rung"] == "card" for b in beats)
     am = {
         "built": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -303,7 +311,9 @@ def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
         pass
     r = sum(1 for b in beats if b["ready"])
     f = sum(1 for b in beats if b["rung"] == "card")
-    log(f"Asset manifest: {len(beats)} beats, {r} ready, {f} floor, complete={complete}")
+    log(f"Asset manifest: {len(beats)} beats, {r} ready, {f} floor, complete={complete}; still coverage: "
+        f"{'every landed still has its own MP4' if not bare else f'{len(bare)} bare still(s)'}")
+    am["bare_stills"] = bare
     _persist(job, am, log)
     return am
 
