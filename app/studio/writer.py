@@ -999,6 +999,11 @@ def place_commentary_before_the_joke(plan):
             s["vo"] = new
             n += 1
         if com: s["commentary"] = com
+    try:   # Tariq 2026-12-20 (HOOK-DEFECT): the comment goes first in every beat EXCEPT the opener - the hook leads
+        from .hook_gate import hook_first
+        n += hook_first(plan)
+    except Exception:
+        pass
     return n
 
 

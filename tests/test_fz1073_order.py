@@ -7,10 +7,12 @@ from studio import flight_path, render_repair, unreal_mrq, writer  # noqa: E402
 
 
 def test_a_take_left_off_the_voice_is_spoken_before_the_beat():
-    plan = {"sections": [{"id": "b0", "vo": "The plane dropped toward Tabuk. A joke lands here.",
+    # 2026-12-20 (HOOK-DEFECT): the opener keeps its hook first, so the order rule is checked on the second beat
+    plan = {"sections": [{"id": "b0", "vo": "A flight fell eleven thousand feet in a minute."},
+                         {"id": "b1", "vo": "The plane dropped toward Tabuk. A joke lands here.",
                           "take": "Public track shows the plunge.", "punchline": "A joke lands here."}]}
     assert writer.place_commentary_before_the_joke(plan) == 1
-    vo = plan["sections"][0]["vo"]
+    vo = plan["sections"][1]["vo"]
     assert vo.index("Public track") < vo.index("The plane dropped") < vo.index("A joke lands here")
     assert writer.place_commentary_before_the_joke(plan) == 0
 

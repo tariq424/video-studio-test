@@ -29,10 +29,14 @@ def _candidates(job, plan):
             early.update(v["id"] for v in s.get("visuals", []))
         w += n
     out = []
+    conv = _conveyor_files(job)
     for si in order:
         for v in secs[si].get("visuals", []):
             if v["id"] in early: continue
             if v.get("stock_src") == "source": continue
+            mv = _moving_footage(job, v, conv)   # Tariq 2026-12-20: licensed stock / conveyor clips count (stock-first jobs)
+            if mv:
+                out.append(("footage", mv, v["id"])); continue
             mo = job / "motion" / f"{v['id']}.mp4"
             if v.get("director_rung") == "blender" and mo.is_file():
                 out.append(("clip", mo, v["id"])); continue
@@ -44,6 +48,30 @@ def _candidates(job, plan):
     return out
 
 
+FOOTAGE_RUNGS = ("stock", "stock_exchange", "koda", "archive", "open_fill", "web_stock", "dvids")
+
+
+def _conveyor_files(job):
+    """{beat id: (rung, path)} of clips the conveyor locked (build/conveyor/state.json)."""
+    try:
+        import json
+        st = json.loads((Path(job) / "build" / "conveyor" / "state.json").read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return {}
+    return {k: (str(r.get("rung") or ""), Path(job) / str(r.get("file"))) for k, r in st.items()
+            if isinstance(r, dict) and r.get("file") and str(r.get("file")).lower().endswith(".mp4")}
+
+
+def _moving_footage(job, v, conv):
+    """A licence-free stock / Koda clip already locked for this slot (never someone else's source video). -> Path or None."""
+    rung, p = conv.get(v.get("id"), ("", None))
+    if p is not None and rung in FOOTAGE_RUNGS and p.is_file(): return p
+    s = str(v.get("stock") or "")
+    if s.lower().endswith(".mp4") and v.get("stock_src") not in ("source", None, "") and (Path(job) / s).is_file():
+        return Path(job) / s
+    return None
+
+
 def shots(job, plan, cfg, W, H, log):
     """-> [(Path to a moving clip, seconds)] for the cold open (may be empty: then there is none)."""
     if not cfg.get("cold_open", True): return []
@@ -53,16 +81,20 @@ def shots(job, plan, cfg, W, H, log):
     each = total / n
     cands = _candidates(Path(job), plan)
     pics = [c for c in cands if c[0] == "picture"]; clips = [c for c in cands if c[0] == "clip"]
+    foot = [c for c in cands if c[0] == "footage"]
     pick = (pics[:max(2, n - 1)] + clips)[:n] if pics else clips[:n]   # mostly real pictures in 3D, a STAGE scene for rhythm
+    if len(pick) < n and foot:   # Tariq 2026-12-20: a stock-first job has few stills - its licensed moving footage fills the open
+        pick = (pick + foot)[:n]
     if len(pick) < 2:
-        log("Cold open: not enough pictures or 3D scenes for one; the video starts with its title"); return []
+        log("COLD OPEN MISSING: not enough pictures, 3D scenes or stock clips for one; the video starts with its title "
+            "(flagged by the hook gate)"); return []
     from . import stage_rung
     d = Path(job) / "build" / "cold_open"; d.mkdir(parents=True, exist_ok=True)
     rnd = random.Random(Path(job).name)
     out = []
     for k, (kind, p, bid) in enumerate(pick):
-        if kind == "clip":
-            if media.dur(p) >= each * 0.6: out.append((p, each))
+        if kind in ("clip", "footage"):
+            if media.dur(p) >= each * 0.6: out.append((p, each, "STOCK" if kind == "footage" else "GENERATED"))
             continue
         mv = MOVES[(k + rnd.randrange(4)) % len(MOVES)]
         if cfg.get("plate_stills", False):
@@ -71,9 +103,9 @@ def shots(job, plan, cfg, W, H, log):
             clip = _rigid(p, d / f"{bid}_{mv}_rigid.mp4", W, H, each + 0.6, k)
         if clip: out.append((Path(clip), each))
     if len(out) < 2:
-        log("Cold open: its shots did not render; the video starts with its title"); return []
-    log(f"Cold open: {len(out)} shot(s), {sum(s for _, s in out):.0f}s, music only (" +
-        ", ".join(Path(c).stem for c, _ in out) + ")")
+        log("COLD OPEN MISSING: its shots did not render; the video starts with its title (flagged by the hook gate)"); return []
+    log(f"Cold open: {len(out)} shot(s), {sum(x[1] for x in out):.0f}s, music only (" +
+        ", ".join(Path(x[0]).stem for x in out) + ")")
     return out
 
 

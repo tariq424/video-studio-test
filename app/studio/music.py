@@ -71,7 +71,7 @@ def add_to_library(cfg, f, kind, mood, desc, source="gemini"):
 
 def moods_for(cfg, text, log):
     """The script AI picks a hook mood and a bed mood for the story (default: tense + calm)."""
-    if not text: return "tense", "calm"
+    if not text: return ("dramatic" if cfg.get("music_hook_strong", True) else "tense"), "calm"
     try:
         from .llm import LLM
         def ok(j):
@@ -79,9 +79,10 @@ def moods_for(cfg, text, log):
                 raise ValueError("pick one hook mood and one bed mood from the lists")
         with LLM(dict(cfg), log, lambda: False) as llm:
             j = llm.chat_json("You pick music moods. Reply with JSON only.", PICK.format(text=text[:1500].replace('"', "'")), max_tokens=100, check=ok)
-        return j["hook"], j["bed"]
+        from .hook_gate import strong_mood
+        return strong_mood(j["hook"], cfg, log), j["bed"]
     except Exception as e:
-        log(f"  music: mood pick failed ({str(e)[:80]}); tense + calm"); return "tense", "calm"
+        log(f"  music: mood pick failed ({str(e)[:80]}); dramatic + calm"); return ("dramatic" if cfg.get("music_hook_strong", True) else "tense"), "calm"
 
 
 # owner 2026-11-29 ("you are showing the same music in all videos ... rotate ... if none exists make more music and add to the
@@ -318,6 +319,9 @@ def mix(mp4, cfg, log, hook_secs=6.0, seed=None, text="", timeline=None, kind=No
             # the music follows the narration's own word timings: low under speech, smooth fades up into each pause and
             # back down before the next word (no compressor guessing, so no sudden jumps)
             expr, pauses = fade_curve(spans, total, cfg)
+            st_ = float(cfg.get("music_sting_secs", 1.2)) if hook else 0.0
+            if st_ > 0:   # Tariq 2026-12-20: the hook cue hits at full level for its first beat, then ducks under the voice
+                expr = f"if(lt(t,{st_:.2f}),1,{expr})"
             sw = [tuple(x) for x in was["swells"]] if was and "swells" in was else pick_swells(cfg, timeline, total, log)
             swt = Path(was["swell_track"]) if was and was.get("swell_track") and Path(was["swell_track"]).exists() else None
             if sw and not swt and not splice_only:   # an epic cue from the library, else a dramatic one, else a new epic one, else the hook's

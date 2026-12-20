@@ -198,6 +198,7 @@ DEFAULTS = {
     "voice_ref_text": "Every few months, someone announces that artificial intelligence is about to change everything. Some say it will end work as we know it. Others say it is mostly hype. Stanford economist Chad Jones has spent years building models to answer a simpler question.",
     "music_on": True,                 # music under Shorts/explainers from your own folder (music_dir\hook, music_dir\bed); none there = none
     "music_dir": "",                  # "" = <jobs folder parent>\music
+    "music_hook_strong": True, "music_sting_secs": 1.2,   # Tariq 2026-12-20: drum/brass hook cue; full-level sting before ducking
     "music_hook_db": -4, "music_bed_db": -6, "music_long": True,   # level in the pauses, dB under the narration; dips ~10 dB under speech
     "music_duck_threshold": 0.015, "music_duck_ratio": 20, "music_duck_boost": 4,   # under speech the music sits ~18 dB below the voice (was 0.05 / 6 / 1: ~7 dB, too loud; measured 2026-11-06)
     "music_under_voice_db": -18, "music_fade_up": 1.2, "music_fade_down": 1.0, "music_pause_min": 1.0,   # music follows the word timings: this low under speech, smooth fades in/out of every pause

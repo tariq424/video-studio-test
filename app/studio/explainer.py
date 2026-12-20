@@ -494,10 +494,12 @@ def build(job, plan, cfg, log, stop=lambda: False):
     except Exception as e:
         co = []; log(f"Cold open skipped ({str(e)[:120]})")
     if co:   # owner 2026-12-04: music-only moving shots before the title and the narrator's hook
-        C = round(sum(sec for _, sec in co), 3)
+        C = round(sum(x[1] for x in co), 3)
         cbgs, a = [], 0.0
-        for k, (clip, sec) in enumerate(co):
-            bg = {"type": "video", "src": _link(clip, pub, "vid"), "rate": 1.0, "from": round(a, 3), "tag": "GENERATED"}
+        for k, item in enumerate(co):
+            clip, sec = item[0], item[1]
+            tag = item[2] if len(item) > 2 else "GENERATED"   # licensed stock in the open is labelled STOCK, not generated
+            bg = {"type": "video", "src": _link(clip, pub, "vid"), "rate": 1.0, "from": round(a, 3), "tag": tag}
             if k: bg["cut"] = True
             cbgs.append(bg); a += sec
         sil = cold_open.silence(job / "voice" / "_cold_open.wav", C)

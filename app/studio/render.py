@@ -105,6 +105,11 @@ def _do_voice_inner(job, plan, cfg, wg, log, stop):
     from .script_sanitizer import sanitize_script
     moved = (place_commentary_before_the_joke(plan) + drop_repeated_lines(plan, log, window=1)
              + sanitize_script(plan, log) + strip_meta_phrasing(plan))
+    try:   # Tariq 2026-12-20: before the voice records, the long video must open on its hook (flagged, never silent)
+        from . import hook_gate
+        hook_gate.check(plan, "long", log, job=job, stage="plan")
+    except Exception as e:
+        log(f"  hook gate skipped ({str(e)[:100]})")
     if moved:
         log(f"  research narration, then the beat, then the joke; no line said twice ({moved} change(s))")
         (job / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")

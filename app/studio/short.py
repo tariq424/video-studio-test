@@ -1246,6 +1246,11 @@ def _do_voice_inner(job, plan, cfg, wg, log, stop):
     from .script_sanitizer import sanitize_script
     sd = job / "short"; vd = sd / "voice"; vd.mkdir(parents=True, exist_ok=True)
     moved = place_commentary_before_the_joke(plan) + drop_repeated_lines(plan, log) + sanitize_script(plan, log)
+    try:   # Tariq 2026-12-20: before the voice records, the Short must open on its hook (flagged, never a silent weak open)
+        from . import hook_gate
+        hook_gate.check(plan, "short", log, job=job, stage="plan")
+    except Exception as e:
+        log(f"  hook gate skipped ({str(e)[:100]})")
     if moved:
         log(f"  research narration, then the beat, then the joke ({moved} beat(s))")
         (sd / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")

@@ -196,6 +196,20 @@ def needs_owner(e):
     return bool(_OWNER.search(str(e)))
 
 
+def _hook_post(j, plan, kind, mp4, cold_open, log):
+    """Tariq 2026-12-20 (HOOK-DEFECT): after assembly + music, the open is checked - hook line first, a strong hook cue in the
+    mix, the long video's cold open. A failure is logged loudly, saved on the job (hook_flag) and flagged for revisit."""
+    try:
+        from . import hook_gate
+        mj = Path(mp4).with_name(Path(mp4).stem + "_music.json")
+        music_rec = json.loads(mj.read_text(encoding="utf-8")) if mj.is_file() else {}
+        r = hook_gate.check(plan or {}, kind, log, music=music_rec, cold_open=cold_open, job=j.dir, stage="post")
+        if not r["ok"]:
+            flags = dict(j.state.get("hook_flag") or {}); flags[kind] = r["fails"]; j.save(hook_flag=flags)
+    except Exception as e:
+        log(f"  hook gate (post) skipped ({str(e)[:100]})")
+
+
 def crash_snapshot(j, stage, e, tb, attempt, jobs_dir):
     """Owner 2026-12-14: on a crash, save the job's state before anything else, so nothing is redone from scratch and the bug
     can be fixed from the record. <job>/crash/<time>/ gets state.json, the plans and a crash.json (stage, error, traceback,
@@ -1195,6 +1209,7 @@ class Studio:
                     out = short.do_render(j.dir, sp, cfg, meta, log, stop)
                     from . import music
                     if not s.get("smoke") or cfg.get("music_in_smoke", False): music.mix(out, cfg, log, music.hook_secs_short(j.dir), seed=jid, kind="short", timeline=j.dir / "short" / "public" / "teaser.json", text=sp.get("title", "") + ": " + " ".join(x["vo"] for x in sp["sections"]))   # hook cue + ducked bed (your tracks)
+                    _hook_post(j, sp, "short", out, None, log)
                     from . import talkinghead
                     if s.get("presenter") and talkinghead.enabled(cfg):   # talking head over the hook (Hugging Face; optional, never fails the job)
                         out = talkinghead.overlay_short(j.dir, sp, cfg, out, log)
@@ -1335,6 +1350,7 @@ class Studio:
                                       timeline=tl, text=plan.get("title", "") + ": " + " ".join(x["vo"] for x in plan["sections"])[:3000],
                                       planned=planned_music)
                             if co_b and cfg.get("cold_open_hits", True): music.hits(final, co_b.get("hits") or [], log)
+                            _hook_post(j, plan, "long", final, co_b is not None, log)
                         try:
                             from . import beat_smoke
                             beat_smoke.silent_hook(final, log); beat_smoke.av_drift(final, log); beat_smoke.dark_stretch(final, log)
