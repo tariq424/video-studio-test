@@ -874,6 +874,8 @@ def _r_koda(c):
     else:
         _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
     c["credit"] = stock_exchange.credit(res)
+    c["prov"] = {"provider": f"koda:{res.get('source') or '?'}", "page": res.get("page_url") or res.get("url") or "", "licence": res.get("licence") or "unknown",
+                 "author": res.get("attribution") or "", "koda_verdict": kv or "none"}
     return c["out"], f"Koda clip ({res.get('source')}, {res.get('licence')}): {how}"
 
 
@@ -1036,6 +1038,8 @@ def _stock_try(c, cands, strict, label):
             c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: {still}"); continue
         _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
         c["clip"] = cand
+        c["prov"] = {"provider": cand.get("src") or "stock", "id": cand.get("id"), "page": cand.get("page") or "", "media_url": cand.get("file") or "",
+                     "author": cand.get("author") or "", "licence": STOCK_LICENCE.get(cand.get("src"), cand.get("licence") or "unknown"), "query": cand.get("query") or ""}
         return c["out"], f"{label} {cand.get('src', '')} {cand.get('id')}: {how}"
     return None, f"{label}: none of {min(3, len(cands))} candidate(s) passed"
 
@@ -1066,6 +1070,34 @@ def _r_stock(c):
 
 _STOCK_MISSES = {}   # job -> stock misses in a row (Grok 12-16 safety net)
 
+STOCK_LICENCE = {"Pexels": "Pexels License", "Pixabay": "Pixabay Content License"}
+_PROV_LOCK = __import__("threading").Lock()
+
+
+def provenance_of(c, rung, why):
+    """Phase B (2026-12-19): the exact provider of a locked beat - who made or supplied it, where from, under what licence."""
+    p = dict(c.get("prov") or {})
+    if not p:
+        p = {"provider": rung, "licence": "generated" if c.get("ai") else "own/source", "detail": str(why)[:200]}
+        if c.get("ai") and c.get("shot"): p["prompt"] = str(c["shot"])[:300]
+    if c.get("animated_still_source"): p["animated_still_from"] = c["animated_still_source"]
+    p["rung"] = rung
+    return p
+
+
+def _trace_provenance(job, bid, prov, log=lambda *_: None):
+    """build/provenance_trace.json[bid] = provenance (latest lock wins). Never raises."""
+    try:
+        import json as _j
+        f = Path(job) / "build" / "provenance_trace.json"
+        with _PROV_LOCK:
+            d = _j.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+            d[bid] = dict(prov, t=time.strftime("%Y-%m-%d %H:%M:%S"))
+            f.parent.mkdir(parents=True, exist_ok=True); f.write_text(_j.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
+        if str(prov.get("licence", "")).lower() in ("unknown", ""): log(f"  {bid}: provenance - licence unknown ({prov.get('provider')})")
+    except Exception as e:
+        log(f"  {bid}: provenance not written ({str(e)[:80]})")
+
 
 def _r_cloud(c):
     from . import cloudgen
@@ -1076,6 +1108,7 @@ def _r_cloud(c):
     if not ok: return None, f"cloud still rejected: {why}"
     keep = _dir(c["job"], "pictures") / f"{c['bid']}_cloud.jpg"; keep.write_bytes(pic.read_bytes())
     c["ai"] = True
+    c["prov"] = {"provider": f"cloudflare:{r.get('provider') or '?'}", "licence": "generated", "prompt": c["shot"][:300]}
     return move_picture(c, keep, f"Cloudflare still ({r.get('provider')})")
 
 
@@ -1192,6 +1225,13 @@ def _run_animated_still(c, pic, source, *, late=False):
         return None, f"animated still render failed ({' '.join(str(e).split())[:120]})"
     if not media.ok(c["out"], 0.5):
         return None, "animated still render produced no clip"
+    try:   # Phase B: length = slot, 1280x720, visible motion, not black - recorded in the trace either way
+        vok, vinfo = ast.verify(c["out"], c["secs"])
+    except Exception as e:
+        vok, vinfo = True, {"why": f"verify skipped ({str(e)[:80]})"}
+    c.setdefault("meta", {})["animated_still_verify"] = vinfo
+    if not vok:
+        return None, f"animated still failed verification: {vinfo.get('why')}"
     c["ai"] = source not in ("stock",)
     c["animated_still_source"] = source
     c["animated_still_prompt"] = c["shot"]
@@ -1507,6 +1547,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             rec = {"rung": lock_rung, "file": rel, "why": str(why)[:300], "origin": origin_of(origin_rung, why), "secs": round(time.time() - t_b, 1), "tries": tries, "slot": round(secs, 2),
                    "look": look_of(pool_row), "fit": c.get("meta", {}).get("score")}
             if c.get("meta", {}).get("unverified"): rec["revisit"] = "check"   # looked at again once the job has the GPU
+            rec["provenance"] = provenance_of(c, lock_rung, why)
+            _trace_provenance(job, bid, rec["provenance"], log)
             return rec
     if snippet: legal["used"] -= snippet["secs"]   # the card alone; the snippet is not shown
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")

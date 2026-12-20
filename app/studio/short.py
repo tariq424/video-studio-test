@@ -441,8 +441,9 @@ def write_short(cfg, meta, transcript, secs, mode, long_title, log, stop, srcdir
         if lines:
             opener.setdefault("visuals", []).insert(0, {"type": "chart", "chart": {"kind": "hook", "lines": lines[:4], "accent": min(1, len(lines) - 1)}, "at": None})
             log(f"  {opener['id']}: hook graphic added under the opening line")
-    from .script_sanitizer import sanitize_script, strip_podcast_framing
+    from .script_sanitizer import sanitize_script, strip_podcast_framing, drop_restated_facts
     sanitize_script(plan, log)
+    if cfg.get("drop_restated_facts", True): drop_restated_facts(plan, log)   # Phase B: same fact in later beats
     strip_podcast_framing(plan, meta, log)
     dedupe_beats(plan["sections"], log)
     w = sum(len(s["vo"].split()) for s in plan["sections"])

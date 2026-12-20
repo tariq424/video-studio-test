@@ -224,6 +224,7 @@ def test_flow_rung_renders_animated_still_on_picture(tmp_path, monkeypatch):
                         "-t", f"{secs:.2f}", str(out)], check=True, timeout=60)
 
     monkeypatch.setattr(ast, "render", fake_render)
+    monkeypatch.setattr(ast, "verify", lambda out, secs: (True, {"why": "ok"}))   # tiny fake clip; verify has its own test
     job = tmp_path / "j"
     (job / "build" / "conveyor_flow").mkdir(parents=True)
     pic = _test_jpg(job / "build" / "conveyor_flow" / "b1.jpg")

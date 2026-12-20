@@ -433,6 +433,52 @@ def sanitize_script(plan, log=print):
     return dropped
 
 
+_SPOKEN_TENS = re.compile(r"(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(-[a-z]+)?|hundreds?|thousands?|millions?|billions?")
+
+
+def _key_nums(sent):
+    """Significant numbers of a sentence, digits or spelled (sixty-four)."""
+    ws = {x.lower().strip("'-.,") for x in _WORD.findall(_unq(sent))}
+    return _significant_nums(_number_set(sent)) | {w for w in ws if _SPOKEN_TENS.fullmatch(w)}
+
+
+def _restates(sent, earlier, *, num_ov=0.35, word_ov=0.5, min_shared=5):
+    """True when sent restates the fact of one earlier sentence: its key numbers all stated together there with enough shared
+    words, or (no key numbers) most of its content words already said there."""
+    ns = _key_nums(sent); ws = _overlap_words(_content_words(sent)) - ns
+    if not ws: return False
+    for e in earlier:
+        en, ew = e["nums"], e["words"]
+        shared = ws & ew
+        if not shared: continue
+        ratio = len(shared) / max(1, min(len(ws), len(ew)))
+        if ns and ns <= en and ratio >= num_ov and len(shared) >= (2 if len(ns) >= 2 else 3): return True
+        if not ns and ratio >= word_ov and len(shared) >= min_shared: return True
+    return False
+
+
+def drop_restated_facts(plan, log=print):
+    """Phase B 2026-12-19 (horses job 20261219_004047: the 64/62/63 chromosome fact in five sections, 35 near pairs under the
+    sentence thresholds): a later section that restates a fact an earlier section already made loses that sentence. The
+    opening hook and each section's last remaining sentence are kept. Returns count dropped."""
+    secs = [s for s in (plan.get("sections") or []) if not s.get("cta") and s.get("vo")]
+    earlier, dropped = [], 0
+    for si, s in enumerate(secs):
+        sents = _vo_sentences(s["vo"]); kept = []; mine = []
+        for j, sent in enumerate(sents):
+            left = len(sents) - j - 1
+            if si > 0 and (kept or left) and _restates(sent, earlier):
+                log(f"  {s.get('id')}: dropped restated fact (said in an earlier section): \"{sent[:70]}\"")
+                dropped += 1; continue
+            kept.append(sent)
+            kn = _key_nums(sent); mine.append({"nums": kn, "words": _overlap_words(_content_words(sent)) - kn})
+        if not kept and sents: kept = [sents[-1]]
+        if kept != sents: s["vo"] = _clean_vo(" ".join(kept))
+        earlier.extend(mine)
+    if dropped: log(f"script sanitizer: dropped {dropped} restated fact(s)")
+    return dropped
+
+
 def drop_cross_section_claims(plan, log=print):
     """Compatibility entry: run the unified sanitizer."""
     return sanitize_script(plan, log=log)

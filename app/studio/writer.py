@@ -560,8 +560,9 @@ def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
         if thread:   # step 2: the visual prompts are the LAST message of the script chat (the narration is not sent back)
             from . import template_prompts
             template_prompts.fill(llm, SYSTEM, plan, thread, log, Path(workdir).parent if workdir else None)
-        from .script_sanitizer import sanitize_script, strip_podcast_framing
+        from .script_sanitizer import sanitize_script, strip_podcast_framing, drop_restated_facts
         sanitize_script(plan, log)
+        if cfg.get("drop_restated_facts", True): drop_restated_facts(plan, log)   # Phase B: same fact in later sections
         strip_podcast_framing(plan, meta, log)
         w = sum(_nw(s["vo"]) for s in plan["sections"])
         tk = f" Tokens in/out: {llm.tokens_in}/{llm.tokens_out}" if llm.tokens_in else ""
