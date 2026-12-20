@@ -46,6 +46,10 @@ def offline_check(jid):
     from studio import interview_edit as ie
     job = JOBS / jid; out = {}
     out["is_interview"] = bool(ie.is_interview(job))
+    have = [k for k in ("short", "long") if (job / "iedit" / f"{k}.json").exists()]
+    if len(have) < 2:   # explainers/Shorts from a topic have no interview-edit manifests: nothing to check offline
+        out["skipped"] = f"no interview-edit manifests (iedit/short.json + long.json) in {jid}; server check still runs"
+        return out
     for k in ("short", "long"):
         m = json.loads((job / "iedit" / f"{k}.json").read_text(encoding="utf-8"))
         missing = [p["file"] for p in m["parts"] if not os.path.exists(p["file"])]
