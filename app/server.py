@@ -373,6 +373,25 @@ def job_rungs(jid):
     except Exception as e: return jsonify(error=str(e)[:300], kind=None, beats=[])
     return jsonify(kind=out.get("kind"), beats=[{k: b.get(k) for k in ("id", "start", "dur", "label", "rungs")} for b in out.get("beats", [])])
 
+@app.get("/api/jobs/<jid>/provenance")
+def job_provenance(jid):
+    """Read-only (Tariq 2026-12-20): each beat's exact rung / provider / licence / page (build/provenance_trace.json), the
+    per-rung yield (build/rung_yield.json), the source-rung availability and the QC liveness preflight."""
+    import json as _json
+    j = studio.job(jid); b = j.dir / "build"
+    def rd(p):
+        try: return _json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError): return {}
+    beats = [dict(v, id=k) for k, v in rd(b / "provenance_trace.json").items() if isinstance(v, dict)]
+    try:
+        from studio import source_visuals
+        ok, why = source_visuals.availability(j.dir); src = {"on": bool(ok), "reason": why}
+    except Exception as e:
+        src = {"on": None, "reason": str(e)[:120]}
+    pf = (rd(b / "asset_manifest.json").get("preflight") or (j.state.get("asset_manifest") or {}).get("preflight") or {})
+    return jsonify(beats=beats, yield_=rd(b / "rung_yield.json"), source=src, qc_alive=pf.get("qc_alive"),
+                   stall_warning=j.state.get("stall_warning"), crash_resumed=j.state.get("crash_resumed"))
+
 def _editor_ns():
     return None if VS_PORT == 42020 else str(VS_PORT)
 

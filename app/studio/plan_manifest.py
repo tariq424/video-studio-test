@@ -92,6 +92,17 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
 
     # Phase A 2026-12-19 (owner): planning never checks a ChatGPT login and never turns QC off up front. QC is asked of
     # Koda directly, clip by clip; a clip with no verdict is never a silent pass (video_qc.gate_beat: next rung / floor).
+    # Tariq 2026-12-20 (PORT-RUNG-YIELD-EXTRAS): a QC liveness check before the beats - Koda's PC-helper heartbeat, no ChatGPT
+    # login probe. QC offline never turns QC off and never drops landed clips: it is flagged; clips are kept for the gate.
+    try:
+        from . import stock_exchange as _sx
+        alive, awhy = _sx.helper_state(cfg)
+    except Exception as e:
+        alive, awhy = True, f"unknown ({str(e)[:80]})"
+    pf["qc_alive"] = {"ok": bool(alive), "reason": str(awhy)[:200]}
+    if not alive:
+        log(f"  QC OFFLINE at preflight ({awhy}): landed clips are kept and flagged for QC before assembly")
+        revisit.plant(job, stage="preflight", rung="koda_qc", failure_class="qc_offline", reason=str(awhy)[:200])
     guard = rung_guard.for_job(job)
     from . import wangp
     if not wangp.installed(cfg):
