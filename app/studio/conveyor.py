@@ -860,9 +860,11 @@ def _r_koda(c):
         if got: c["log"](f"    Koda clip of folded beat {child} offered to {c['bid']}"); break
     if not got: return None, "no Koda clip delivered for this beat (yet)"
     src, res = got
-    ok, why = check(c["cfg"], _mid_frame(src, c["tmp"] / "koda.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],
-                    **_real_media(c))
-    if not ok: return None, f"Koda clip rejected: {why}"
+    # Phase A 2026-12-19 (owner): Koda searches, judges and overrides - her delivered clip is used on HER verdict. Our own
+    # vision judge no longer rejects it (job 20261219_131139 s0_2: a Coverr clip Koda delivered was thrown away here and
+    # the beat fell to a generic man). Only her explicit REJECT, or a technically broken (frozen) clip, is refused.
+    kv = str(res.get("verdict") or "").strip().upper()
+    if kv == "REJECT": return None, f"Koda rejected her own clip: {str(res.get('reason') or '')[:100]}"
     still = still_clip(c["cfg"], src)
     if still: return None, f"Koda clip rejected: {still}"
     if not stock_exchange.may_modify(res.get("licence")):

@@ -78,13 +78,10 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
     pf = {"done": True, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "qc_accounts": {}, "services": {}, "disabled_rungs": []}
     from . import video_qc as vq, rung_guard, revisit
 
+    # Phase A 2026-12-19 (owner): planning never checks a ChatGPT login and never turns QC off up front. QC is asked of
+    # Koda directly, clip by clip; a clip with no verdict is never a silent pass (video_qc.gate_beat: next rung / floor).
     if vq.mode_of(cfg) != "off":
-        probes = vq.probe_accounts(cfg, log)
-        pf["qc_accounts"] = probes
-        if vq.enforce_on(cfg) and probes and all(x.get("ok") is False for x in probes.values()):
-            tried = [a for a, x in probes.items() if x.get("ok") is False]
-            vq._loud_disable(job, cfg, "all QC accounts absent at asset preflight", tried, log)
-            pf["qc_disabled"] = True
+        pf["qc_accounts"] = {"koda": {"ok": None, "why": "asked directly per clip (no login check)"}}
     guard = rung_guard.for_job(job)
     from . import wangp
     if not wangp.installed(cfg):
@@ -117,7 +114,7 @@ def preflight_services(cfg, job_dir, log=print, *, mode="long"):
             return "ok"
         if v.get("ok") is False:
             return "absent"
-        return "unknown"
+        return "per clip"
     qc_line = ", ".join(f"{k}={_qc_tag(v)}" for k, v in pf.get("qc_accounts", {}).items()) or "qc=off"
     log(f"{banner}\nAsset preflight done: {qc_line}; rungs off: {', '.join(pf['disabled_rungs']) or 'none'}\n{banner}")
     return pf

@@ -23,64 +23,25 @@ def _job(tmp_path):
     return job
 
 
-def test_preflight_disables_absent_qc(tmp_path, monkeypatch):
+def test_preflight_never_checks_chatgpt_or_disables_qc(tmp_path, monkeypatch):
+    """Phase A 2026-12-19 (owner): planning does not check a ChatGPT login and never turns QC off up front."""
     job = _job(tmp_path)
-    monkeypatch.setattr(vq, "probe_accounts", lambda cfg, log, prober=None, timeout_s=15: {
-        "primary": {"ok": False, "reason": "signed out"}, "yahoo_shadow": {"ok": False, "reason": "D733 signed out"}})
-    loud = []
-    _real_loud = vq._loud_disable
-
-    def _loud_wrap(*a, **k):
-        loud.append(1)
-        return _real_loud(*a, **k)
-
-    monkeypatch.setattr(vq, "_loud_disable", _loud_wrap)
+    monkeypatch.setattr(vq, "probe_accounts", lambda *a, **k: pytest.fail("planning must not probe ChatGPT accounts"))
+    monkeypatch.setattr(vq, "_loud_disable", lambda *a, **k: pytest.fail("planning must not disable QC"))
     monkeypatch.setattr("studio.wangp.quick_available", lambda cfg: (True, "ok"))
     monkeypatch.setattr("studio.flow_batch.enabled", lambda cfg: (True, ""))
     pf = pm.preflight_services({"video_qc_mode": "enforce"}, job, print, mode="long")
-    assert pf["done"] and pf["qc_disabled"]
-    assert loud
+    assert pf["done"] and "qc_disabled" not in pf
+    assert list(pf["qc_accounts"]) == ["koda"]
     man = json.loads((job / "build" / "asset_manifest.json").read_text(encoding="utf-8"))
     assert man["preflight"]["done"]
     st = json.loads((job / "state.json").read_text(encoding="utf-8"))
     assert st.get("asset_manifest", {}).get("preflight_done")
-    rq = st.get("revisit_queue") or []
-    assert any(e.get("class") == "service_absent" and e.get("rung") == "video_qc" for e in rq)
+    assert not st.get("video_qc_disabled")
+    assert not any(e.get("rung") == "video_qc" for e in (st.get("revisit_queue") or []))
 
 
-def test_probe_account_from_newest_qc_results(tmp_path, monkeypatch):
-    ex = tmp_path / "ex"
-    (ex / ".git").mkdir(parents=True)
-    rs = ex / "stock_results"
-    rs.mkdir()
-    ok = {"schema": vq.RESULT, "status": "delivered", "verdict": "PASS", "reason": "ok"}
-    bad = {"schema": vq.RESULT, "status": "error", "error": "D733 UIA gate signed out"}
-    old_p = rs / "qc_old_primary.json"
-    new_p = rs / "qc_20261219_004047_s0_2_primary.json"
-    sh = rs / "qc_20261219_004047_s0_2_yahoo_shadow.json"
-    old_p.write_text(json.dumps(ok), encoding="utf-8")
-    new_p.write_text(json.dumps(bad), encoding="utf-8")
-    sh.write_text(json.dumps(ok), encoding="utf-8")
-    import os
-    t = time.time()
-    os.utime(old_p, (t - 100, t - 100))
-    os.utime(new_p, (t - 10, t - 10))
-    os.utime(sh, (t, t))
-    cfg = {"claude_exchange": str(ex), "video_qc_accounts": ["primary", "yahoo_shadow"]}
-    monkeypatch.setattr(sx, "repo", lambda c: ex)
-    p_ok, p_why = vq.probe_account(cfg, "primary")
-    s_ok, _ = vq.probe_account(cfg, "yahoo_shadow")
-    assert p_ok is False and "D733" in p_why
-    assert s_ok is True
-    probes = vq.probe_accounts(cfg)
-    assert probes["primary"]["ok"] is False and probes["yahoo_shadow"]["ok"] is True
-    job2 = _job(tmp_path / "probe_pf")
-    monkeypatch.setattr("studio.wangp.installed", lambda c: True)
-    monkeypatch.setattr("studio.wangp.quick_available", lambda c, log=print: (True, "ok"))
-    monkeypatch.setattr("studio.flow_batch.enabled", lambda c: (True, ""))
-    pf = pm.preflight_services({**cfg, "video_qc_mode": "enforce", "wangp_on_demand": True}, job2, print, mode="long")
-    assert "qc_disabled" not in pf
-
+# test_probe_account_from_newest_qc_results retired (Phase A 2026-12-19): no ChatGPT account probing.
 
 def test_preflight_wangp_installed_not_running_not_disabled(tmp_path, monkeypatch):
     job = _job(tmp_path)
