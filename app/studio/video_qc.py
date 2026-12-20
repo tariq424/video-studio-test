@@ -319,8 +319,9 @@ def ask_accounts(cfg, rid_base, item, timeout_s, stop, asker=None, pending=None,
     accounts = accounts_of(cfg)
     tried, total, fallback_reject = [], 0.0, None
     t_w = time.time()
-    while pending() and not stop() and time.time() - t_w < 1800:
-        sleep(30)
+    pre = float(cfg.get("video_qc_prewait_s", 0))   # Tariq 2026-12-20: was 1800 s per beat - a slow verdict pends instead
+    while pre > 0 and pending() and not stop() and time.time() - t_w < pre:
+        sleep(min(30, max(1, pre)))
     jd = item.get("job_dir")
     for acct in accounts:
         if jd and job_disabled(jd):
@@ -405,7 +406,7 @@ def gate_beat(cfg, job, *, bid, clip, prompt, vo, real, people, rung, more_rungs
     job = Path(job)
     if not enforce_on(cfg):
         return "allow", {}
-    if job_disabled(job):
+    if job_disabled(job) and not cfg.get("video_qc_never_disable", True):
         rec = {"verdict": None, "reason": "video QC disabled for this job"}
         try:
             from . import revisit
@@ -456,6 +457,13 @@ def gate_beat(cfg, job, *, bid, clip, prompt, vo, real, people, rung, more_rungs
         if sev == "hard":
             return "floor", rec
         return "reject_soft" if sev == "soft" else "reject_hard", rec
+    if cfg.get("video_qc_never_disable", True):
+        # Tariq 2026-12-20 (job 20261220_014200: Koda's REJECT of s0_0 came back 5 h after a 180 s wait, and that one timeout
+        # switched QC off for the whole job - 35 clips went in unchecked): a slow verdict is PENDING, never a disable. The ask
+        # stays open; collect() reads the late verdict before assembly and a REJECT re-walks the beat.
+        log(f"  {bid}: video QC (enforce): no verdict yet after {secs} s - PENDING, collected before assembly")
+        rec["pending"] = True
+        return "absent", rec
     if not job_disabled(job):
         _loud_disable(job, cfg, str(why)[:200], [t["account"] for t in tried], log, beat_id=bid)
     log(f"  {bid}: video QC (enforce): no verdict / absent - next rung ({secs} s)")
@@ -673,6 +681,70 @@ def mark_pending(job, *, bid, rung, clip, prompt, vo, real, people):
                       reason="clip kept without QC verdict (QC absent); checked before assembly if QC is alive")
     except Exception:
         pass
+
+
+def late_result(cfg, job, bid):
+    """Koda's verdict on this beat's QC ask, if it has come back (stock_results/qc_<job>_<bid>.json). -> (verdict, reason) or None."""
+    try:
+        from . import stock_exchange as sx
+        rp = sx.repo(cfg)
+        try: sx._pull(rp)
+        except Exception: pass
+        f = rp / "stock_results" / f"qc_{Path(job).name}_{bid}.json"
+        if not f.is_file(): return None
+        v, why = verdict_of(json.loads(f.read_text(encoding="utf-8-sig")))
+        return (v, str(why or "")) if v in ("PASS", "REJECT") else None
+    except Exception:
+        return None
+
+
+def _asked_in_exchange(cfg, job, bid):
+    """The QC ask for this beat is really out (stock_requests/qc_<job>_<bid>*.json in the exchange)."""
+    try:
+        from . import stock_exchange as sx
+        return any((sx.repo(cfg) / "stock_requests").glob(f"qc_{Path(job).name}_{bid}*.json"))
+    except Exception:
+        return False
+
+
+def collect(cfg, job, log=print, stop=lambda: False, sleep=time.sleep, now=time.time):
+    """Tariq 2026-12-20: before assembly, every clip kept while its QC verdict was pending gets that verdict - waiting up to
+    koda_pend_hard_cap_min from its ask. -> {bid: "PASS" | "REJECT" | "absent"} (absent = still nothing at the cap: flagged,
+    never counted as a pass)."""
+    job = Path(job)
+    d = load_pending(job)
+    todo = [r for r in d.values() if r.get("verdict") is None]
+    if not todo: return {}
+    cap = float(cfg.get("koda_pend_hard_cap_min", 90)) * 60; poll = float(cfg.get("koda_pend_poll_secs", 30))
+    log(f"Video QC: collecting {len(todo)} pending verdict(s) before assembly (cap {cap / 60:.0f} min from each ask)")
+    def asked(r):
+        try: return time.mktime(time.strptime(r.get("at", ""), "%Y-%m-%dT%H:%M:%S"))
+        except (ValueError, TypeError): return now()
+    out = {}
+    while todo and not stop():
+        left = []
+        for r in todo:
+            got = late_result(cfg, job, r["bid"])
+            if got:
+                r["verdict"], r["reason"] = got[0], got[1][:300]; out[r["bid"]] = got[0]
+                _append_record(job, {"job": job.name, "bid": r["bid"], "rung": r.get("rung"), "mode": "enforce", "verdict": got[0],
+                                     "reason": got[1][:300], "late": True, "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+                log(f"  {r['bid']}: video QC (late): {got[0]} - {got[1][:120]}")
+            elif not _asked_in_exchange(cfg, job, r["bid"]) or now() - asked(r) >= cap:   # never asked: nothing will come
+                r["verdict"] = "absent"; out[r["bid"]] = "absent"
+                log(f"  {r['bid']}: video QC: NO VERDICT after {cap / 60:.0f} min - kept, FLAGGED unverified (never a pass)")
+                try:
+                    from . import revisit
+                    revisit.plant(job, beat_id=r["bid"], stage="video_qc", rung=r.get("rung") or "?", failure_class="qc_absent_final",
+                                  reason="no QC verdict by the cap; kept unverified for Tariq's review")
+                except Exception:
+                    pass
+            else:
+                left.append(r)
+        _pending_path(job).write_text(json.dumps(d, indent=1), encoding="utf-8")
+        todo = left
+        if todo: sleep(poll)
+    return out
 
 
 def pending_gate(cfg, job, log=print, stop=lambda: False, asker=None, sleep=time.sleep):

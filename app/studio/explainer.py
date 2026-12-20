@@ -392,6 +392,7 @@ def _visual_bg(job, pub, v, slot, s, log):
         if kind == "image":
             if _blank_image(src): return _fallback_card(job, pub, v, s, slot, log, title or s["vo"][:80], "image is black")
             bg = {"type": "image", "src": _link(src, pub, "img")}
+            if v.get("onscreen_label"): bg["onscreen_label"] = v["onscreen_label"]
             if v.get("credit"): bg.update(fit="frame", credit=v.get("short_credit") or "")
             if v.get("tag") and (v.get("stock_src") == "source" or str(v["tag"]).startswith("GENERATED · ")): bg["tag"] = v["tag"]
             _credit_source(job, v, bg)
@@ -407,6 +408,7 @@ def _visual_bg(job, pub, v, slot, s, log):
             if longer: src = longer; d = media.dur(src) or d
         rate = 1.0
         bg = {"type": "video", "src": _link(src, pub, "vid"), "rate": rate}
+        if v.get("onscreen_label"): bg["onscreen_label"] = v["onscreen_label"]   # Tariq 2026-12-20: AI RECONSTRUCTION / AI ILLUSTRATION
         # shorter than its slot plus the 0.4-0.5 s it plays under the next shot (Teaser.tsx): hold its last frame - a clip that
         # simply ends there makes the player seek past its end and the render stalls (2026-12-05)
         if d < slot + 1.15:

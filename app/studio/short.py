@@ -97,7 +97,7 @@ For each beat also give:
   beat's own subject, then the setting and the mood, at the exact moment the narration describes (e.g. if the plane dropped, it is diving steeply; if it sat on
   the tarmac, it is parked with emergency vehicles around; tense, never cheerful, for an emergency). The AI garbles marks, so
   NEVER ask for any text, letters, numbers, logos, brand names, airline names or livery lettering, flags, registrations, signs
-  or real people's faces (describe generic people from behind or at a distance). For a subject, describe it by type, shape
+  (a real person the line is about is NAMED in the prompt, never "a generic man"; unnamed people are fine). For a subject, describe it by type, shape
   and colours only (e.g. "a white single-aisle passenger jet with a plain dark blue tail, descending steeply through clouds").
 - "motion": 8-15 words for animating that image for 7 seconds: what moves and how the camera moves
   (e.g. "the jet banks and descends through clouds, camera tracks alongside"). Slow, physically plausible motion.

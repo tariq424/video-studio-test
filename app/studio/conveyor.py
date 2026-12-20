@@ -885,6 +885,15 @@ def _r_koda(c):
     if kv == "REJECT": return None, f"Koda rejected her own clip: {str(res.get('reason') or '')[:100]}"
     still = still_clip(c["cfg"], src)
     if still: return None, f"Koda clip rejected: {still}"
+    if c["cfg"].get("koda_spot_check", True):
+        # Tariq 2026-12-20: a lenient spot-check of her clip - only a TOTALLY wrong subject (nothing of the line) or a watermark
+        # (Coverr+ etc.) is refused; a near miss stays hers to judge
+        try:
+            ok, why = check(c["cfg"], _mid_frame(src, c["tmp"] / "koda_spot.jpg"), c["vo"], c["shot"], c["deadline"], False, c["log"],
+                            need=1, meta=c.setdefault("meta", {}))
+        except Exception as e:
+            ok, why = True, f"spot-check unavailable ({str(e)[:60]})"
+        if not ok: return None, f"Koda clip refused by the spot-check (totally wrong or watermarked): {why}"
     if not stock_exchange.may_modify(res.get("licence")):
         out = stock_exchange._framed(src, c["out"], W, H, c["secs"])
         if not out: return None, "Koda clip could not be framed"
@@ -1082,6 +1091,19 @@ def reject_class(why):
     return "other"
 
 
+_STOP = set("this that with from into over under about their there they them what when where which while have has been were "
+             "will would could should very more most some such than then also just like only even each other after before".split())
+
+
+def query_drifted(query, vo):
+    """A stock search term that shares no content word with the narration line (the planner / search rewrote the beat)."""
+    q = {w for w in re.findall(r"[a-z]{4,}", str(query or "").lower()) if w not in _STOP}
+    if not q: return False
+    said = set(re.findall(r"[a-z]{4,}", str(vo or "").lower()))
+    stem = lambda w: w[:5]
+    return not ({stem(w) for w in q} & {stem(w) for w in said})
+
+
 def _stock_try(c, cands, strict, label):
     from . import footage
     d = _dir(c["job"], "stock")
@@ -1100,6 +1122,14 @@ def _stock_try(c, cands, strict, label):
         if not ok: c.setdefault("rejects", []).append(reject_class(why))
         if not ok:
             c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: {why}"); continue
+        if c["cfg"].get("query_drift_check", True) and query_drifted(cand.get("query"), c["vo"]):
+            # Tariq 2026-12-20 (s2_7: storyboards asked, "smartphone notification" searched and fired): the search drifted away
+            # from the line - the clip must still show something the NARRATION says, else it is not shoehorned in
+            ok2, why2 = check(c["cfg"], frame, c["vo"], c["vo"], c["deadline"] - 20, False, c["log"], need=1, meta={})
+            if not ok2:
+                c.setdefault("rejects", []).append("subject")
+                c["log"](f"    {label} {cand.get('src', '')} {cand.get('id')}: query drift ('{cand.get('query')}' vs the line) and "
+                         f"the clip shows nothing the narration says ({why2[:80]})"); continue
         try:
             src = footage.fetch(cand, d / f"{cand['id']}.mp4", max(4.0, c["secs"] + 0.5))
         except Exception as e:
@@ -1346,7 +1376,25 @@ def _r_stylized(c):
     return c["out"], f"stylized {style} picture ({why}), {move} camera move"
 
 
-RUNGS = {"source": _r_source, "koda": _r_koda, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
+def _r_recon(c):
+    """Tariq 2026-12-20: Koda's behind-the-curtain AI RECONSTRUCTION of the event (asked at planning, whole arc)."""
+    if (c.get("planned") or {}).get("use") != "reconstruct": return None, "n/a: not a reconstruction beat"
+    from . import stock_exchange
+    got = stock_exchange.ready_recon(c["cfg"], c["job"], "long", c["bid"], c["log"])
+    if not got: return None, "Koda's reconstruction is not here (yet)"
+    src, res = got
+    if str(res.get("verdict") or "").strip().upper() == "REJECT": return None, f"Koda rejected her reconstruction: {str(res.get('reason') or '')[:100]}"
+    still = still_clip(c["cfg"], src)
+    if still: return None, f"reconstruction rejected: {still}"
+    _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
+    c["ai"] = True; c["onscreen_label"] = "AI RECONSTRUCTION"
+    c["prov"] = {"provider": "koda:reconstruction" + (f":{res.get('source')}" if res.get("source") else ""), "licence": "generated",
+                 "prompt": str((c.get("planned") or {}).get("prompt") or c["shot"])[:400], "label": "AI RECONSTRUCTION",
+                 "koda_verdict": str(res.get("verdict") or "none")}
+    return c["out"], f"Koda reconstruction ({res.get('source') or 'behind the curtain'}): {how}"
+
+
+RUNGS = {"source": _r_source, "koda": _r_koda, "recon": _r_recon, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
          "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage, "stylized": _r_stylized,
          "animated_still": _r_animated_still, "animated_still_late": _r_animated_still_late}
 NAMES.update(NAMES_MORE)
@@ -1451,7 +1499,7 @@ def _lock(c, rung, res, why):
         final = _dir(job, "clips") / f"{bid}.mp4"
         Path(res).replace(final)
         rel = str(final.relative_to(job)).replace("\\", "/")
-        for k in ("g", "illustration", "picture", "layers", "tag", "credit", "short_credit", "no_stock", "timestamp"): v.pop(k, None)
+        for k in ("g", "illustration", "picture", "layers", "tag", "credit", "short_credit", "no_stock", "timestamp", "onscreen_label"): v.pop(k, None)
         v.update(type="motion", stock=rel, stock_src="conveyor")
         if c.get("clip"):
             from . import footage
@@ -1459,6 +1507,10 @@ def _lock(c, rung, res, why):
             except Exception: pass
         if c.get("credit"): v["credit"] = c["credit"]
         if c.get("ai") and c.get("named"): v["tag"] = "GENERATED · AI picture"
+        # Tariq 2026-12-20: a factual-event reconstruction says so on screen; an AI picture of a named real person too (not
+        # deceptive: it is an illustration, never passed off as real footage)
+        if c.get("onscreen_label"): v["onscreen_label"] = c["onscreen_label"]
+        elif c.get("ai") and c.get("named") and c["cfg"].get("label_ai_people", True): v["onscreen_label"] = "AI ILLUSTRATION"
         if c.get("snippet"):   # the credited evidence snippet at the head of this clip (licenses / description credit)
             v["credit"] = c["snippet"]["credit"]; v["short_credit"] = c["snippet"]["credit"]
             v["third_party_secs"] = round(c["snippet"]["secs"], 2)
@@ -1514,19 +1566,55 @@ def chain(cfg, pool_row):
     return [x for x in _ensure_animated_still(ch) if x in RUNGS]
 
 
-def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), legal=None):
+def _planned(job, bid):
+    try:
+        from . import media_plan
+        return media_plan.use(job, "long", bid) or {}
+    except Exception:
+        return {}
+
+
+def _walk_order(cfg, pool_row, job, bid, planned):
+    """The beat's rungs. Tariq 2026-12-20: a reconstruction beat (media plan use=reconstruct) asks Koda's conjured clip first,
+    then the AI makers / Flow, then the usual chain (stock as backup)."""
+    ch = flow_ready_first(chain(cfg, pool_row), job, bid, cfg)
+    if (planned or {}).get("use") != "reconstruct": return ch
+    first = ["recon"] + [x for x in ("makers", "flow") if x in ch]
+    return first + [x for x in ch if x not in first]
+
+
+PEND_RUNGS = {"koda": "", "recon": "_recon"}
+REAL_WHILE_PENDING = ("source", "stock", "gallery", "stock_similar")   # our own licence-free real footage may still land a parked beat
+
+
+def _pend(cfg, job, bid, rung, now=None):
+    """Tariq 2026-12-20 (pend and come back): -> seconds Koda has been working on this beat's request when it is still open
+    and under the hard cap (koda_pend_hard_cap_min), else None (not pending, or past the cap)."""
+    if not cfg.get("koda_pend_on", True) or rung not in PEND_RUNGS: return None
+    from . import stock_exchange
+    secs = stock_exchange.pending(cfg, job, "long", bid, PEND_RUNGS[rung], now=now)
+    if secs is None: return None
+    return secs if secs < float(cfg.get("koda_pend_hard_cap_min", 90)) * 60 else None
+
+
+def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), legal=None, allow_pend=True):
     """One beat down the belt. -> state record {rung, why, secs, tries}. legal: the third-party budget (legal_budget) - under it
     the source rung makes only a short muted evidence snippet and the rest of the beat walks on for our own picture."""
     job = Path(job); bid = v["id"]; t_b = time.time()
     from . import gpu_lock
     gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the busy GPU
     vo = vo_of(plan, s, v); shot = (pool_row or {}).get("shot") or shot_of(v, vo)
+    planned = _planned(job, bid)
+    if planned.get("use") == "reconstruct" and planned.get("prompt"): shot = planned["prompt"]   # the whole-arc reconstruction
     tmp = _dir(job, "work", bid)
     cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
     tries = []; snippet = None; rest = float(secs)
     qc_retry_armed = False
-    for rung in flow_ready_first(chain(cfg, pool_row), job, bid, cfg):
+    parked = None
+    for rung in _walk_order(cfg, pool_row, job, bid, planned):
         if stop(): raise RuntimeError("cancelled")
+        if parked and rung not in REAL_WHILE_PENDING:   # parked for Koda: no generated / stand-in fallback fires meanwhile
+            tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": f"held: waiting for Koda ({parked})", "skipped": True}); continue
         t0 = time.time()
         if rung == "source":
             s_ok, s_why = _source_available(job)
@@ -1568,7 +1656,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         c = {"cfg": cfg, "job": job, "v": v, "s": s, "bid": bid, "vo": vo, "shot": shot, "secs": rest, "pool": pool_row,
              "idx": idx, "prev_move": prev.get("move"), "prev_tpl": prev.get("tpl"), "log": log, "tmp": tmp,
              "deadline": t0 + (float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap),
-             "out": tmp / f"{rung}.mp4", "meta": {},
+             "out": tmp / f"{rung}.mp4", "meta": {}, "planned": planned,
              # owner: AI renditions of real people carry the GENERATED tag - a cast name in the line, or a person's name in the shot
              "named": any(n.lower() in vo.lower() for n in named) or bool(NAME.search(" ".join([shot] + list((pool_row or {}).get("gallery") or []))))}
         res, why = _timed(RUNGS[rung], c, float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap, rung)
@@ -1578,6 +1666,18 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
                       **({"rejects": c["rejects"][:12]} if c.get("rejects") else {}),
                       **({"provider": (c.get("prov") or {}).get("provider")} if res and c.get("prov") else {})})
         log(f"  {bid}: {rung}: {'fired' if res else 'failed'} ({dt:.0f}s): {why}")
+        if not res and allow_pend and not parked:
+            out_s = _pend(cfg, job, bid, rung)
+            if out_s is not None:   # Tariq 2026-12-20: Koda is still working - no generated / stand-in fallback; come back
+                tries[-1].update(why=f"PENDING: Koda still working ({out_s / 60:.0f} min); collected on come-back before assembly",
+                                 reject="pending")
+                parked = rung
+                log(f"  {bid}: {rung}: PENDING - Koda still working ({out_s / 60:.0f} min); "
+                    + ("only real footage may still land it now" if rung == "koda" else "the beat is parked")
+                    + f", else it is collected before assembly (hard cap {float(cfg.get('koda_pend_hard_cap_min', 90)):.0f} min)")
+                if rung == "recon": break
+        if res and (c.get("planned") or {}).get("use") == "reconstruct" and c.get("ai") and not c.get("onscreen_label"):
+            c["onscreen_label"] = "AI RECONSTRUCTION"   # a conjured / drawn picture of the real event is labelled on screen
         qc_dropped = False
         if res and res != "source" and rung != "source" and cfg.get("frame_check_on", True):
             bad = frame_problem(res, rung, tmp)
@@ -1651,6 +1751,11 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             rec["provenance"] = provenance_of(c, lock_rung, why)
             _trace_provenance(job, bid, rec["provenance"], log)
             return rec
+    if parked:   # Tariq 2026-12-20: nothing real landed and Koda is still working - park the beat (no card), come back for it
+        if snippet: legal["used"] -= snippet["secs"]
+        log(f"  {bid}: parked - waiting for Koda ({parked}); collected before assembly")
+        return {"rung": "pending", "file": None, "why": f"pending Koda ({parked})", "secs": round(time.time() - t_b, 1), "tries": tries,
+                "slot": round(secs, 2), "revisit": "koda", "pend_rung": parked, "look": look_of(pool_row), "fit": None}
     if snippet: legal["used"] -= snippet["secs"]   # the card alone; the snippet is not shown
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
     log(f"  {bid}: card (no rung passed in {time.time() - t_b:.0f}s)")
@@ -1758,6 +1863,15 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         if n_new % 10 == 0:
             done = sum(1 for _, x in todo if locked(job, x, state))
             log(f"Conveyor: {done} of {len(todo)} beats locked ({(time.time() - t_all) / 60:.1f} min)")
+    try:   # Tariq 2026-12-20: parked beats (Koda still working) are collected now - every other beat is already walked
+        if come_back(cfg, job, plan, log, stop, save):
+            state.update(_read(sf, {}))
+        if qc_come_back(cfg, job, plan, log, stop, save):   # late QC verdicts: a REJECT never reaches assembly
+            state.update(_read(sf, {}))
+    except RuntimeError:
+        raise
+    except Exception as e:
+        log(f"  conveyor come-back stopped ({type(e).__name__}: {str(e)[:150]}); parked beats keep their revisit flag")
     if chart_pictures(cfg, job, plan, state, log, stop):
         _write(sf, state)
         if save: save(plan)
@@ -1918,6 +2032,93 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
     return n
 
 
+def come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=time.sleep, now=time.time):
+    """Tariq 2026-12-20 ("pend and come back"): beats parked while Koda was still working are collected here, after every
+    other beat, before assembly. Each is walked again as soon as Koda's result is in (it fires first) or its request is closed;
+    past koda_pend_hard_cap_min it walks the full ladder and is FLAGGED (koda_pend_timeout) - never a silent pass.
+    -> how many beats came back."""
+    job = Path(job)
+    sf = _dir(job) / "state.json"; state = _read(sf, {})
+    todo = beats(plan)
+    want = [(i, s, v) for i, (s, v) in enumerate(todo) if (state.get(v["id"]) or {}).get("revisit") == "koda"]
+    if not want: return 0
+    from . import stock_exchange
+    cap_min = float(cfg.get("koda_pend_hard_cap_min", 90)); poll = float(cfg.get("koda_pend_poll_secs", 30))
+    log(f"Conveyor: come-back - {len(want)} beat(s) parked while Koda works ({', '.join(v['id'] for _, _, v in want[:12])}); "
+        f"collected as each lands (hard cap {cap_min:.0f} min from the ask)")
+    pool = _read(_dir(job) / "pool.json", {})
+    secs_of = slot_secs(cfg, job, plan, log)
+    try:
+        from . import director
+        named = director._cast_names(job)
+    except Exception:
+        named = []
+    legal = legal_budget(cfg, job, sum(secs_of.values()))
+    if legal: legal["used"] = sum(float(v.get("third_party_secs") or 0) for _, v in todo if locked(job, v, state))
+    left = list(want)
+    while left:
+        if stop(): raise RuntimeError("cancelled")
+        nxt = []
+        for idx, s, v in left:
+            rung = (state.get(v["id"]) or {}).get("pend_rung") or "koda"
+            if _pend(cfg, job, v["id"], rung, now=now()) is not None:
+                nxt.append((idx, s, v)); continue
+            late = stock_exchange.pending(cfg, job, "long", v["id"], PEND_RUNGS.get(rung, ""), now=now())
+            if late is not None:   # still open past the hard cap: the ladder takes over, loudly
+                log(f"  {v['id']}: PEND TIMEOUT - Koda still working after {late / 60:.0f} min (cap {cap_min:.0f}); the ladder takes over, flagged")
+                try:
+                    from . import revisit as _rv
+                    _rv.plant(job, beat_id=v["id"], stage="conveyor", rung=rung, failure_class="koda_pend_timeout",
+                              reason=f"Koda request open {late / 60:.0f} min > cap {cap_min:.0f} min")
+                except Exception:
+                    pass
+            secs = round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2)
+            rec = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, {}, log, stop, named, legal, allow_pend=False)
+            rec["came_back"] = True
+            if late is not None: rec["pend_timeout"] = True
+            state[v["id"]] = rec; _write(sf, state)
+            if save: save(plan)
+            log(f"  {v['id']}: came back - {rec.get('rung')}")
+        left = nxt
+        if left: sleep(poll)
+    return len(want)
+
+
+def qc_come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=time.sleep, now=time.time):
+    """Tariq 2026-12-20 ("don't shoehorn. when in doubt shoot one out"): the QC verdicts that came back late are read now;
+    a REJECTED clip never reaches assembly - its beat walks again without the rejected rung (Koda's own conjure / the makers
+    take it). -> beats re-walked."""
+    from . import video_qc
+    if not video_qc.enforce_on(cfg): return 0
+    got = video_qc.collect(cfg, job, log, stop, sleep=sleep, now=now)
+    bad = [b for b, v in got.items() if v == "REJECT"]
+    if not bad: return 0
+    job = Path(job); sf = _dir(job) / "state.json"; state = _read(sf, {})
+    pend = video_qc.load_pending(job)
+    pool = _read(_dir(job) / "pool.json", {})
+    secs_of = slot_secs(cfg, job, plan, log)
+    try:
+        from . import director
+        named = director._cast_names(job)
+    except Exception:
+        named = []
+    n = 0
+    for idx, (s, v) in enumerate(beats(plan)):
+        if v["id"] not in bad: continue
+        if stop(): raise RuntimeError("cancelled")
+        rej = str((pend.get(v["id"]) or {}).get("rung") or (state.get(v["id"]) or {}).get("rung") or "")
+        drop = {rej, "animated_still" if rej == "animated_still_late" else rej}
+        if rej in ("stock", "koda"): drop |= {"stock", "koda", "stock_similar"}   # a wrong real clip: shoot our own instead
+        ch = [x for x in chain(cfg, pool.get(v["id"]) or {}) if x not in drop]
+        log(f"  {v['id']}: QC REJECTED its {rej} clip - walking again without {', '.join(sorted(drop))} (shoot our own)")
+        rec = beat(dict(cfg, conveyor_rungs=ch), job, plan, s, v, round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2),
+                   pool.get(v["id"]) or {}, idx, {}, log, stop, named, None, allow_pend=False)
+        rec.update(qc_rewalk=True, qc_rejected_rung=rej)
+        state[v["id"]] = rec; _write(sf, state); n += 1
+        if save: save(plan)
+    return n
+
+
 def pending_revisits(job):
     return [k for k, r in _read(_dir(job) / "state.json", {}).items() if isinstance(r, dict) and r.get("revisit")]
 
@@ -1928,7 +2129,7 @@ def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
     job = Path(job)
     sf = _dir(job) / "state.json"; state = _read(sf, {})
     todo = beats(plan)
-    want = [(i, s, v) for i, (s, v) in enumerate(todo) if (state.get(v["id"]) or {}).get("revisit")]
+    want = [(i, s, v) for i, (s, v) in enumerate(todo) if (state.get(v["id"]) or {}).get("revisit") not in (None, "", "koda")]
     if not want: return 0
     from . import director, story_facts, footage, gpu_lock
     gpu_lock.set_yield(None)

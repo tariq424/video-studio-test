@@ -1180,7 +1180,7 @@ def long_assets(job, plan, cfg, wg, log, stop, save=None):
                 plain = str(visual.get("prompt") or "")
                 if plain and not any(re.search(r"\b" + re.escape(n) + r"\b", plain, re.I) for n in cast):
                     log(f"  {bid}: no clip of {who[0]} for this line; Flow draws the planned shot (no people named)")
-                    keep_p.append(item); keep_s.append({**scene, "prompt": asset_bible.with_look(bible, vo, plain) + " No recognisable people."})
+                    keep_p.append(item); keep_s.append({**scene, "prompt": asset_bible.with_look(bible, vo, plain)})
                 elif people_ok:
                     # owner 2026-12-10: an AI rendition of the person is fine within YouTube rules (policy-safe prompt, GENERATED tag)
                     from . import people

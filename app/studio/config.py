@@ -169,7 +169,8 @@ DEFAULTS = {
     "video_qc_mode": "enforce",   # 2026-12-18: pre-assembly QC gate (off / shadow post-job log / enforce); shadow when configured
     "video_qc_accounts": ["primary", "yahoo_shadow"],   # ChatGPT accounts tried in order (failover on absent / signed-out / no verdict)
     "video_qc_timeout_s": 720,   # shadow: same as the Factory (Koda's first live check ~9.5 min)
-    "video_qc_enforce_timeout_s": 180,
+    "video_qc_enforce_timeout_s": 30,   # Tariq 2026-12-20: wait briefly, then PENDING (collected before assembly), never a disable
+    "video_qc_never_disable": True,
     "koda_stock_max": None,   # 2026-12-16: Koda stock asks - no cap (owner: only image generation is limited)
     "koda_batch_size": 6,     # more than this -> several small batch files (one push)
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures
@@ -198,6 +199,8 @@ DEFAULTS = {
     "voice_ref_text": "Every few months, someone announces that artificial intelligence is about to change everything. Some say it will end work as we know it. Others say it is mostly hype. Stanford economist Chad Jones has spent years building models to answer a simpler question.",
     "music_on": True,                 # music under Shorts/explainers from your own folder (music_dir\hook, music_dir\bed); none there = none
     "music_dir": "",                  # "" = <jobs folder parent>\music
+    "koda_pend_on": True, "koda_pend_hard_cap_min": 90, "koda_pend_poll_secs": 30,   # Tariq 2026-12-20: pend and come back for Koda
+    "reconstruct_on": True, "koda_reconstruct_on": True, "koda_reconstruct_max": 6, "label_ai_people": True,
     "music_hook_strong": True, "music_sting_secs": 1.2,   # Tariq 2026-12-20: drum/brass hook cue; full-level sting before ducking
     "music_hook_db": -4, "music_bed_db": -6, "music_long": True,   # level in the pauses, dB under the narration; dips ~10 dB under speech
     "music_duck_threshold": 0.015, "music_duck_ratio": 20, "music_duck_boost": 4,   # under speech the music sits ~18 dB below the voice (was 0.05 / 6 / 1: ~7 dB, too loud; measured 2026-11-06)

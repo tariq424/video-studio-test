@@ -200,7 +200,7 @@ def research(cfg, text, log):
         j = llm.chat_json("You plan one photorealistic picture for a documentary shot. Reply with JSON only.",
                           "Narration of the shot:\n" + text[:900] + "\n\nWhat a web search says about it:\n" + "\n".join("- " + s[:300] for s in snippets)
                           + '\n\nDescribe ONE concrete, real-looking scene a camera could have filmed that shows what the narration is about '
-                          '(place, objects, light, weather; no readable text, no logos, no identifiable faces). Then write the image prompt.\n'
+                          '(place, objects, people, light, weather; no readable text, no logos; a named real person is named). Then write the image prompt.\n'
                           '{"description": "...", "prompt": "..."}', max_tokens=600)
     return str(j.get("description") or "").strip(), str(j.get("prompt") or j.get("description") or text[:300]).strip()
 

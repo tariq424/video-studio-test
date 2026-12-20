@@ -184,9 +184,9 @@ def _entry(job, kind, bid, shot, vo, queries, fallback, person=""):
         e.update(people_named=who,
                  ask=(f"Find a free video for this line: \"{e['context'][:240]}\". It is about {who}. Best: licence-free footage "
                       f"of {who} themself in this context (public domain, CC0, CC BY - a known person on licence-free footage "
-                      f"is GREEN). Next best: a person who could be the subject in this context but is not identifiable (seen "
-                      f"from behind, far away, in silhouette, only hands). Never a clear face of an unknown stranger shown as "
-                      f"{who}; never an actor or lookalike. Or a fitting scene of the place / thing the line is about ({query})."))
+                      f"is GREEN). Search official sources too (city / government press videos, C-SPAN, Wikimedia Commons). Never a "
+                      f"stranger, an actor or a lookalike shown as {who}, and never a generic person in their place: if no real "
+                      f"footage of {who} exists, a fitting scene of the place / thing the line is about ({query})."))
     if person:
         e.update(person=person, must_show=person, unmodified=True, people_allowed=True,
                  ask=(f"Find a free video of {person} - {query} - that allows commercial use (public domain, CC0 or CC BY; "
@@ -221,8 +221,42 @@ def _gen_entry(job, kind, bid, shot, vo):
             "generate": True, "want": "image", "media": "image", "query": compact(prompt), "shot": prompt,
             "orient": "portrait" if short else "landscape", "people_allowed": False,
             "ask": (f"Generate one {'9:16 portrait' if short else '16:9 landscape'} photorealistic picture: {prompt}. "
-                    f"No text, no logos, no real known person."),
+                    f"No text, no logos. A named real person in the line is shown as themself (check the face), never a lookalike; never "
+                    f"doing anything the line does not state."),
             "fallback_used": "makers", "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_kodagen.jpg")}
+
+
+def _recon_entry(job, kind, bid, prompt, event=""):
+    """Tariq 2026-12-20: a physical event conjured behind the curtain as an AI RECONSTRUCTION video (whole arc), from public
+    data. Own request id (<beat>_recon). The studio labels it on screen; Koda never burns text in."""
+    if not prompt: return None
+    job = Path(job); short = kind == "short"
+    shape = "9:16 portrait" if short else "16:9 landscape"
+    return {"request_id": _rid(job, kind, bid) + "_recon", "beat": bid, "kind": "short" if short else "explainer",
+            "generate": True, "reconstruct": True, "event": event, "want": "video", "media": "video", "query": compact(prompt),
+            "shot": prompt[:600], "orient": "portrait" if short else "landscape", "people_allowed": True,
+            "ask": (f"Conjure one {shape} AI reconstruction video (8-15 s, one continuous shot) of this real event, from public "
+                    f"data: {prompt[:600]} No text or captions burned in (the studio adds the AI RECONSTRUCTION label)."),
+            "fallback_used": "makers", "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_recon.mp4")}
+
+
+def ready_recon(cfg, job, kind, bid, log=print):
+    """Koda's reconstruction clip for this beat, if it is already here and verified -> (path, result), else None."""
+    return ready(cfg, job, kind, bid, log, suffix="_recon")
+
+
+def pending(cfg, job, kind, bid, suffix="", now=None):
+    """Tariq 2026-12-20 (pend and come back): -> seconds the request has been out when it was SENT and is still open (no result
+    yet, not closed), else None. A request never sent, or already answered / closed, is not pending."""
+    try:
+        job = Path(job); led = _read(job); e = led["requests"].get(_rid(job, kind, bid) + suffix)
+        if not e or e.get("closed") or not e.get("batch") or not led.get("sent"): return None
+        rp = repo(cfg)
+        if (rp / "stock_results" / f"{e['request_id']}.json").is_file(): return None
+        at = float(e.get("sent_at") or (led.get("sent") or {}).get("at") or 0)
+        return max(0.0, (now or time.time()) - at) if at else None
+    except Exception:
+        return None
 
 
 _HARD = re.compile(r"\b(\w+ing|crowd|soldiers?|workers?|people|men|women|children|hands?|fight\w*|race|chase|explo\w+|"
@@ -263,7 +297,10 @@ def plan_requests(job, cfg=None, log=print):
         r = _entry(job, b["kind"], b["id"], b["shot"], b["vo"], ([e["query"]] if e and e.get("query") else []) + b["queries"],
                    judged, person=(e or {}).get("person", ""))
         if r: out.append(r)
-        if not b["source"] and (not planned or (e or {}).get("use") not in ("stock", "animate")):   # a MADE beat: Koda may draw it
+        if planned and e and e.get("use") == "reconstruct" and (cfg or {}).get("koda_reconstruct_on", True):
+            rc = _recon_entry(job, b["kind"], b["id"], e.get("prompt") or b["shot"] or b["vo"], e.get("event", ""))
+            if rc: out.append(rc)
+        if not b["source"] and (not planned or (e or {}).get("use") not in ("stock", "animate", "reconstruct")):   # a MADE beat: Koda may draw it
             g = _gen_entry(job, b["kind"], b["id"], b["shot"], b["vo"])
             if g: out.append(g)
     if skipped: log(f"Stock requests: {len(skipped)} beat(s) not asked - folded into a neighbour's picture: {', '.join(skipped[:20])}")
@@ -466,7 +503,8 @@ def send(cfg, job, log=print):
                 log(f"Stock requests: the exchange repo is not at {rp}; {len(led['requests'])} request(s) kept for later")
                 return None
             open_ = [e for e in led["requests"].values() if not e.get("closed") and not e.get("batch")]
-            gen = [e for e in open_ if e.get("generate")]; open_ = [e for e in open_ if not e.get("generate")]
+            recon = [e for e in open_ if e.get("reconstruct")]   # Tariq 2026-12-20: reconstructions have their own cap
+            gen = [e for e in open_ if e.get("generate") and not e.get("reconstruct")]; open_ = [e for e in open_ if not e.get("generate")]
             already = sum(1 for e in led["requests"].values() if e.get("batch") and not e.get("generate"))
             gen_done = sum(1 for e in led["requests"].values() if e.get("batch") and e.get("generate"))
             from . import limits
@@ -476,6 +514,9 @@ def send(cfg, job, log=print):
             fl = set(led.get("flow_ids") or [])
             gen.sort(key=lambda e: (not (e.get("kind") != "short" and e.get("beat") in fl), gen_priority(e)), reverse=True)
             asked += gen[:gcap]; left += gen[gcap:]
+            rdone = sum(1 for e in led["requests"].values() if e.get("batch") and e.get("reconstruct"))
+            rcap = max(0, int(cfg.get("koda_reconstruct_max", 6)) - rdone) if cfg.get("koda_reconstruct_on", True) else 0
+            asked += recon[:rcap]; left += recon[rcap:]
             for e in left:
                 why = "duplicate search term" if not e.get("generate") else "over Koda's image-generation cap"
                 e["closed"] = {"status": "not_asked", "why": why + "; its beat goes down the rungs", "at": time.time()}
@@ -492,7 +533,7 @@ def send(cfg, job, log=print):
                 bid = f"{job.name}_{stamp}" + (f"_{n // size + 1}" if len(asked) > size else "")
                 batch_specs.append((bid, asked[n:n + size]))
                 for e in asked[n:n + size]:
-                    e["batch"] = bid
+                    e["batch"] = bid; e["sent_at"] = time.time()
             _write(job, led)
         files, rels = [], []
         for bid, chunk in batch_specs:

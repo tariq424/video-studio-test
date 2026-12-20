@@ -19,11 +19,21 @@ export const Shot: React.FC<{ bg: Bg; dur: number; seed: number }> = (props) => 
     <AbsoluteFill>
       <ShotInner {...props} />
       {inset?.src ? <Inset inset={inset} dur={props.dur} /> : null}
+      {(props.bg as any).onscreen_label ? <OnScreenLabel text={String((props.bg as any).onscreen_label)} /> : null}
       {(props.bg as any).side_credit ? ((props.bg as any).fit === "portal" ? <CreditChip text={(props.bg as any).side_credit} aspect={(props.bg as any).aspect} />
         : <SideCredit text={(props.bg as any).side_credit} />) : null}
     </AbsoluteFill>
   );
 };
+
+// Tariq 2026-12-20: the one label that IS drawn - a factual-event reconstruction ("AI RECONSTRUCTION", his FZ1073 verdict:
+// "perfect") or an AI picture of a named real person ("AI ILLUSTRATION"): small, top-left, never over the picture's middle.
+const OnScreenLabel: React.FC<{ text: string }> = ({ text }) => (
+  <div style={{ position: "absolute", top: "4%", left: "3%", padding: "6px 14px", borderRadius: 6, background: "rgba(0,0,0,0.55)",
+                color: "#fff", fontFamily: "Inter, Arial, sans-serif", fontWeight: 700, fontSize: 26, letterSpacing: 2 }}>
+    {text}
+  </div>
+);
 
 // Source credit (owner, 2026-11-30): a clip of someone else's video is credited while it plays - small, vertical, along the
 // right edge in the upper half (clear of the captions and icons at the bottom), so it never covers the picture.

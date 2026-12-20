@@ -23,7 +23,7 @@ class Fail(Exception):
 def prompt_text(prompt, aspect):
     shape = "tall vertical 9:16 portrait" if aspect == "9:16" else "wide horizontal 16:9 landscape"
     return (f"Photorealistic, cinematic {shape} image. {prompt.strip().rstrip('.')}. No text, letters, numbers, logos, watermarks, "
-            f"airline or brand names, flags or registrations. No identifiable real people.")
+            f"airline or brand names, flags or registrations.")
 
 
 def providers_of(cfg):

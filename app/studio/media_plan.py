@@ -20,7 +20,39 @@ import re
 from pathlib import Path
 
 FILE = "media_plan.json"
-USES = ("source", "stock", "animate", "ai")
+USES = ("source", "stock", "animate", "ai", "reconstruct")
+# Tariq 2026-12-20 ("aerial reconstruction is perfect. we should do more of such work behind the curtain"): a physical event the
+# narration describes from public data is conjured as an AI RECONSTRUCTION clip behind the curtain (Koda / makers), whole arc.
+RECON = (
+    ("aircraft", re.compile(r"\b(plane|jet|aircraft|airliner|flight|boeing|airbus|cessna)\b.*\b(descen\w*|dropp\w*|plung\w*|dive[sd]?|diving|"
+                            r"land(ed|ing|s)?|touch(ed)? ?down|approach|go[- ]around|crash\w*|altitude|runway|taxi\w*)\b|"
+                            r"\b(descen\w*|plung\w*|touch(ed)? ?down|land(ed|ing)|go[- ]around)\b.*\b(plane|jet|aircraft|airliner|flight)\b", re.I),
+     "show the whole arc as one continuous aerial shot: cruise, descent, stabilised approach, final, touchdown with tyre smoke, "
+     "rollout and taxi on the ground - never cut before touchdown and the ground state when the landing is the story"),
+    ("fire", re.compile(r"\b(fire|blaze|flames?|wildfire|inferno|smoke|plume|explosion|exploded)\b.*\b(spread\w*|engulf\w*|rag\w*|"
+                        r"bill\w*|ris\w*|tore|swept|ignit\w*|broke out|burn\w*)\b|\b(spread\w*|engulf\w*|ignit\w*|broke out)\b.*"
+                        r"\b(fire|blaze|flames?|smoke)\b", re.I),
+     "show the whole arc: the first flame or spark, the fire spreading, the smoke column rising, the scale at its height"),
+    ("chemistry", re.compile(r"\b(titrat\w*|flask|beaker|reaction|reagent|precipitat\w*|colou?r change|turns? (pink|blue|red|clear|"
+                             r"yellow|green|purple)|naphthalene|sublimat\w*|crystalli\w*|dissolv\w*|catalys\w*|combust\w*)\b", re.I),
+     "show the whole arc in a lab: before, the reaction or colour change happening, and the result after"),
+)
+
+
+def reconstruct(vo, shot=""):
+    """-> (kind, arc) when the line narrates a physical event a reconstruction shows best, else None."""
+    t = f"{vo or ''} {shot or ''}"
+    for kind, rx, arc in RECON:
+        if rx.search(t): return kind, arc
+    return None
+
+
+def recon_prompt(vo, shot=""):
+    """The conjure prompt: the beat's own shot plus the whole arc; factual, from public data."""
+    r = reconstruct(vo, shot)
+    base = " ".join(str(shot or vo or "").split())[:400]
+    return (f"{base}. {r[1]}. A factual reconstruction of the real event from public data, photorealistic, no text."
+            if r else base)
 ANIMATE_WORDS = re.compile(
     r"\b(trajector(y|ies)|altitude|plunge[sd]?|nosedive[sd]?|free ?fall|dropp(ed|ing) \w+ (feet|metres|meters)|flight path|"
     r"route|map(s|ped)?|timeline|diagram|chart(s|ed)?|graph(s|ed)?|curve|axis|mechanism|how (it|they|this) works|"
@@ -28,6 +60,7 @@ ANIMATE_WORDS = re.compile(
     r"molecule(s)?|atom(s)?|cell(s)?|germ(s)?|pathogen(s)?|epidemic|pandemic|contagio\w*|transmission)\b", re.I)
 AI_RUNGS = ("asset_bible", "flow_batch", "ai_image", "grok", "imagebot", "meta_chain", "chatgpt_chain", "static_image", "video", "cloud",
             "marble", "local_i2v_own_frame", "wangp")
+RECON_RUNGS = ("recon", "koda_recon", "meta_chain", "makers", "video", "grok", "flow_batch", "flow", "ai_image", "chatgpt_chain")
 ANIM_RUNGS = ("physics_react", "blender", "threejs", "motion", "hyperframes", "studio3d", "physics", "unreal")
 
 SYSTEM = """You plan the pictures of a narrated video, beat by beat, BEFORE anything is rendered. Spec 2026-12-19: real moving
@@ -207,6 +240,12 @@ def judge(cfg, beats, log=print):
             out[key] = {"use": "source", "why": "the plan's source moment", "by": "plan"}; continue
         m = got.get(key) or {}
         use, by = (str(m.get("use")), "model") if m else (rule(b["vo"], b["shot"], _named(b["vo"])), "rules")
+        rc = reconstruct(b["vo"], b["shot"]) if (cfg or {}).get("reconstruct_on", True) else None
+        if rc:   # Tariq 2026-12-20: a physical event is conjured as an AI reconstruction (behind the curtain), whole arc
+            out[key] = {"use": "reconstruct", "query": stock_exchange.compact(b["queries"][0] if b["queries"] else b["shot"] or b["vo"]),
+                        "why": f"physical event ({rc[0]}): AI reconstruction", "by": "rules (reconstruction)",
+                        "prompt": recon_prompt(b["vo"], b["shot"]), "label": "AI RECONSTRUCTION", "event": rc[0]}
+            continue
         if hard(b["vo"], b["shot"]) and use != "animate":
             use, by = "animate", "rules (figures / physics / process)"   # the hard signals always win
         # owner 2026-12-10: "for known persons especially use stock requests ... we DO want real person provided it is in
@@ -457,6 +496,10 @@ def order(names, text=None, entry=None):
             at = ai_at[-1] + 1 if ai_at else next((i for i, n in enumerate(names) if n in ("motion", "pattern", "card")), len(names))
             names.insert(at, "stock")
         return names
+    if u == "reconstruct":   # Tariq 2026-12-20: the conjured reconstruction first (Koda / makers / AI video), stock as backup
+        first = [n for n in names if n in RECON_RUNGS]
+        rest = [n for n in names if n not in RECON_RUNGS]
+        return first + rest
     if u == "animate":
         names = [n for n in names if n != "stock"]
         if True:

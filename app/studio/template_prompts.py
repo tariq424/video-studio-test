@@ -15,8 +15,8 @@ END_OF_CHAT = """Now, based on our entire chat, generate the visual prompts for 
 
 {counts}
 Start each section with a line "## SECTION <number>", then its scenes in the order they are spoken, each scene in the
-template's exact format. Never show a real, named person's face (show the place, the object, the document or the scene
-instead); no on-screen text, logos or watermarks.
+template's exact format. A line about a named real person NAMES them in the scene (name and role), never "a generic man" in
+their place; never show them doing anything the narration does not state. No on-screen text, logos or watermarks.
 
 Never make readable text the subject: no code, terminal, console, chat window, spreadsheet, web page or document filling
 the frame - a picture that is mostly text is thrown away. For a line about software, code or an AI tool, show the people,

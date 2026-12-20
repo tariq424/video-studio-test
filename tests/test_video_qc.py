@@ -130,7 +130,7 @@ def test_waits_behind_open_stock_asks(tmp_path):
     def asker(rid, it, t, stop):
         return ("PASS", "ok fine", 1.0)
 
-    recs = vq.run({"video_qc_mode": "shadow"}, job, log=lambda *_: None, asker=asker,
+    recs = vq.run({"video_qc_mode": "shadow", "video_qc_prewait_s": 1800}, job, log=lambda *_: None, asker=asker,
                   pending=lambda: queue.pop(0) if queue else [], sleep=slept.append)
     assert len(slept) == 2 and recs[0]["verdict"] == "PASS"
 
@@ -273,20 +273,14 @@ def test_multi_beat_absent_qc_never_silent_pass(tmp_path):
     act1, _ = vq.gate_beat(cfg, job, bid="b1", clip=clip1, prompt="p1", vo="v1", real=True, people=(), rung="stock",
                            more_rungs=["cloud"], log=lambda *_: None, asker=absent_ask, pending=lambda: [])
     assert act1 == "absent"
-    assert vq.job_disabled(job)
-    st = json.loads((job / "state.json").read_text(encoding="utf-8"))
-    assert st.get("video_qc_disabled") and st.get("video_qc_alert")
-    rq = st.get("revisit_queue") or []
-    assert any(e.get("id") == "b1" for e in rq)
+    # Tariq 2026-12-20: a missing verdict is PENDING for this beat - QC is never switched off for the whole job
+    assert not vq.job_disabled(job)
 
     n_before = len(calls)
     act2, rec2 = vq.gate_beat(cfg, job, bid="b2", clip=clip2, prompt="p2", vo="v2", real=True, people=(), rung="stock",
                               more_rungs=["cloud"], log=lambda *_: None, asker=absent_ask, pending=lambda: [])
-    assert act2 == "absent"
-    assert rec2.get("reason") == "video QC disabled for this job"
-    assert len(calls) == n_before
-    st2 = json.loads((job / "state.json").read_text(encoding="utf-8"))
-    assert any(e.get("id") == "b2" for e in (st2.get("revisit_queue") or []))
+    assert act2 == "absent" and rec2.get("pending")
+    assert len(calls) == n_before + 1   # b2 is still asked (no job-wide skip); never a silent pass: both stay absent/pending
 
 
 def test_conveyor_soft_reject_one_retry_then_flagged_continue(tmp_path, monkeypatch):
@@ -356,8 +350,7 @@ def test_enforce_conveyor_keeps_landed_clip_on_absent_qc(tmp_path, monkeypatch):
     rec = conveyor.beat({"conveyor_rungs": ["stock", "cloud"], "video_qc_mode": "enforce"}, job, {"sections": [s]}, s, v,
                         6.0, {}, 0, {}, print, lambda: False)
     assert rec["rung"] == "stock"
-    store = vq.load_store(job)
-    assert store.get("disabled")
+    assert not vq.load_store(job).get("disabled")   # 2026-12-20: pending, not a job-wide disable
     assert "s1_0" in vq.load_pending(job) and vq.load_pending(job)["s1_0"]["verdict"] is None
     st = json.loads((job / "state.json").read_text(encoding="utf-8"))
     assert st.get("revisit_queue")

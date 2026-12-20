@@ -123,7 +123,7 @@ VISUALS: exactly {nvis} visuals in order, matching what the narration says at th
 - "motion": {motion_rule}
 - "still" for everything else. The first visual is a still or chart.
 Image/video prompt rules: photorealistic, cinematic; describe subject, setting, lighting and camera in 20-45 words; self-contained.
-No text, captions, logos, brand names or readable screens; avoid anything that would carry writing (documents, certificates, labels, signs, dashboards, code on screens), because the image model turns it into gibberish. No real, identifiable people (describe generic people).
+No text, captions, logos, brand names or readable screens; avoid anything that would carry writing (documents, certificates, labels, signs, dashboards, code on screens), because the image model turns it into gibberish. People: when the line is about a named real person, name them in the shot (their name and role, e.g. 'Mayor Zohran Mamdani at a podium'), never 'a generic man' in their place; unnamed private people illustrating a scene are fine; never show a real person doing anything the narration does not state.
 Prefer simple compositions (landscapes, objects, machines, buildings, one to three people). Avoid close-ups of hands
 and groups or pairs of humanoid robots (a single robot is fine; prefer industrial arms and machines). Motion prompts describe one simple continuous camera move or action.
 Chart specs (object in "chart"), one of:
@@ -160,7 +160,7 @@ VISUALS: exactly {nvis} visuals in order, matching what the narration says at th
 - "motion": {motion_rule}
 - "still" for everything else. The first visual is a still or chart.
 Image/video prompt rules: photorealistic, cinematic; describe subject, setting, lighting and camera in 20-45 words; self-contained.
-No text, captions, logos, brand names or readable screens; avoid anything that would carry writing (documents, certificates, labels, signs, dashboards, code on screens), because the image model turns it into gibberish. No real, identifiable people (describe generic people).
+No text, captions, logos, brand names or readable screens; avoid anything that would carry writing (documents, certificates, labels, signs, dashboards, code on screens), because the image model turns it into gibberish. People: when the line is about a named real person, name them in the shot (their name and role, e.g. 'Mayor Zohran Mamdani at a podium'), never 'a generic man' in their place; unnamed private people illustrating a scene are fine; never show a real person doing anything the narration does not state.
 Prefer simple compositions (landscapes, objects, machines, buildings, one to three people). Avoid close-ups of hands
 and groups or pairs of humanoid robots (a single robot is fine; prefer industrial arms and machines). Motion prompts describe one simple continuous camera move or action.
 Chart specs (object in "chart"), one of:
