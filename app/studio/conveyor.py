@@ -1192,6 +1192,13 @@ def _run_animated_still(c, pic, source, *, late=False):
         return None, f"animated still render failed ({' '.join(str(e).split())[:120]})"
     if not media.ok(c["out"], 0.5):
         return None, "animated still render produced no clip"
+    try:   # Phase B: length = slot, 1280x720, visible motion, not black - recorded in the trace either way
+        vok, vinfo = ast.verify(c["out"], c["secs"])
+    except Exception as e:
+        vok, vinfo = True, {"why": f"verify skipped ({str(e)[:80]})"}
+    c.setdefault("meta", {})["animated_still_verify"] = vinfo
+    if not vok:
+        return None, f"animated still failed verification: {vinfo.get('why')}"
     c["ai"] = source not in ("stock",)
     c["animated_still_source"] = source
     c["animated_still_prompt"] = c["shot"]

@@ -139,3 +139,29 @@ def mate_audio(video_mp4, audio_path, out_mp4):
              "-movflags", "+faststart", str(out_mp4), timeout=120)
     if not media.ok(out_mp4, 0.2):
         raise RuntimeError("audio mux failed")
+
+
+def verify(out, secs, *, min_motion=0.6, min_luma=12.0):
+    """Phase B (2026-12-19): an animated still is accepted only if it is the slot's length (+-1 frame), 1280x720, actually
+    moves (first vs last frame differ) and is not black. -> (ok, info dict)."""
+    import subprocess
+    import numpy as np
+    from . import ffsplice
+    info = {"want_frames": max(1, int(round(float(secs) * 30)))}
+    o = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
+                        "stream=width,height,nb_read_packets", "-of", "csv=p=0", str(out)], capture_output=True, text=True, timeout=60).stdout.strip()
+    try:
+        w, h, n = (int(x) for x in o.split(",")[:3])
+    except Exception:
+        info["why"] = f"unreadable clip ({o[:60]})"; return False, info
+    info.update(w=w, h=h, frames=n)
+    if (w, h) != (1280, 720): info["why"] = f"size {w}x{h}, expected 1280x720"; return False, info
+    if abs(n - info["want_frames"]) > 1: info["why"] = f"{n} frames, slot needs {info['want_frames']}"; return False, info
+    a, b = ffsplice.frame_rgb(out, 0), ffsplice.frame_rgb(out, max(0, n - 1))
+    if a is None or b is None: info["why"] = "frames could not be decoded"; return False, info
+    info["motion"] = round(float(np.abs(a - b).mean()), 2); info["luma"] = round(float(b.mean()), 1)
+    if info["luma"] < min_luma: info["why"] = f"black clip (mean {info['luma']})"; return False, info
+    if info["motion"] < min_motion: info["why"] = f"no visible motion (first/last differ {info['motion']})"; return False, info
+    info["why"] = "ok"
+    return True, info
+
