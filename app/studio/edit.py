@@ -1195,7 +1195,10 @@ def apply(job, bid, cids, fit, cfg, log):
            "audio_same": (pre["audio_md5"] == post["audio_md5"]) if k in TL else abs(pre["audio_dur"] - post["audio_dur"]) < 0.05,
            "frames": post["frames"]}
     j = Job(job); edits = j.state.get("edits", []); edits.append({"beat": bid, "fit": mode, "t": time.time(), "verify": ver, "kind": k, "h": int(hd.name), "user": user})
-    j.save(edits=edits, edit_last={"beat": bid, "ok": True, "msg": f"Applied ({FIT_NAME.get(mode, mode)}).", "t": time.time()})
+    fv = meta.get("frames_verified", True)
+    ver["frames_verified"] = fv; ver["renderer"] = meta.get("renderer")
+    msg = f"Spliced ({FIT_NAME.get(mode, mode)}, {meta.get('renderer') or 'ffmpeg'})." if fv else f"Applied, but the frame check failed: {meta.get('frames_check')}"
+    j.save(edits=edits, edit_last={"beat": bid, "ok": bool(fv), "msg": msg, "t": time.time(), "bust": int(time.time())})
     log(f"Edit {bid}: applied - spliced into the video in {time.time() - t0:.0f}s; check: frames {'same' if ver['frames_same'] else 'CHANGED'}, "
         f"audio {'unchanged' if ver['audio_same'] else 'CHANGED'}, decoding {'clean' if ver['decode_ok'] else 'ERRORS'} (undo step {int(hd.name)})")
 
@@ -1581,7 +1584,28 @@ def _apply_timeline(job, k, bid, sd, lay, cfg, log, hd):
     # Remotion re-rendering the whole shot (553 frames -> ~300 for a 9 s beat: ~65 s less per edit).
     e0 = next((x[2] for x in tl_frames(job, k)[0] if x[0] == bid), e)
     cut = e0 + DISSOLVE_TAIL
-    if cfg.get("edit_reuse_next_shot", True) and e0 < cut < e:
+    # Phase A3 (2026-12-19): a plain clip / still slot is made by FFmpeg alone; Remotion only for drawn/composited pieces
+    renderer, fs_ok = "remotion", False
+    try:
+        from . import ffsplice
+        sbgs = _slot_bgs(job, k, bid, tz)
+        plain, why = ffsplice.plain_reason([g for _, g in sbgs])
+        if not cfg.get("edit_ffmpeg_splice", True): plain, why = False, "edit_ffmpeg_splice off"
+        if plain:
+            log(f"  renderer: ffmpeg ({why})")
+            t_ff = time.time()
+            seg = ffsplice.build_segment(tz=tz, bgs_abs=sbgs, pub=pub, outp=outp, a=a, e0=min(e0, e), e=e, fps=FPS_S, enc=ENC_S,
+                                         seg_kf=_seg_kf(job, k, a, e), ed=ed, log=log, head=not any(g.get("user") for _, g in sbgs))
+            fs_ok = _nframes(seg) == n; renderer = "ffmpeg"
+            if not fs_ok: log(f"  ffmpeg segment had {_nframes(seg)} frames, expected {n}; falling back to Remotion")
+            else: log(f"  ffmpeg segment built in {time.time() - t_ff:.0f}s")
+        else:
+            log(f"  renderer: remotion ({why})")
+    except Exception as ex:
+        log(f"  ffmpeg splice failed ({str(ex)[:160]}); falling back to Remotion"); fs_ok = False
+    if not fs_ok: renderer = "remotion"; seg = ed / "seg.mp4"
+    if fs_ok: pass
+    elif cfg.get("edit_reuse_next_shot", True) and e0 < cut < e:
         _render(job, "Teaser", props, raw, cfg, log, frames=(a, cut - 1), scale=1.0, audio=False)
         tail = ed / "seg_tail.mp4"
         media.ff("-ss", f"{cut / FPS_S:.6f}", "-i", outp, "-an", "-map", "0:v", "-frames:v", e - cut, *ENC_S, tail)
@@ -1600,7 +1624,13 @@ def _apply_timeline(job, k, bid, sd, lay, cfg, log, hd):
     shutil.copy2(pub / "teaser.json", hd / "teaser.json")
     _splice(job, k, outp, a, e, seg, log, keep_old=hd / "old.mp4")
     (pub / "teaser.json").write_text(json.dumps(tz, indent=1, ensure_ascii=False), encoding="utf-8")
-    meta = {"a": a, "e": e}
+    meta = {"a": a, "e": e, "renderer": renderer}
+    try:   # Phase A3: the final video's start/middle/end frames of the range must be the new frames before "Spliced"
+        from . import ffsplice
+        vok, vwhy = ffsplice.verify_frames(outp, seg, a, n, FPS_S)
+    except Exception as ex: vok, vwhy = False, f"frame check could not run ({str(ex)[:120]})"
+    meta["frames_verified"], meta["frames_check"] = vok, vwhy
+    log(f"  frame check: {'OK - ' if vok else 'FAILED - '}{vwhy}")
     if k == "short":
         uf = job / "short" / "used.json"; u = set(json.loads(uf.read_text(encoding="utf-8"))) if uf.exists() else set()
         uf.write_text(json.dumps(sorted(u | set(used)), indent=1), encoding="utf-8")
@@ -1618,6 +1648,14 @@ def _apply_timeline(job, k, bid, sd, lay, cfg, log, hd):
     _stamp_keyframes(job, k)
     for p in (raw, seg): Path(p).unlink(missing_ok=True)
     return meta
+
+def _slot_bgs(job, k, bid, tz):
+    """-> [(absolute start s, bg)] of the edited slot in the (already edited) timeline tz."""
+    if k == "short":
+        b = next(x for x in tz["beats"] if x["id"] == bid)
+        return [(float(b["start"]) + float(g.get("from", 0)), g) for g in b.get("bgs", [])]
+    lb = next(x for x in explainer_layout(job) if x["id"] == bid); b = next(x for x in tz["beats"] if x["id"] == lb["beat"])
+    return [(float(b["start"]) + float(g.get("from", 0)), g) for g in b.get("bgs", []) if g.get("slot") == lb["vi"]]
 
 def _apply_long(job, bid, sd, lay, d, cfg, log, hd=None):
     from . import review, assemble

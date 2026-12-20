@@ -46,13 +46,15 @@ def test_note_only_unfilled_beats_and_no_stand_in(tmp_path, exch):
     assert sx.note(job, "long", "s1_4", "card", cfg=cfg)
     assert not sx.note(job, "long", "s1_5", "flow_batch", cfg=cfg)      # a local picture that worked: Koda is not asked
     assert not sx.note(job, "long", "s2_1", "stock", cfg=cfg)           # stock already filled it
-    assert not sx.note(job, "long", "s3_2", "card", cfg=cfg)      # a stranger would stand in for a named person
+    assert sx.note(job, "long", "s3_2", "card", cfg=cfg)          # Phase A: asked, naming the person + context
     led = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))
     e = led["requests"][f"{job.name}_s1_4"]
     assert e["query"].startswith("A tired woman holds her head") and "photorealistic" not in e["query"]
     assert e["people_allowed"] is True and e["fallback_used"] == "card" and e["orient"] == "landscape"
     assert e["target_path"] == str(job / "assets" / "s1_4_stock.mp4")
-    assert list(led["requests"]) == [f"{job.name}_s1_4"]
+    assert list(led["requests"]) == [f"{job.name}_s1_4", f"{job.name}_s3_2"]
+    k = led["requests"][f"{job.name}_s3_2"]
+    assert "Joe Kent" in k["people_named"] and "Joe Kent" in k["ask"] and k["provenance"] and k["context"]
 
 
 def test_provenance_hook_notes(tmp_path, exch, monkeypatch):
@@ -222,7 +224,7 @@ def test_plan_batch_has_every_picture_beat_once(tmp_path, exch):
     ids = [r["request_id"] for r in b["requests"]]
     assert f"{job.name}_short_b1" in ids and f"{job.name}_s1_4" in ids and f"{job.name}_s2_1" in ids
     assert f"{job.name}_short_b2" not in ids                 # the source moment itself
-    assert f"{job.name}_s3_2" not in ids                     # stand-in for a named person
+    assert f"{job.name}_s3_2" in ids                         # Phase A: named person is asked
     assert f"{job.name}_s4_1" not in ids                     # figures beat
     assert sx.send_plan(cfg, job, log=lambda m: None) is None and sx.send(cfg, job, log=lambda m: None) is None
     assert not sx.note(job, "long", "s1_4", "card", cfg=cfg)

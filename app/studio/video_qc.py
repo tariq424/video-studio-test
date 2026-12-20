@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 MODES = ("off", "shadow", "enforce")
-DEFAULT_ACCOUNTS = ("primary", "yahoo_shadow")
+DEFAULT_ACCOUNTS = ("koda",)   # Phase A 2026-12-19 (owner): QC is asked of Koda directly - no ChatGPT accounts, no login gate
 QC_KIND = "video_qc"
 RESULT = "stock-result/1"
 BATCH = "stock-request-batch/1"
@@ -47,11 +47,8 @@ def mode_of(cfg):
 
 
 def accounts_of(cfg):
-    raw = (cfg or {}).get("video_qc_accounts")
-    if isinstance(raw, list) and raw:
-        return [str(x).strip() for x in raw if str(x).strip()]
-    if isinstance(raw, str) and raw.strip():
-        return [x.strip() for x in raw.split(",") if x.strip()]
+    """Phase A 2026-12-19 (owner): one judge - Koda, asked directly. The old ChatGPT accounts (primary, yahoo_shadow) and
+    the video_qc_accounts setting are retired: Koda searches and judges with whatever tools she likes; her verdict is final."""
     return list(DEFAULT_ACCOUNTS)
 
 
@@ -119,14 +116,13 @@ def request(rid, clip, prompt, narration="", avoid="", people=(), real=False, ac
         rule = ("This clip is AI-made: ANY recognisable real, known person is a REJECT"
                 + (f", {who} included (an AI likeness of a named person is not allowed)" if who else "")
                 + "; a described, unnamed person type is fine")
-    ask = ("VIDEO CHECK (account=" + str(account) + "). Open the clip at clip_path, show it to ChatGPT with the beat prompt "
-           "below, and judge PROMPT CORRECTNESS: does the clip fit the prompt? Not strictly - near enough is a PASS. REJECT "
-           "only for a wrong subject (the prompt's main subject is missing or something else is shown), a wrong person "
-           "(e.g. a different man in the same suit), or an avoid-list item that is clearly the focus. " + rule + ". You (Koda) "
-           "are the final judge: ChatGPT's verdict is advice; if the clip is good enough, give PASS. Write the stock-result/1 "
-           "JSON with status 'delivered', 'verdict' (your final PASS or REJECT), 'reason' (2-3 sentences: what the clip shows, "
-           "what the prompt asked for, the deciding point) and ChatGPT's own verdict and reason in 'notes'. Do not edit, move "
-           "or delete the clip.")
+    ask = ("VIDEO CHECK (Koda judges). Open the clip at clip_path and judge PROMPT CORRECTNESS against the beat prompt below "
+           "yourself - use any tool you like; no ChatGPT login is needed. Does the clip fit the prompt? Not strictly - near "
+           "enough is a PASS. REJECT only for a wrong subject (the prompt's main subject is missing or something else is "
+           "shown), a wrong person (e.g. a different man in the same suit), or an avoid-list item that is clearly the focus. "
+           + rule + ". Your verdict is final. Write the stock-result/1 JSON with status 'delivered', 'verdict' (PASS or "
+           "REJECT), 'reason' (2-3 sentences: what the clip shows, what the prompt asked for, the deciding point) and "
+           "'notes' (any tool's opinion you used). Do not edit, move or delete the clip.")
     return {"request_id": rid, "kind": QC_KIND, "account": str(account), "ask": ask, "clip_path": str(clip),
             "clip_kind": "real" if real else "ai", "prompt": judge, "narration": " ".join(str(narration or "").split())[:600],
             "avoid": " ".join(str(avoid or "").split())[:300], "people_named": who[:200],

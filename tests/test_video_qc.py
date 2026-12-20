@@ -48,9 +48,12 @@ def test_modes_default_enforce():
     assert vq.mode_of({"video_qc_mode": "shadow"}) == "shadow"
 
 
-def test_accounts_default_primary_then_yahoo():
-    assert vq.accounts_of({}) == ["primary", "yahoo_shadow"]
-    assert vq.accounts_of({"video_qc_accounts": ["a", "b"]}) == ["a", "b"]
+def test_accounts_koda_only_no_chatgpt():
+    """Phase A 2026-12-19 (owner): QC is asked of Koda directly - the ChatGPT accounts are retired, even if configured."""
+    assert vq.accounts_of({}) == ["koda"]
+    assert vq.accounts_of({"video_qc_accounts": ["primary", "yahoo_shadow"]}) == ["koda"]
+    ask = vq.request("r1", "c.mp4", "a hummingbird", account="koda")["ask"]
+    assert "ChatGPT" not in ask.split("no ChatGPT login is needed")[0] and "final" in ask
 
 
 def test_targets_skip_source_and_cards_flagged_first(tmp_path):
@@ -109,10 +112,10 @@ def test_absent_qc_all_accounts_fail_never_pass_disables_and_revisit(tmp_path):
         return None, "D733 UIA gate signed out", 2.0
 
     vq.run({"video_qc_mode": "shadow"}, job, log=lambda *_: None, asker=asker, pending=lambda: [])
-    assert tried == ["primary", "yahoo_shadow"]
+    assert tried == ["koda"]   # Phase A: one judge, asked directly
     store = vq.load_store(job)
     assert store["disabled"] is True
-    assert store["accounts_tried"] == ["primary", "yahoo_shadow"]
+    assert store["accounts_tried"] == ["koda"]
     assert store["records"][0]["verdict"] is None
     st = json.loads((job / "state.json").read_text(encoding="utf-8"))
     assert st.get("video_qc_disabled") and st.get("revisit_queue")

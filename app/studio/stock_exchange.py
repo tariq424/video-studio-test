@@ -163,19 +163,30 @@ def _entry(job, kind, bid, shot, vo, queries, fallback, person=""):
         pass
     job = Path(job); short = kind == "short"
     query = compact(queries[0] if queries else shot) or compact(vo)
+    named = []
     if not person:
-        try:   # stand-in protection: a person-only query while the line names someone is never asked for
+        try:   # Phase A 2026-12-19 (owner): a line about someone is ASKED, naming the person and the context - never skipped
             from . import footage
-            if not footage.queries_for_stock([query], vo): return None
+            named = [n for n in footage._people_from_prose(vo) if str(n).strip()][:3]
         except Exception:
-            pass
+            named = []
     e = {"request_id": _rid(job, kind, bid), "beat": bid, "kind": "short" if short else "explainer", "query": query,
             "shot": _tidy(STYLE.sub("", shot))[:300],
             "orient": "portrait" if short else "landscape", "min_secs": 5, "min_height": MIN_H,
             "prefer_height": 1080, "low_res_ok": True, "licence": LICENCE,
             "ask": f"Find a free stock video of {query} that allows commercial use.", "people_allowed": True,
+            "context": " ".join(str(vo or "").split())[:400],
+            "provenance": PROVENANCE_ASK,
             "fallback_used": str(fallback or "none"),
             "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_stock.mp4")}
+    if named and not person:
+        who = ", ".join(named)
+        e.update(people_named=who,
+                 ask=(f"Find a free video for this line: \"{e['context'][:240]}\". It is about {who}. Best: licence-free footage "
+                      f"of {who} themself in this context (public domain, CC0, CC BY - a known person on licence-free footage "
+                      f"is GREEN). Next best: a person who could be the subject in this context but is not identifiable (seen "
+                      f"from behind, far away, in silhouette, only hands). Never a clear face of an unknown stranger shown as "
+                      f"{who}; never an actor or lookalike. Or a fitting scene of the place / thing the line is about ({query})."))
     if person:
         e.update(person=person, must_show=person, unmodified=True, people_allowed=True,
                  ask=(f"Find a free video of {person} - {query} - that allows commercial use (public domain, CC0 or CC BY; "
@@ -365,6 +376,14 @@ def ready(cfg, job, kind, bid, log=print, suffix=""):
             ok, why = verify(e, res)
             close = {"status": "delivered", "at": time.time(), "page_url": res.get("page_url"), "licence": res.get("licence"),
                      **({"in_build": True} if ok else {"spliced": False, "error": why})}
+            provenance(job, kind, bid + suffix, res, used=ok, why="" if ok else why)
+            if not ok and not licence_known(res.get("licence")):
+                try:
+                    from . import revisit
+                    revisit.plant(job, beat_id=bid, stage="stock", rung="koda", failure_class="licence_unknown",
+                                  reason=f"{bid}: {res.get('page_url') or res.get('source') or 'delivered clip'} - licence unknown")
+                except Exception:
+                    pass
         with _lock:
             led = _read(job)
             if rid in led["requests"]: led["requests"][rid]["closed"] = close; _write(job, led)
@@ -525,10 +544,43 @@ def may_modify(licence):
     return bool(MODIFIABLE.search(t)) and not NO_CHANGES.search(t) and not NONCOMMERCIAL.search(t)
 
 
+PROVENANCE_ASK = ("In the result, list EVERY option you looked at in 'options': [{page_url, source, licence, attribution, "
+                  "verdict: 'used' or 'rejected', why}], and give 'attribution' (author / credit line) for the clip you "
+                  "deliver. Write the exact licence name; if you cannot tell the licence, write 'unknown' - such a clip is "
+                  "flagged as not kosher and not used.")
+UNKNOWN_LICENCE = re.compile(r"^\s*(|unknown|unclear|unspecified|n/?a|none|\?+|not (stated|given|found|sure))\s*$", re.I)
+
+
+def licence_known(lic):
+    """Phase A 2026-12-19 (owner): a clip whose licence is unknown is flagged not kosher and never used."""
+    return not UNKNOWN_LICENCE.match(str(lic or ""))
+
+
+def provenance(job, kind, bid, res, used=True, why=""):
+    """Phase A 2026-12-19 (owner): every option used or rejected carries its source / licence / attribution. Appends this
+    delivery (and every option Koda listed) to build/stock_provenance.json[<kind>:<beat>]. Never raises."""
+    try:
+        f = Path(job) / "build" / "stock_provenance.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        d = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+        rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "used": bool(used), "why": str(why)[:300],
+               "page_url": res.get("page_url"), "source": res.get("source"), "licence": res.get("licence"),
+               "attribution": res.get("attribution") or res.get("author") or res.get("credit"),
+               "licence_known": licence_known(res.get("licence")), "koda_verdict": res.get("verdict"),
+               "options": [{k: o.get(k) for k in ("page_url", "source", "licence", "attribution", "verdict", "why")}
+                           for o in (res.get("options") or []) if isinstance(o, dict)][:20]}
+        d.setdefault(f"{kind}:{bid}", []).append(rec)
+        f.write_text(json.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def verify(entry, res):
     """A delivered result -> (ok, why): the file is at the request's target_path, its bytes and sha256 match, it decodes."""
     p = Path(res.get("target_path") or "")
     if res.get("schema") != RESULT: return False, "not a stock-result/1 file"
+    if not entry.get("generate") and not licence_known(res.get("licence")):
+        return False, f"licence unknown ({res.get('licence') or 'not given'}) - flagged not kosher, not used"
     if str(p).lower().replace("/", "\\") != str(entry["target_path"]).lower().replace("/", "\\"):
         return False, f"delivered to {p}, not the requested {entry['target_path']}"
     if not p.is_file(): return False, "the file is not at target_path"
