@@ -33,9 +33,79 @@ def test_a_runaway_attempt_is_stopped_its_processes_killed_and_its_late_result_t
     r, runaway = rung_guard.timed(slow, 1.5, "unreal", logs.append, "  b1: ")
     assert r is None and runaway.startswith("runaway") and time.time() - t0 < 25
     assert any("RUNAWAY" in m for m in logs)
-    import psutil
-    assert not psutil.pid_exists(seen["pid"]) or psutil.Process(seen["pid"]).status() == psutil.STATUS_ZOMBIE
+    assert _gone(seen["pid"])
     assert seen.get("blocked") and not seen.get("wrote")
+
+
+def _gone(pid, within=5.0):
+    """The process is dead (or a zombie). A kill is asynchronous on Windows, so allow a few seconds for it to land under
+    full-suite load - a process that is never killed still fails."""
+    import psutil
+    end = time.time() + within
+    while True:
+        try:
+            if not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        if time.time() > end:
+            return False
+        time.sleep(0.1)
+
+
+def _late_attempt(seen, delay):
+    """An attempt that starts its process only after `delay` s (past a short budget), then waits on it."""
+    def slow():
+        time.sleep(delay)              # under load the worker can reach Popen after the guard already gave up
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        seen["pid"] = p.pid
+        p.wait()
+        try:
+            rung_guard.check_live(); seen["wrote"] = True
+        except RuntimeError:
+            seen["blocked"] = True
+        return "fired", "late", None
+    return slow
+
+
+def test_a_process_started_after_the_budget_ran_out_is_killed_at_once():
+    # FIX-FLAKY-RENDER-GATE-20261219: the full-suite failure was a child left running after "runaway" - started after the
+    # guard's kill. The Popen hook now kills anything an abandoned attempt starts.
+    seen = {}
+    t0 = time.time()
+    r, runaway = rung_guard.timed(_late_attempt(seen, 1.0), 0.3, "unreal", lambda m: None, "  b2: ")
+    assert r is None and runaway.startswith("runaway")
+    assert time.time() - t0 < 15                  # the late child died at once, so the guard's join did not wait 60 s
+    assert _gone(seen["pid"]) and seen.get("blocked") and not seen.get("wrote")
+
+
+def test_both_import_paths_share_one_process_watch():
+    # The real cause of the full-suite flake: imported as app.studio.rung_guard earlier in the run, that copy owned the Popen
+    # hook and its own registry; studio.rung_guard's guard then found no processes to kill.
+    import importlib
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    other = importlib.import_module("app.studio.rung_guard")
+    assert other is not rung_guard and other._WATCH is rung_guard._WATCH and other._ABANDONED is rung_guard._ABANDONED
+    for guard in (other, rung_guard):
+        seen = {}
+        r, runaway = guard.timed(_late_attempt(seen, 0.0), 1.0, "unreal", lambda m: None, "  b4: ")
+        assert r is None and runaway.startswith("runaway") and _gone(seen["pid"]) and seen.get("blocked")
+
+
+def test_the_guard_reinstalls_its_process_watch_if_popen_init_was_swapped_out():
+    seen = {}
+    hooked = subprocess.Popen.__init__
+    assert getattr(hooked, "_vs_watch", False)
+    subprocess.Popen.__init__ = hooked._vs_inner   # e.g. a library or a test double restored the bare __init__
+    try:
+        r, runaway = rung_guard.timed(_late_attempt(seen, 0.0), 1.0, "unreal", lambda m: None, "  b3: ")
+        assert r is None and runaway.startswith("runaway")
+        assert getattr(subprocess.Popen.__init__, "_vs_watch", False)
+        assert _gone(seen["pid"]) and seen.get("blocked")
+    finally:
+        subprocess.Popen.__init__ = hooked
 
 
 def test_a_runaway_is_a_failure_and_two_switch_the_rung_off():

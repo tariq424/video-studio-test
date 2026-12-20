@@ -175,25 +175,43 @@ def reset(job):
 # ------------------------------------------------------------------ runaway attempts
 # Every process started from a thread that runs a rung attempt is remembered, so a runaway attempt's renders can be killed
 # without touching anything else the server runs.
-_WATCH = {}            # thread id -> [pid, ...] of processes it started
-_ABANDONED = set()     # thread ids whose attempt ran past its budget: anything they make later is thrown away
-_WLOCK = threading.Lock()
-_orig_popen_init = subprocess.Popen.__init__
+# The registry lives on the subprocess module, shared by every loaded copy of this module: the code can be imported as both
+# studio.rung_guard and app.studio.rung_guard, and with two private registries the copy that installed the Popen hook
+# recorded the processes while the other copy's guard found none to kill (FIX-FLAKY-RENDER-GATE-20261219).
+_REG = subprocess.__dict__.setdefault("_vs_rung_watch", {"watch": {}, "abandoned": set(), "lock": threading.Lock()})
+_WATCH = _REG["watch"]           # thread id -> [pid, ...] of processes it started
+_ABANDONED = _REG["abandoned"]   # thread ids whose attempt ran past its budget: anything they make later is thrown away
+_WLOCK = _REG["lock"]
 
 
-def _popen_init(self, *a, **k):
-    _orig_popen_init(self, *a, **k)
-    try:
-        tid = threading.get_ident()
-        with _WLOCK:
-            if tid in _WATCH: _WATCH[tid].append(self.pid)
-    except Exception:
-        pass
-
-
-if not getattr(subprocess.Popen.__init__, "_vs_watch", False):
+def _make_hook(inner):
+    """A Popen.__init__ that runs `inner` (the __init__ it replaces), then remembers the new process for the attempt thread."""
+    def _popen_init(self, *a, **k):
+        inner(self, *a, **k)
+        try:
+            tid = threading.get_ident()
+            with _WLOCK:
+                if tid in _WATCH: _WATCH[tid].append(self.pid)
+                late = tid in _ABANDONED
+            if late:   # started after its attempt ran past the budget (the guard's kill already happened): kill it now
+                _kill_tree([self.pid])
+        except Exception:
+            pass
     _popen_init._vs_watch = True
-    subprocess.Popen.__init__ = _popen_init
+    _popen_init._vs_inner = inner
+    return _popen_init
+
+
+def _ensure_hook():
+    """(Re)install the Popen hook. Something that swaps subprocess.Popen.__init__ out (a library, a test double put back
+    wrong) would otherwise leave a runaway attempt's processes unwatched, and they would outlive the guard. The hook wraps
+    whatever __init__ is there now, so nothing it replaced stops working."""
+    cur = subprocess.Popen.__init__
+    if not getattr(cur, "_vs_watch", False):
+        subprocess.Popen.__init__ = _make_hook(cur)
+
+
+_ensure_hook()
 
 
 def abandoned():
@@ -237,6 +255,7 @@ def timed(call, secs, name, log, label, stop=None):
     if not secs or secs <= 0:
         return call(), None
     box = {}
+    _ensure_hook()
     from . import gpu_lock
     owner = threading.get_ident() if gpu_lock.held_by_me() else None
 
