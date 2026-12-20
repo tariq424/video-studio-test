@@ -83,7 +83,7 @@ html.popup #ov{display:block;max-width:100%;max-height:62vh;margin:0 auto;backgr
 html.popup main{grid-template-columns:1fr;padding:0;max-width:none}
 html.popup main>section:first-child{display:none}
 html.popup #detail{max-width:1280px;margin:16px auto;background:transparent;border:0;padding:0}
-html.popup #detail > :not(video):not(#scrub):not(#edbar):not(#edp):not(#scr_rung):not(#scr_source):not(#scr_lad):not(#scr_top){display:none}
+html.popup #detail > :not(video):not(#scrub):not(#edbar):not(#edp):not(#scr_rung):not(#scr_prompt):not(#scr_source):not(#scr_lad):not(#scr_top){display:none}
 .pill.test{background:#f8d7da;color:#a94442;border-color:#f1b0b7;font-size:11px;padding:2px 8px;animation:testpulse 2.4s ease-in-out infinite}
 @keyframes testpulse{0%,100%{opacity:.55}50%{opacity:1}}
 </style><script src="/static/ladder.js"></script></head><body>
@@ -314,7 +314,7 @@ async function provLoad(){const b=$('provb');if(!b)return;let d;try{d=await j(`/
  h+=`<p style="font-size:13px">Source rung: ${src.on===false?`<b style="color:var(--bad)">OFF</b> - `:'on - '}${esc(src.reason||'')}${qa?` · QC at preflight: ${qa.ok?'alive':`<b style="color:var(--bad)">offline</b>`} (${esc(qa.reason||'')})`:''}</p>`;
  const ys=Object.entries(y).filter(([r,e])=>e&&typeof e=='object').sort((a,b)=>(b[1].attempts||0)-(a[1].attempts||0));
  if(ys.length)h+=`<table data-testid="rung-yield" style="font-size:12.5px"><tr><th>Rung</th><th>Fired/tries</th><th>Yield</th><th>Seconds</th><th>Landed</th><th>Rejects</th></tr>${ys.map(([r,e])=>`<tr><td>${esc(r)}</td><td>${e.fired||0}/${e.attempts||0}</td><td>${e.yield_pct??'-'}%</td><td>${Math.round(e.secs||0)}</td><td>${e.landed||0}</td><td>${esc(Object.entries(e.rejects||{}).filter(([k,n])=>n).map(([k,n])=>k+' '+n).join(', '))}</td></tr>`).join('')}</table>`;
- const bs=d.beats||[];if(bs.length)h+=`<table data-testid="beat-provenance" style="font-size:12.5px;margin-top:8px"><tr><th>Beat</th><th>Rung</th><th>Provider</th><th>Licence</th><th>Page</th></tr>${bs.map(x=>`<tr><td>${esc(x.id)}</td><td>${esc(x.rung||'')}</td><td>${esc(x.provider||'')}</td><td>${esc(x.licence||'')}</td><td>${x.page&&/^https?:/.test(x.page)?`<a href="${esc(x.page)}" target="_blank" rel="noopener">link</a>`:''}</td></tr>`).join('')}</table>`;
+ const bs=d.beats||[];if(bs.length)h+=`<table data-testid="beat-provenance" style="font-size:12.5px;margin-top:8px"><tr><th>Beat</th><th>Rung</th><th>Provider</th><th>Licence</th><th>Page</th><th>Prompt / query</th></tr>${bs.map(x=>`<tr><td>${esc(x.id)}</td><td>${esc(x.rung||'')}</td><td>${esc(x.provider||'')}</td><td>${esc(x.licence||'')}</td><td>${x.page&&/^https?:/.test(x.page)?`<a href="${esc(x.page)}" target="_blank" rel="noopener">link</a>`:''}</td><td style="white-space:pre-line">${esc(x.prompt||'not recorded')}</td></tr>`).join('')}</table>`;
  b.innerHTML=h||'No beats locked yet'}
 function movePlayerBelow(s){const ps=$('jplaysrc'),jb=$('jplaybody');if(!ps)return;const ovInSrc=ps.querySelector('video#ov');const jtLen=(L=>L?' · '+L:'')(vlen((JOBS_LAST||[]).find(y=>y.id==sel)||s));const setTitle=()=>{$('jplayt').textContent=jt(s)+jtLen};
  if(ovInSrc&&detailPlayerRel(s)){const want=detailPlayerBare(s),existing=playerVideoBelow();setTitle();$('jplay').hidden=false;
@@ -565,7 +565,7 @@ function edBar(d){const el=$('edbar');if(!el)return;const v=$('ov');const b=v?ed
  const L=d.last;if(L&&!d.busy)h+=`<span class="ed-last" data-testid="edit-last-status" style="color:var(${L.ok?'--ok':'--bad'})">Last edit (${esc(L.beat)}): ${L.ok?'applied':'NOT applied — '+esc(L.msg)}</span>`;
  else if(d.error&&!d.busy)h+=`<span style="color:var(--bad);font-size:13px">Last edit NOT applied: ${esc(d.error)}</span>`;
  if(d.edits&&d.edits.length)h+=`<span class="mut" style="font-size:12px">${d.edits.length} edit(s) in the video</span>`;
- if(!d.busy&&ED.beats.length)h+=`<button class="sec" data-testid="defects-open" onclick="dfUI()" title="Load a Vision Checker defect report: only the flagged stretches are re-made">Defect report…</button>`;
+ if(!d.busy&&ED.beats.length)h+=d.interview===false?`<button class="sec" data-testid="defects-open" disabled title="Defect reports re-make stretches of interview videos only for now. For this explainer / Short, open the flagged beat with Edit beat.">Defect report… (interview videos only)</button>`:`<button class="sec" data-testid="defects-open" onclick="dfUI()" title="Load a Vision Checker defect report: only the flagged stretches are re-made">Defect report…</button>`;
  el.innerHTML=h+`</div>`}
 // ---------------- timeline scrubber: find a beat by scrubbing the video, then open it in the edit panel below
 // Short / Explainer selector (edit/target), player scrubber with the beat strip, timestamp, beat at that time, Play / Stop,
@@ -580,7 +580,7 @@ function scDraw(){const el=$('scrub'),v=$('ov');if(!el||!v)return;const d=ED.las
   <button class="sec ${tgt!='short'?'on':''}" data-testid="scrub-pick-long" aria-pressed="${tgt!='short'}" ${has('long')&&!d.busy?'':'disabled'} onclick="${tgt!='short'?'':"edTarget('long')"}">Explainer</button></div>`;
  h+=`<div id="scr_vo" data-testid="scrub-vo" class="scr-vo" hidden></div>`;
  // owner, 2026-11-17: how the picture was made sits ABOVE the scrubber; the ladder (what failed, what fired) in a panel beside it
- h+=`<div id="scr_rung" data-testid="scrub-rung" class="src-note" style="font-weight:600;white-space:pre-line" hidden></div><div id="scr_source" data-testid="scrub-source" class="src-note" hidden></div><div id="scr_lad" class="sc-lad" data-testid="scrub-ladder" aria-label="Visual ladder for this beat"></div>`;
+ h+=`<div id="scr_rung" data-testid="scrub-rung" class="src-note" style="font-weight:600;white-space:pre-line" hidden></div><div id="scr_prompt" data-testid="scrub-prompt" class="src-note mut" style="white-space:pre-line;font-size:12.5px" hidden></div><div id="scr_source" data-testid="scrub-source" class="src-note" hidden></div><div id="scr_lad" class="sc-lad" data-testid="scrub-ladder" aria-label="Visual ladder for this beat"></div>`;
  h+=`<div class="sc-wrap"><div class="sc-main">`;
  h+=`<input type="range" id="scr_r" data-testid="scrub-range" aria-label="Scrub the video" min="0" max="${D.toFixed(2)}" step="0.05" value="${(v.currentTime||0).toFixed(2)}" oninput="scSeek(this.value)" style="width:100%;margin:0">`;
  if(D>0&&ED.beats.length){const W=(el.clientWidth||900)-24;   // owner, Nov 10: beat numbers you can read and click; each stretch's rung marked under them
@@ -599,7 +599,7 @@ function scDraw(){const el=$('scrub'),v=$('ov');if(!el||!v)return;const d=ED.las
 function scTop(){const ov=$('ov');if(!ov||!ov.parentElement)return;let top=$('scr_top');
  if(!top){top=document.createElement('div');top.id='scr_top';top.setAttribute('data-testid','scrub-info-top')}
  if(top.nextElementSibling!==ov)ov.parentElement.insertBefore(top,ov);top.innerHTML='';
- for(const id of ['scr_vo','scr_rung','scr_source','scr_lad']){document.querySelectorAll('#'+id).forEach(x=>{if(x.parentElement!==top)top.appendChild(x)})}}
+ for(const id of ['scr_vo','scr_rung','scr_prompt','scr_source','scr_lad']){document.querySelectorAll('#'+id).forEach(x=>{if(x.parentElement!==top)top.appendChild(x)})}}
 // ---- how each stretch's picture was made (owner, 2026-11-10: "I don't see the source of the clip, e.g. stock video or the rung")
 const RUNGN={ai_image:'AI image',chatgpt_chain:'ChatGPT image chain',static_image:'still image',card:'headline card',meta_chain:'Meta image → video',flow:'Google Flow video'};
 function stName(s){const h=String(s.how||'');const m=h.match(/^rung (\w+)/);if(/^trip /.test(h))return'your other clips ('+h.slice(5)+')';
@@ -629,6 +629,7 @@ function scTick(){const v=$('ov'),r=$('scr_r');if(!v||!r)return;const t=v.curren
  const rg=$('scr_rung');if(rg){const s=b&&(b.stretches||[]).find(x=>t-b.start>=x.a&&t-b.start<x.b);const rs=(b&&b.rungs)||[];
   const txt=s?`Made by: ${stName(s)}${s.credit&&s.credit!=s.how?' · '+s.credit:''} (${fmtT(b.start+s.a)}–${fmtT(b.start+s.b)})${stMore(s)?'\n'+stMore(s):''}`:b&&b.stretches&&/Soundbite|commentary/.test(b.label)?'Made by: your footage, as filmed':rs.length?`Made by: ${rs.join(' · ')}`:'';
   rg.hidden=!txt;rg.textContent=txt}
+ const pp=$('scr_prompt');if(pp){const pt=b&&b.prompt?`Prompt / query (${b.prompt_by||'not recorded'}):\n${b.prompt}`:b?'Prompt / query: not recorded for this beat':'';pp.hidden=!pt;pp.textContent=pt}
  const ld=$('scr_lad');if(ld&&ld.dataset.beat!==(b?b.id:'')){ld.dataset.beat=b?b.id:'';ld.innerHTML=ladHtml(b)}
  $('scr_b').textContent=b?(b.label+(ED.kind!='short'?' · '+b.id:'')+(b.editable?'':' (not editable)')):(ED.beats.length?'between beats':'beats not loaded');
  $('scr_b').dataset.beat=b?b.id:'';

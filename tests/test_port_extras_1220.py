@@ -35,8 +35,10 @@ def test_provenance_api(tmp_path, monkeypatch):
                                            encoding="utf-8")
     monkeypatch.setattr(server.studio, "job", lambda jid: _Job(job, {"stall_warning": {"reason": "STALL WARNING: x"}}))
     d = server.app.test_client().get("/api/jobs/x/provenance").get_json()
-    assert d["beats"] == [{"id": "b1", "rung": "stock", "provider": "Pexels", "licence": "Pexels License",
-                           "page": "https://www.pexels.com/video/1/"}]
+    b1 = d["beats"][0]
+    assert {k: b1[k] for k in ("id", "rung", "provider", "licence", "page")} == {"id": "b1", "rung": "stock", "provider": "Pexels",
+                                                                                "licence": "Pexels License", "page": "https://www.pexels.com/video/1/"}
+    assert "prompt" in b1 and "prompt_by" in b1   # 2026-12-20: the prompt / stock query per beat in the job report
     assert d["yield_"]["stock"]["fired"] == 1 and d["qc_alive"]["ok"] is False
     assert d["stall_warning"]["reason"].startswith("STALL WARNING") and "on" in d["source"]
 

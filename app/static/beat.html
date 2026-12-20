@@ -13,7 +13,7 @@ input[type=text],select{width:100%;background:var(--inset);color:var(--fg);borde
 .badge.pv{background:var(--acc);color:#111}
 #scrub{width:100%;margin:8px 0 0}.tm{font-variant-numeric:tabular-nums}
 .words span{cursor:pointer;border-radius:4px;padding:0 1px}.words span:hover{background:rgba(232,147,12,.25)}.words span.now{background:var(--acc);color:#111}
-.kv{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;font-size:14px}.kv b{color:var(--mut);font-weight:600}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;font-size:14px}.kv b{color:var(--mut);font-weight:600}#prompts span{white-space:pre-line}
 .lad{font-size:13px;margin-top:6px}.lad .f{color:var(--bad)}.lad .ok{color:var(--ok);font-weight:600}
 .grid{display:flex;gap:10px;flex-wrap:wrap}.cand{width:228px;border:2px solid transparent;border-radius:10px;padding:6px;background:var(--inset)}
 .cand.sel{border-color:var(--acc)}.cand.cur{outline:2px solid var(--blue);outline-offset:-2px}.cand img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:#222;display:block}
@@ -85,7 +85,7 @@ function drawInfo(){const b=I.beat;$('ttl').textContent=`Beat editor · ${b.labe
  $('sub').textContent=`${I.title} · ${I.kind=='short'?'Short':'explainer'} · ${fmt(b.start)}–${fmt(b.start+b.dur)} (${b.dur.toFixed(1)} s)`;
  const W=I.words||[];$('words').innerHTML=W.length?W.map(([w,t],i)=>`<span data-t="${t}" data-e="${(W[i+1]||[0,vdur()])[1]}" onclick="seek(${Math.max(0,t)})">${esc(w)}</span>`).join(' ')+`<div class="mut" style="font-size:12px;margin-top:4px">Speech-to-text timing of the narration; click a word to jump there.</div>`
   :`${esc(b.vo||'(no narration in this beat)')}<div class="mut" style="font-size:12px;margin-top:4px">Narration of this beat (no word timings stored).</div>`;
- const P=I.prompts||{};$('prompts').innerHTML=[['AI image prompt',P.still_prompt],['Animation prompt',P.motion],['Stock searches',(P.queries||[]).join(' · ')],['Subject',P.subject],['Picture source',b.source],['Made by',(b.rungs||[]).join(' · ')]]
+ const P=I.prompts||{};$('prompts').innerHTML=[['AI image prompt',P.still_prompt],['Animation prompt',P.motion],['Stock searches',(P.queries||[]).join(' · ')],['Subject',P.subject],['Picture source',b.source],['Made by',(b.rungs||[]).join(' · ')],['Prompt / query that made it'+(b.prompt_by?' ('+b.prompt_by+')':''),b.prompt||'not recorded for this beat']]
   .map(([k,v])=>`<b>${k}</b><span>${v?esc(v):'<span class="mut">—</span>'}</span>`).join('');
  $('lad').innerHTML=ladderHtml(b);   // owner 2026-12-01: the shared ladder (static/ladder.js)
  $('rung').innerHTML=I.rungs.map(r=>`<option value="${r.id}">${esc(r.name)}${r.heavy?' — renders on this PC':''}</option>`).join('');rungUi()}

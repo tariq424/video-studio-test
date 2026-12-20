@@ -360,6 +360,7 @@ def edit_beats(jid):
         from studio import insert
         out["points"] = [] if edit._iv(j.dir) else insert.points(j.dir)
     except Exception: out["points"] = []
+    out["interview"] = bool(edit._iv(j.dir))   # the Defect report button acts on interview videos only (Tariq 2026-12-20)
     return jsonify(out)
 
 @app.get("/api/jobs/<jid>/rungs")
@@ -383,6 +384,12 @@ def job_provenance(jid):
         try: return _json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError): return {}
     beats = [dict(v, id=k) for k, v in rd(b / "provenance_trace.json").items() if isinstance(v, dict)]
+    try:   # Tariq 2026-12-20: the prompt / stock query that made each beat, in the job report too
+        from studio import beat_prompts
+        P = beat_prompts.lookup(j.dir, "long")
+        for x in beats: x.update(prompt=(P.get(x["id"]) or {}).get("prompt", ""), prompt_by=(P.get(x["id"]) or {}).get("by", ""))
+    except Exception:
+        pass
     try:
         from studio import source_visuals
         ok, why = source_visuals.availability(j.dir); src = {"on": bool(ok), "reason": why}
