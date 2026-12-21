@@ -9,6 +9,20 @@ h1{font-size:20px;margin:0}h2{font-size:16px;margin:0 0 12px}.mut{color:var(--mu
 .pill{padding:3px 10px;border-radius:99px;font-size:12px;border:1px solid var(--line)}.pill.ok{color:var(--ok);border-color:var(--ok)}.pill.bad{color:var(--bad);border-color:var(--bad)}
 main{display:grid;grid-template-columns:380px 1fr;gap:20px;padding:20px 24px;max-width:1500px;margin:auto}
 @media(max-width:900px){main{grid-template-columns:1fr}}
+/* phone layout (2026-12-20: Studio is reachable from a phone at makevideo.razzaqs.com) */
+@media(max-width:640px){
+header{flex-wrap:wrap;gap:6px 10px;padding:10px 12px}
+header h1{font-size:18px;flex:1 1 auto}
+header>.mut{display:none}
+header>span[style*="flex:1"]{display:none}
+header .pill{font-size:11px;padding:2px 8px}
+main{padding:10px;gap:12px}
+.card{padding:12px;border-radius:10px}
+input,textarea,select{font-size:16px}
+table{display:block;overflow-x:auto;max-width:100%}
+pre,code{white-space:pre-wrap;word-break:break-word}
+img,video{max-width:100%;height:auto}
+}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
 label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
 input[type=text],input[type=password],textarea,select{width:100%;background:var(--inset);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font:inherit}
