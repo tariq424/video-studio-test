@@ -20,7 +20,8 @@ class RungLabels(unittest.TestCase):
         self.assertEqual(L({"type": "graphic", "g": {"kind": "headline"}}), "Headline card")
         self.assertEqual(L({"type": "video", "tag": "SOURCE · Peter H. Diamandis", "src": "source_excerpts/e4.mp4"}), "Source clip")
         self.assertEqual(L({"type": "video", "user": True}), "Your footage")
-        self.assertEqual(L({"type": "image", "tag": "GENERATED"}), "WanGP still")
+        self.assertEqual(L({"type": "image", "tag": "GENERATED"}), "AI-made picture")   # owner 2026-12-21: not a WanGP guess
+        self.assertEqual(L({"type": "image", "tag": "GENERATED", "rung": "still"}), "WanGP still")
 
     def test_items_with_rung_and_site(self):
         self.assertEqual(edit.rung_label({"type": "layers", "rung": "imagegen", "site": "cloudflare"}), "Cloudflare image + parallax")

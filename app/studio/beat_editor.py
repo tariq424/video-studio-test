@@ -113,7 +113,7 @@ def info(studio, jid, bid, kind=None):
         try: video = Path(out_path).resolve().relative_to(job.resolve()).as_posix()
         except ValueError: video = ""
     return {"job": jid, "title": s.get("title") or s.get("src_title") or jid, "kind": k, "space": "short" if k == "short" else "long",
-            "beat": {x: b.get(x) for x in ("id", "label", "start", "dur", "vo", "editable", "source", "rungs", "ladder", "n", "pic", "prompt", "prompt_by")},
+            "beat": {x: b.get(x) for x in ("id", "label", "start", "dur", "vo", "editable", "source", "rungs", "ladder", "n", "pic", "prompt", "prompt_by", "took", "took_all")},
             "words": _words(job, k, b), "prompts": _prompts(job, k, bid), "video": video,
             "rungs": [{"id": r, "name": n, "heavy": r in HEAVY} for r, n, _ in RUNGS] + ladder_options(job, k, bid, cfg=None),
             "shots": [{"id": i, "name": n} for i, n in SHOTS],
@@ -325,7 +325,7 @@ def ladder_rung(ws, bid, cfg, wg, log, payload):
     tag = f"ed_{bid}_{rid}_{int(time.time()) % 100000}"
     work = rd / "ladder" / tag; work.mkdir(parents=True, exist_ok=True)
     cap = float(cfg.get("editor_rung_secs", 900))
-    clip = img = None; why = ""; ai = False; credit = None
+    clip = img = None; why = ""; ai = False; credit = None; t_made = time.time()
     if rid.startswith("c_"):
         from . import conveyor
         if vert: raise ValueError("the conveyor rungs make 16:9 explainer beats")
@@ -372,6 +372,7 @@ def ladder_rung(ws, bid, cfg, wg, log, payload):
                   "tag": "GENERATED" if ai else ""}
             if credit: it["credit"] = credit
             nid = review._add(rv, bid, it, rid, True, f"{name}: {str(why)[:160]}")
+            rv["cands"][nid].update(made=str(name), took=round(time.time() - t_made, 1))   # owner 2026-12-21: "Made by ...; took N secs"
             b["decision"], b["chosen"] = "chosen", [nid]
             b["msg"] = f"{name}: ready ({str(why)[:120]}). Preview it, then Splice (only this beat is re-cut) or Discard."
             new = [nid]

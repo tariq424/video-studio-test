@@ -7,6 +7,7 @@ import { ReconBackdrop, Recon } from "./Recon";
 import { Shot } from "./Background";
 import { BeatClip, BeatClipProps } from "./BeatClip";
 import { Diorama, DioramaSpec } from "./Diorama";
+import { Diorama2, Diorama2Spec } from "./Diorama2";
 import { SceneLib, SceneLibProps } from "./SceneLib";
 import { PhysicsReact, PhysicsProps } from "./physics/PhysicsReact";
 
@@ -56,6 +57,19 @@ const Root: React.FC = () => (
     defaultProps={{ spec: { title: "Two steps to delivery", props: [{ kind: "house", label: "Packed" }, { kind: "truck", label: "On the way" }, { kind: "factory" }, { kind: "windmill" }] }, secs: 6 } as { spec: DioramaSpec; secs: number }}
     calculateMetadata={async ({ props }) => {
       const p = props as { spec: DioramaSpec; secs: number; w?: number; h?: number };
+      return { durationInFrames: Math.max(1, Math.ceil(p.secs * FPS)), width: p.w || 1920, height: p.h || 1080 };
+    }}
+  />
+  <Composition
+    id="Diorama2"
+    component={Diorama2 as React.FC<any>}
+    fps={FPS}
+    width={1920}
+    height={1080}
+    durationInFrames={FPS * 6}
+    defaultProps={{ spec: { title: "Chip shares slip", props: [{ kind: "chart", label: "Shares slip", trend: "down" }, { kind: "chip", label: "AI chips" }, { kind: "capitol", label: "Senate" }, { kind: "factory" }] }, secs: 6 } as { spec: Diorama2Spec; secs: number }}
+    calculateMetadata={async ({ props }) => {
+      const p = props as { spec: Diorama2Spec; secs: number; w?: number; h?: number };
       return { durationInFrames: Math.max(1, Math.ceil(p.secs * FPS)), width: p.w || 1920, height: p.h || 1080 };
     }}
   />

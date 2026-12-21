@@ -273,12 +273,24 @@ def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guar
     if guard is not None:
         guard.beat_id = slot_id
     fired = None
-    for name in (names or walk_names()):
+    deferred = []   # owner 2026-12-21: rungs that timed out - the walk moved on; they get one more try before the floor
+    order = list(names or walk_names())
+    i = 0
+    while i < len(order):
+        name = order[i]; i += 1
         if stop():
             raise RuntimeError("cancelled")
         if fired:
-            log(fmt(slot_id, name, "skipped", f"{fired} already fired"))
+            log(fmt(slot_id, name[1] if isinstance(name, tuple) else name, "skipped", f"{fired} already fired"))
             continue
+        if deferred and name in REVISIT_BEFORE:   # every other picture rung had its turn: revisit the timed-out ones first
+            back = deferred[:]; deferred.clear()
+            log(f"  {slot_id}: revisiting {', '.join(back)} (timed out earlier) before {name}")
+            order[i - 1:i - 1] = [("revisit", n) for n in back]
+            name = order[i - 1]
+        revisit_try = isinstance(name, tuple)
+        if revisit_try:
+            name = name[1]
 
         def one(name=name):
             made_with.begin()   # owner 2026-12-11: the exact prompt that made the picture, under the beat
@@ -321,10 +333,16 @@ def climb(slot_id, prompt, section_vo, attempt, log, stop=None, names=None, guar
             log(fmt(slot_id, name, "skipped", off))
             continue
         status, why, payload = res
-        log(fmt(slot_id, name, status, why))
+        log(fmt(slot_id, name, status, why) + (" (revisit)" if revisit_try else ""))
         if status == "fired":
             fired = name
+        elif status == "failed" and not revisit_try and rung_guard.TIMED_OUT.search(str(why or "")):
+            deferred.append(name)
     return fired
+
+
+# the floor of the ladder: a rung that timed out earlier is tried once more before the walk settles on one of these
+REVISIT_BEFORE = {"stylized", "animated_still", "motion", "hyperframes", "card", "whiteboard"}
 
 
 def _apply_motion(ctx, clip, tag):

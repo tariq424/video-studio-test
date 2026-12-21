@@ -627,6 +627,8 @@ function scTop(){const ov=$('ov');if(!ov||!ov.parentElement)return;let top=docum
  if(fresh.length){host.innerHTML='';fresh.forEach(x=>host.appendChild(x))}}
 // ---- how each stretch's picture was made (owner, 2026-11-10: "I don't see the source of the clip, e.g. stock video or the rung")
 const RUNGN={ai_image:'AI image',chatgpt_chain:'ChatGPT image chain',static_image:'still image',card:'headline card',meta_chain:'Meta image → video',flow:'Google Flow video'};
+function secsTxt(x){const n=Math.round(+x);if(!isFinite(n))return'';if(n<60)return n+(n==1?' sec':' secs');const m=Math.floor(n/60),r=n%60;return m+' min'+(r?' '+r+' secs':'')}
+function tookTxt(b){if(!b||b.took==null)return'';return'; took '+secsTxt(b.took)+(b.took_all!=null?' (whole ladder '+secsTxt(b.took_all)+')':'')}
 function stName(s){const h=String(s.how||'');const m=h.match(/^rung (\w+)/);if(/^trip /.test(h))return'your other clips ('+h.slice(5)+')';
  if(/^photo\b/.test(h))return'real photo (Wikimedia Commons)';if(/^stock\b/.test(h))return'stock video';if(/^own footage/.test(h))return'your footage of this place';return m?`${RUNGN[m[1]]||m[1].replace(/_/g,' ')} rung`:h}
 function stKind(s){const h=(String(s.how||'')+' '+String(s.credit||'')).toLowerCase();
@@ -652,7 +654,8 @@ function scTick(){const v=$('ov'),r=$('scr_r');if(!v||!r)return;const t=v.curren
  const vo=$('scr_vo');if(vo){vo.hidden=!b?.vo;if(b?.vo&&vo.dataset.beat!==b.id){vo.dataset.beat=b.id;vo.innerHTML=`<span class="edp-lab">${esc(b.label)} script</span> ${esc(b.vo)}`}}
  const source=$('scr_source');if(source){source.hidden=!b?.source;source.textContent=b?.source?'Picture source: '+b.source:''}
  const rg=$('scr_rung');if(rg){const s=b&&(b.stretches||[]).find(x=>t-b.start>=x.a&&t-b.start<x.b);const rs=(b&&b.rungs)||[];
-  const txt=s?`Made by: ${stName(s)}${s.credit&&s.credit!=s.how?' · '+s.credit:''} (${fmtT(b.start+s.a)}–${fmtT(b.start+s.b)})${stMore(s)?'\n'+stMore(s):''}`:b&&b.stretches&&/Soundbite|commentary/.test(b.label)?'Made by: your footage, as filmed':rs.length?`Made by: ${rs.join(' · ')}`:'';
+  const tk=tookTxt(b);   // owner 2026-12-21: "Made by: WanGP still; took 30 secs"
+  const txt=s?`Made by: ${stName(s)}${s.credit&&s.credit!=s.how?' · '+s.credit:''}${tk} (${fmtT(b.start+s.a)}–${fmtT(b.start+s.b)})${stMore(s)?'\n'+stMore(s):''}`:b&&b.stretches&&/Soundbite|commentary/.test(b.label)?'Made by: your footage, as filmed':rs.length?`Made by: ${rs.join(' · ')}${tk}`:'';
   rg.hidden=!txt;rg.textContent=txt}
  const pp=$('scr_prompt');if(pp){const pt=b&&b.prompt?`Prompt / query (${b.prompt_by||'not recorded'}):\n${b.prompt}`:b?'Prompt / query: not recorded for this beat':'';pp.hidden=!pt;pp.textContent=pt}
  const ld=$('scr_lad');if(ld&&ld.dataset.beat!==(b?b.id:'')){ld.dataset.beat=b?b.id:'';ld.innerHTML=ladHtml(b)}

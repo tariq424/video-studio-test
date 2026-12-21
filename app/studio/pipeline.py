@@ -1438,14 +1438,17 @@ class Studio:
                         qc.qc_part(mp4, dict(cfg, qc_mode="report") if fix else cfg, log, every=4.0 if vert else 6.0, label=mp4.stem[:30], kind="short" if vert else "documentary")
                         if fix:
                             from . import qc_repair
-                            qc_repair.repair(mp4, cfg, j.dir, log, stop, vert=vert)
+                            qc_repair.repair(mp4, cfg, j.dir, log, _qcs.stop, vert=vert)
                         if cfg.get("story_qc_on", True):   # owner 2026-11-07: every shot checked against what is being said
                             from . import storyqc, qc_repair
                             # rounds 1-2 look at every shot (the vision model can miss a flag once); after the last repair a
                             # third pass checks ONLY the repaired spans, so nothing a repair put in goes out unverified (Nov 7)
                             rounds, only = (2 if fix else 1), None
+                            # owner 2026-12-21 (chip job: frame QC 5171 s on an 1800 s budget): story QC and its repairs got the
+                            # job's stop, not this stage's - the budget never ended them. They get _qcs.stop; a spent budget ends the rounds.
                             for rnd in range(rounds + (1 if fix else 0)):
-                                bad = storyqc.check(mp4, cfg, j.dir, log, vert=vert, stop=stop, only=only)
+                                if _qcs.stop(): log("  story QC: frame-QC budget spent; what is left goes to the beat editor"); break
+                                bad = storyqc.check(mp4, cfg, j.dir, log, vert=vert, stop=_qcs.stop, only=only)
                                 if not bad:
                                     if only: log(f"  story QC: the {len(only)} repaired span(s) check out")
                                     break
@@ -1455,13 +1458,15 @@ class Studio:
                                     log(f"  story QC: still off-story after {rounds} repair rounds: {left}; left for review in the editor")
                                     j.save(story_qc_open=[{"a": b["a"], "b": b["b"], "why": b.get("why", "")} for b in bad]); break
                                 mk = storyqc.marks(bad)
-                                qc_repair.repair(mp4, cfg, j.dir, log, stop, vert=vert, marks=mk)
+                                qc_repair.repair(mp4, cfg, j.dir, log, _qcs.stop, vert=vert, marks=mk)
                                 if rnd == rounds - 1: only = [(a, b) for a, b, _ in mk]
                         qc.qc_final(mp4, cfg, j.dir / "qc", log, every=10.0 if vert else 30.0)
                 else: log("Quality check skipped (the local vision model isn't running)")
             except Exception as e:
-                if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
-                log(f"Quality check skipped ({type(e).__name__}: {str(e)[:200]})")
+                if _qcs.timed_out and not stop() and str(e) == "cancelled":   # the stage's own budget, not the job: carry on
+                    log("  frame QC stopped at its budget; the job goes on (left-over spans go to the beat editor)")
+                elif str(e) == "cancelled" or type(e).__name__ == "Paused": raise
+                else: log(f"Quality check skipped ({type(e).__name__}: {str(e)[:200]})")
         release_gpu()
         if j.state.get("inserts"):   # owner, 2026-11-14: your own clips / stills inserted in the editor survive a full re-render
             try:

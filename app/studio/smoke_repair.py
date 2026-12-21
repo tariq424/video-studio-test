@@ -249,12 +249,16 @@ def repair(job, cfg, log=print, stop=lambda: False):
                 for eid in eids:
                     rv = edit.open_beat(job, eid, cfg, log)
                     secs = float((((rv or {}).get("beats") or {}).get(eid) or {}).get("secs") or b.get("dur") or 4.0)
+                    _t0 = time.monotonic()
                     item = pick(data, job, pub, bid, used, secs)
                     if not item:
                         log(f"  smoke repair {bid}: no unused picture on disk; left for the beat editor"); break
                     clip = _moving(cfg, pub, item, b, secs, n, log); n += 1
                     used.add(sv._dest(item, pub))
-                    batch.append((eid, [review.supply(ws, eid, str(clip), "GENERATED", cfg, log)], "auto")); owner[eid] = bid
+                    from . import made_ledger   # owner 2026-12-21: the scrubber says what really made it and how long it took
+                    made = f"{made_ledger.words(item['kind'])} ({Path(item['src']).name}) with a camera move, smoke repair"
+                    batch.append((eid, [review.supply(ws, eid, str(clip), "GENERATED", cfg, log, made=made, took=time.monotonic() - _t0)], "auto"))
+                    owner[eid] = bid
                     log(f"  smoke repair {bid} ({eid}): {Path(item['src']).name} ({item['kind']}) with a camera move")
                 if len(batch) > had: done.append(bid)
             if batch:

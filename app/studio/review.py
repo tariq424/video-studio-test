@@ -406,7 +406,7 @@ def _vsize(p):
     try: w, h = (int(x) for x in o.strip(",").split("x")[:2]); return w, h
     except Exception: return 1920, 1080
 
-def supply(job, bid, src, tag, cfg, log):
+def supply(job, bid, src, tag, cfg, log, made=None, took=None):
     import requests
     from PIL import Image
     from . import short
@@ -445,6 +445,8 @@ def supply(job, bid, src, tag, cfg, log):
     except Exception: pass
     with _lock(job):
         rv = load(job); cid = _add(rv, bid, item, "supplied", True, "your file: " + Path(src).name[:60])
+        if made: rv["cands"][cid]["made"] = str(made)[:200]   # a file the pipeline made (smoke repair), not the owner's
+        if took is not None: rv["cands"][cid]["took"] = round(float(took), 1)
         b = rv["beats"][bid]; b["decision"], b["chosen"] = "chosen", [cid]; b["msg"] = f"Added your file and selected it ({RUNG['supplied']}: fitted to the beat as it is, no AI changes)."
         save(job, rv)
     thumbs(job, cfg, log, [cid]); return cid

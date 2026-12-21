@@ -64,7 +64,7 @@ def test_repair_splices_and_rescans_only_fixed_beats(tmp_path, monkeypatch):
     monkeypatch.setattr(edit, "workspace", lambda j, k=None: Path(j))
     monkeypatch.setattr(edit, "open_beat", lambda j, b, c, l: {"beats": {b: {"secs": 4.0}}})
     supplied, applied = [], []
-    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l: supplied.append((b, src)) or f"c_{b}")
+    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l, **kw: supplied.append((b, src)) or f"c_{b}")
     monkeypatch.setattr(edit, "apply_batch", lambda j, batch, c, l: applied.append(batch))
     import contextlib
     monkeypatch.setattr(gpu_lock, "holder", lambda desc="", **k: contextlib.nullcontext())
@@ -123,7 +123,7 @@ def test_reflagged_beat_is_undone_and_clean_ones_reapplied(tmp_path, monkeypatch
     monkeypatch.setattr(edit, "kind", lambda j: "short")
     monkeypatch.setattr(edit, "workspace", lambda j, k=None: Path(j))
     monkeypatch.setattr(edit, "open_beat", lambda j, b, c, l: {"beats": {b: {"secs": 4.0}}})
-    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l: f"c_{b}")
+    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l, **kw: f"c_{b}")
     calls = []
     monkeypatch.setattr(edit, "apply_batch", lambda j, batch, c, l: calls.append(("apply", [x[0] for x in batch])))
     monkeypatch.setattr(edit, "undo", lambda j, l: calls.append(("undo",)))

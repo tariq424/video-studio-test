@@ -1556,6 +1556,8 @@ def _ensure_animated_still(ch):
 
 
 def chain(cfg, pool_row):
+    if cfg.get("conveyor_exact") and cfg.get("conveyor_rungs"):   # the timeout come-back: exactly these rungs, nothing inserted
+        return [x for x in cfg["conveyor_rungs"] if x in RUNGS]
     ch = [x for x in (cfg.get("conveyor_rungs") or CHAINS[look_of(pool_row)]) if x in RUNGS]
     if not (pool_row or {}).get("gallery"): ch = [x for x in ch if x != "gallery"]
     row = pool_row or {}
@@ -1874,6 +1876,8 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
             state.update(_read(sf, {}))
         if qc_come_back(cfg, job, plan, log, stop, save):   # late QC verdicts: a REJECT never reaches assembly
             state.update(_read(sf, {}))
+        if timeout_come_back(cfg, job, plan, log, stop, save):   # owner 2026-12-21: rungs that timed out get one more try
+            state.update(_read(sf, {}))
     except RuntimeError:
         raise
     except Exception as e:
@@ -2125,6 +2129,67 @@ def qc_come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep
         state[v["id"]] = rec; _write(sf, state); n += 1
         if save: save(plan)
     return n
+
+
+TIMED_OUT = re.compile(r"timed? ?out|timeout|passed the \d+ ?s cap", re.I)
+
+
+def timeout_come_back(cfg, job, plan, log=print, stop=lambda: False, save=None):
+    """owner 2026-12-21 ("it timed out then you could have moved on to the next beat and revisited"): a rung that timed out on a
+    beat never held up the walk; once every beat is walked, each beat that settled on a rung BELOW the one that timed out gets
+    that rung once more, with twice the time. Only a fired retry of that very rung replaces the locked picture; anything else
+    puts the beat back exactly as it was. Total time is capped (conveyor_timeout_revisit_min, default 15). -> beats improved."""
+    job = Path(job); sf = _dir(job) / "state.json"; state = _read(sf, {})
+    pool = _read(_dir(job) / "pool.json", {})
+    todo = []
+    for idx, (s, v) in enumerate(beats(plan)):
+        rec = state.get(v["id"]) or {}
+        if not rec.get("rung") or rec.get("timeout_revisited"): continue
+        order = _walk_order(cfg, pool.get(v["id"]) or {}, job, v["id"], _planned(job, v["id"]))
+        final = rec["rung"]; at = order.index(final) if final in order else len(order)
+        timed = [t["rung"] for t in rec.get("tries") or [] if not t.get("ok") and t.get("rung") in order
+                 and TIMED_OUT.search(str(t.get("why") or "")) and order.index(t["rung"]) < at]
+        if timed: todo.append((idx, s, v, timed[0]))
+    if not todo: return 0
+    budget = float(cfg.get("conveyor_timeout_revisit_min", 15)) * 60; t0 = time.time()
+    cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP)) * 2
+    log(f"Conveyor: timeout come-back - {len(todo)} beat(s) settled below a rung that timed out; one more try each "
+        f"({cap:.0f} s per try, {budget / 60:.0f} min in all)")
+    secs_of = slot_secs(cfg, job, plan, log)
+    try:
+        from . import director
+        named = director._cast_names(job)
+    except Exception:
+        named = []
+    better = 0
+    for idx, s, v, rung in todo:
+        if stop(): raise RuntimeError("cancelled")
+        if time.time() - t0 > budget:
+            log(f"  timeout come-back: {budget / 60:.0f} min used; the rest keep their pictures"); break
+        old_v = copy.deepcopy(v); old_rec = copy.deepcopy(state.get(v["id"]) or {})
+        clip = job / str(old_v.get("stock") or "") if old_v.get("stock") else None
+        bak = clip.with_suffix(".revisit_bak") if clip and clip.is_file() else None
+        if bak: bak.write_bytes(clip.read_bytes())
+        try:
+            rec = beat(dict(cfg, conveyor_rungs=[rung], conveyor_exact=True, conveyor_rung_secs=cap, koda_qc_ferry=False, koda_pend_on=False), job, plan, s, v,
+                       round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2), pool.get(v["id"]) or {}, idx, {}, log, stop, named, None,
+                       allow_pend=False)
+        except RuntimeError:
+            raise
+        except Exception as e:
+            rec = {"rung": "", "why": f"error: {type(e).__name__}: {str(e)[:100]}"}
+        if rec.get("rung") == rung:
+            rec.update(timeout_revisited=True, revisited_from=old_rec.get("rung")); state[v["id"]] = rec; better += 1
+            log(f"  {v['id']}: timeout come-back - {rung} fired this time (was {old_rec.get('rung')})")
+            if bak: bak.unlink(missing_ok=True)
+        else:   # the retry did not land: the beat is put back exactly as it was
+            v.clear(); v.update(old_v); old_rec["timeout_revisited"] = True; state[v["id"]] = old_rec
+            if bak: bak.replace(clip)
+            log(f"  {v['id']}: timeout come-back - {rung} did not land ({str(rec.get('why') or '')[:90]}); keeps its {old_rec.get('rung')}")
+        _write(sf, state)
+        if save: save(plan)
+    log(f"Conveyor: timeout come-back done in {(time.time() - t0) / 60:.1f} min - {better} of {len(todo)} beat(s) improved")
+    return better
 
 
 def pending_revisits(job):

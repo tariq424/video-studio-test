@@ -60,6 +60,7 @@ FAIL_STREAK = {"threejs": 2, "meta_chain": 2, "chatgpt_chain": 2, "studio3d": 2}
 # it a 3rd failure in a row -> off for the job. A rung declining a beat it can't show is a decision, not a breakdown.
 DECLINED = re.compile(r"^no (3D )?(scene|fit)|NO FIT|not a fit", re.I)
 RETRY_IF_UNDER = 120.0
+TIMED_OUT = re.compile(r"timed? ?out|timeout|passed the \d+ ?s cap", re.I)
 
 
 def norm(why):
@@ -323,7 +324,12 @@ def run(guard, name, call, outcome, why_of, log, label, stop=lambda: False, cfg=
     secs = time.time() - t0
     why = str(why_of(result) or "")
     # owner addendum 2026-12-19: meta_chain (Meta AI account, own allowance) - one failure = flag + move on, no retry loop
-    if outcome(result) == "failed" and name not in NO_RETRY and not why.startswith("runaway") and not stop() and secs < RETRY_IF_UNDER and guard.transient(why):
+    # owner 2026-12-21: "it timed out then you could have moved on to the next beat and revisited". A timeout is never retried
+    # on the spot (the retry waits out the same cap again); the failure is planted for the revisit pass and the ladder moves on.
+    timed_out = bool(TIMED_OUT.search(why))
+    if timed_out and outcome(result) == "failed":
+        log(f"{label}{name}: {why[:100]}; marked for the revisit pass, moving on")
+    if outcome(result) == "failed" and not timed_out and name not in NO_RETRY and not why.startswith("runaway") and not stop() and secs < RETRY_IF_UNDER and guard.transient(why):
         log(f"{label}{name}: transient failure ({why[:100]}); one backoff retry")
         time.sleep(RETRY_PAUSE)
         t1 = time.time(); result = once(); secs += time.time() - t1

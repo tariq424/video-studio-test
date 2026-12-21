@@ -680,8 +680,9 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
                 return "fired", why, {"clip": str(clip), "_ctx": ctx}
             return rung_walk.production_attempt(name, ctx)
         def recorded(name):
+            _t = time.time()
             result = attempt(name)
-            attempts.append({"rung": name, "status": result[0], "reason": result[1]})
+            attempts.append({"rung": name, "status": result[0], "reason": result[1], "secs": round(time.time() - _t, 1)})
             return result
         names = roadmap.legal_head(rung_walk.walk_names(vo), job)
         if bid in flow_pics:   # Flow is the primary B-roll: right after the source, before the archives and Grok
@@ -725,6 +726,17 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
                 item.update(secs=media.dur(dest), rate=1.0, freeze=True)
             output[bid] = [item]; assets = [rel]; picks[bid] = []
         role = section["director"]["role"]
+        # owner 2026-12-21: a rung that rendered but was then turned down by the 3D/fit check is not "fired" in the record
+        last = max((i for i, a in enumerate(attempts) if a["status"] == "fired" and a["rung"] == rung), default=-1)
+        for i, a in enumerate(attempts):
+            if a["status"] == "fired" and i != last:
+                a["status"], a["reason"] = "failed", f"rejected after it rendered ({a['reason']})"
+        took = attempts[last].get("secs") if last >= 0 else None
+        try:
+            from . import made_ledger
+            made_ledger.note(job, "short", bid, made_ledger.words(rung), took)
+        except Exception:
+            pass
         chains[bid] = {"vo": vo, "uses": [rung], "chain": attempts, "role": role}
         def _prov():
             return provenance(job, "short", bid, role, rung, assets, log, stop=stop)

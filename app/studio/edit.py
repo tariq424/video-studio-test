@@ -430,7 +430,9 @@ def rung_label(it):
     m = re.match(r"GENERATED · (\w+)", tag)
     if m and m.group(1).lower() in SITES: return f"{SITES[m.group(1).lower()]} image" + (" + parallax" if it.get("type") == "layers" else "")
     if "PARALLAX" in tag or rung == "parallax": return "AI still + parallax"
-    if tag == "GENERATED" or rung in ("still", "animate"): return "WanGP " + ("animation" if rung == "animate" else "still")
+    if rung in ("still", "animate") or (tag == "GENERATED" and re.search(r"wangp|wan2|/stills/", src)):
+        return "WanGP " + ("animation" if rung == "animate" else "still")
+    if tag == "GENERATED": return "AI-made picture"   # owner 2026-12-21: a bare GENERATED tag said "WanGP still" for a Flow repair
     if "CLOUD" in tag or rung == "cloud": return "Cloud still"
     if rung == "photo" or it.get("credit") or "photo" in src: return "Real photo"
     if rung == "stock" or "stock/" in src or tag == "ILLUSTRATIVE":
@@ -544,7 +546,16 @@ def ladder(job, bid, k=None, visual=None):
         f = job / "short" / "fallback" / "chains.json"
         try: ch = (json.loads(f.read_text(encoding="utf-8")) or {}).get(bid) or {}
         except (OSError, ValueError): ch = {}
-        for i, line in enumerate(ch.get("chain") or []):
+        rows = ch.get("chain") or []
+        if rows and all(isinstance(x, dict) for x in rows):   # 2026-12 format: one record per rung tried (was printed raw)
+            fired = [x for x in rows if x.get("status") == "fired"]
+            won = fired[-1] if fired else None
+            def st(x): return "rejected after it rendered" if x.get("status") == "fired" else x.get("status")
+            failed = [[str(x.get("rung") or ""), _clean(f"{st(x)}: {x.get('reason') or ''}" + (f" ({x['secs']:.0f}s)" if x.get("secs") else ""), 160)]
+                      for x in rows if x is not won and not (x.get("status") == "skipped" and "already fired" in str(x.get("reason") or ""))]
+            used = _clean(f"{won.get('rung')}: {won.get('reason') or ''}", 90) if won else None
+            return _bubble([{"slot": "#1", "used": used, "failed": failed, **({"rung": won.get("rung")} if won else {})}])
+        for i, line in enumerate(rows):
             line = _ANSI.sub("", str(line))
             m = re.match(r"^(.*?)  \((.*)\)$", line, re.S)
             head, why = (m.group(1), m.group(2)) if m else (line, "")
@@ -654,7 +665,7 @@ def _beats_raw(job, want=None):
                                              "editable": b["id"] not in cta and not b.get("insert"), "insert": bool(b.get("insert")),
                                              "own": bool(b.get("insert")) or any(_is_own(g) for g in b["bgs"]),
                                              "source": _bg_source(b["bgs"], secs.get(b["id"])),
-                                             "rungs": _beat_rungs([_bg_item(g) or g for g in b["bgs"]]),
+                                             **_made(job, "short", b["id"], _beat_rungs([_bg_item(g) or g for g in b["bgs"]])),
                                              "ladder": ladder(job, b["id"], "short"),
                                              **_prompt_of(P, b["id"])} for b in tz["beats"]]}
     if k in ("long", "explainer"):
@@ -667,7 +678,8 @@ def _beats_raw(job, want=None):
             return any(_is_own(tb["bgs"][i]) for i in idx)
         out = [dict({k2: b[k2] for k2 in ("id", "start", "dur", "label", "vo", "editable")}, own=own(b), source=_vis_source(b.get("visual")),
                     n=b.get("si", 0) + 1, pic=_vid(b),
-                    rungs=_beat_rungs([b.get("visual") or {}]), ladder=ladder(job, _vid(b), k, visual=b.get("visual") or {}),
+                    **_made(job, k, b["id"], _beat_rungs([b.get("visual") or {}]), conv=_vid(b)),
+                    ladder=ladder(job, _vid(b), k, visual=b.get("visual") or {}),
                     **_prompt_of(P, _vid(b))) for b in long_layout(job)]
         if tz:   # your inserts (insert.py): shown in the strip, taken out with undo
             out += [{"id": f"{b['id']}_0", "start": b["start"], "dur": b["dur"], "label": "Your insert", "vo": "", "editable": False,
@@ -756,6 +768,37 @@ def _bg_item_from(bg, pub, sd, name):
             ls.append(f"current/{dst.name}")
         return {"type": "layers", "layers": ls, **({"tag": bg["tag"]} if bg.get("tag") else {})}
     return None
+
+def _made(job, k, bid, rungs, conv=None):
+    """owner 2026-12-21 ("Made by: WanGP still; took 30 secs"): the beat's "Made by" words and the seconds its picture took.
+    The ledger (made_ledger: Short director, smoke repair, editor splices) wins; explainers fall back to the conveyor's record."""
+    from . import made_ledger
+    rec = made_ledger.get(job, k, bid) or (made_ledger.get(job, k, conv) if conv else None)
+    out = {"rungs": [rec["by"]] if rec and rec.get("by") else rungs}
+    if rec and rec.get("took") is not None:
+        out["took"] = rec["took"]
+    elif conv:
+        st = _conv_state(job).get(conv) or {}
+        tries = [t for t in st.get("tries") or [] if isinstance(t, dict)]
+        hit = next((t for t in reversed(tries) if t.get("ok") and t.get("rung") == st.get("rung")), None)
+        if hit and hit.get("secs") is not None:
+            out["took"] = round(float(hit["secs"]), 1)
+            whole = sum(float(t.get("secs") or 0) for t in tries)
+            if whole - out["took"] > 5: out["took_all"] = round(whole, 1)
+    return out
+
+
+_CONV = {}
+def _conv_state(job):
+    f = Path(job) / "build" / "conveyor" / "state.json"
+    try: m = f.stat().st_mtime
+    except OSError: return {}
+    hit = _CONV.get(str(f))
+    if hit and hit[0] == m: return hit[1]
+    try: d = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError): d = {}
+    _CONV[str(f)] = (m, d if isinstance(d, dict) else {}); return _CONV[str(f)][1]
+
 
 def _bg_item(bg):
     """A timeline background back to a candidate item (paths relative to the short folder)."""
@@ -1194,6 +1237,7 @@ def apply_batch(job, items, cfg, log):
             b["edit"] = {"cands": list(cids), "fit": mode, "why": why, "t": time.strftime("%H:%M")}
             b["decision"], b["chosen"] = "chosen", list(cids); b["current"] = list(cids)
             b["msg"] = f"Applied ({FIT_NAME.get(mode, mode)}, with {len(planned) - 1} other beat(s) in one pass)."
+            _ledger(job, kind(job), bid, rv, cids)
         review.save(ws, rv)
 
 
@@ -1231,6 +1275,7 @@ def apply(job, bid, cids, fit, cfg, log):
         b["edit"] = {"cands": list(cids), "fit": mode, "why": why, "t": time.strftime("%H:%M")}
         b["decision"], b["chosen"] = "chosen", list(cids); b["current"] = list(cids)
         b["msg"] = f"Applied ({FIT_NAME.get(mode, mode)})."
+        _ledger(job, k, bid, rv, cids)
         review.save(ws, rv)
     post = _vstats(outp, window=win if k in TL else None)   # the long (non-timeline) path re-joins sections: decode it all
     ver = {"frames_same": pre["frames"] == post["frames"], "decode_ok": post["decode_errors"] == 0,
@@ -1243,6 +1288,18 @@ def apply(job, bid, cids, fit, cfg, log):
     j.save(edits=edits, edit_last={"beat": bid, "ok": bool(fv), "msg": msg, "t": time.time(), "bust": int(time.time())})
     log(f"Edit {bid}: applied - spliced into the video in {time.time() - t0:.0f}s; check: frames {'same' if ver['frames_same'] else 'CHANGED'}, "
         f"audio {'unchanged' if ver['audio_same'] else 'CHANGED'}, decoding {'clean' if ver['decode_ok'] else 'ERRORS'} (undo step {int(hd.name)})")
+
+def _ledger(job, k, bid, rv, cids):
+    """owner 2026-12-21: what made the spliced picture and how long it took, for the scrubber's "Made by" line."""
+    try:
+        from . import made_ledger
+        cs = [rv["cands"][c] for c in cids if c in rv.get("cands", {})]
+        if not cs: return
+        by = " + ".join(c.get("made") or ("Your file" if is_user(c.get("item") or {}) else RUNG(rv, c["id"])) for c in cs)
+        tk = [c["took"] for c in cs if c.get("took") is not None]
+        made_ledger.note(job, k, bid, by, sum(tk) if tk else None)
+    except Exception:
+        pass
 
 def RUNG(rv, cid):
     from .review import RUNG as R
