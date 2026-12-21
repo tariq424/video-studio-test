@@ -83,6 +83,8 @@ main>section{min-width:0}
 .edp-log .lg{font-size:12.5px;padding:3px 0;border-bottom:1px solid rgba(0,0,0,.07)}.edp-log .lg:empty{display:none}.lg-ok{color:var(--ok)}.lg-bad{color:var(--bad)}.lg-busy{color:var(--acc)}.lg-meta{font-size:11.5px;color:var(--mut)}
 .ed-last{font-size:12.5px}
 .ed-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}.ed-fit button{padding:5px 10px;font-size:12.5px}.ed-fit button.on{background:var(--acc);color:#111;border-color:var(--acc)}
+.scr-bar{display:flex;align-items:center;gap:8px;min-height:32px;margin:0 0 6px;flex-wrap:nowrap}.scr-bar .rv-badge{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
+.scr-info{height:230px;overflow:auto;margin:0 0 8px;border:1px solid var(--line,#333);border-radius:6px;padding:6px}.scr-info[hidden]{display:none}
 .scr-vo{font-size:15px;line-height:1.4;border-left:3px solid var(--acc,#e8960f);background:rgba(232,150,15,.08);padding:6px 10px;margin:0 0 8px;border-radius:4px}
 .src-note{font-size:13.5px;color:var(--mut);border-left:3px solid var(--blue);background:rgba(47,127,224,.07);padding:5px 9px;margin:2px 0 6px;border-radius:4px}
 .edp-card textarea,.edp-card input[type=text]{font-size:16px}
@@ -100,7 +102,7 @@ html.popup #detail{max-width:1280px;margin:16px auto;background:transparent;bord
 html.popup #detail > :not(video):not(#scrub):not(#edbar):not(#edp):not(#scr_rung):not(#scr_prompt):not(#scr_source):not(#scr_lad):not(#scr_top){display:none}
 .pill.test{background:#f8d7da;color:#a94442;border-color:#f1b0b7;font-size:11px;padding:2px 8px;animation:testpulse 2.4s ease-in-out infinite}
 @keyframes testpulse{0%,100%{opacity:.55}50%{opacity:1}}
-</style><script src="/static/ladder.js"></script></head><body>
+</style><script src="/static/ladder.js"></script><script src="/static/infowin.js"></script></head><body>
 <header><h1>Video Studio</h1><a href="/make" style="color:var(--acc);font-weight:600">Describe a video →</a><span class="mut">YouTube, NotebookLM audio or notes → explainer + Short</span><span style="flex:1"></span>
 <span id="testpill" class="pill test" style="display:none">TEST</span><span id="popTitle" style="display:none"></span><span id="pw" class="pill">WanGP …</span><span id="pk" class="pill">API key …</span><button class="sec" onclick="toggleSettings()">Settings</button><button id="popClose" class="sec" style="display:none" onclick="window.close()">Close</button></header>
 <main>
@@ -181,8 +183,9 @@ const POPUP=new URLSearchParams(location.search).get('popup')==='edit';
 {const qj=new URLSearchParams(location.search).get('job');if(qj)sel=qj;}
 if(EMBED)document.documentElement.classList.add('embed');
 if(POPUP){document.documentElement.classList.add('popup');addEventListener('DOMContentLoaded',()=>{for(const id of ['popTitle','popClose'])if($(id))$(id).style.display=''})}
-const $=id=>document.getElementById(id);
+const $=id=>document.getElementById(id)||(window.IW&&IW.doc()?IW.doc().getElementById(id):null);   // the beat info may sit in its floating window (infowin.js)
 if(location.port!=='42020'){const tp=$('testpill');if(tp)tp.style.display='';}
+if(window.IW)IW.init({name:'vsinfo',scope:POPUP?'pop':'main',alive:()=>!!document.getElementById('ov')&&!!document.getElementById('scr_top'),onOpen:()=>scTop(),onClosed:()=>{if(document.getElementById('scrub'))scDraw()}});
 function openEditPopup(id){window.open('/?job='+encodeURIComponent(id)+'&popup=edit','vsedit','width=1280,height=900');}
 // owner, 2026-11-19: the beat editor - one beat in its own window (scrubber, narration, prompts, rungs, your file, Discard / Splice)
 function openBeat(bid){window.open(`/beat/${encodeURIComponent(sel)}/${encodeURIComponent(bid)}?kind=${ED.kind=='short'?'short':'long'}`,'vsbeat_'+bid,'width=1240,height=940')}
@@ -610,10 +613,18 @@ function scDraw(){const el=$('scrub'),v=$('ov');if(!el||!v)return;const d=ED.las
   <button data-testid="scrub-edit" id="scr_e" onclick="scEdit()" disabled>Edit this beat</button></div></div></div></div>`;
  el.innerHTML=h;scTop();scTick()}
 // owner, 2026-11-20: the script line, picture source, "Made by" and the ladder sit ABOVE the video, not under the scrubber
-function scTop(){const ov=$('ov');if(!ov||!ov.parentElement)return;let top=$('scr_top');
- if(!top){top=document.createElement('div');top.id='scr_top';top.setAttribute('data-testid','scrub-info-top')}
- if(top.nextElementSibling!==ov)ov.parentElement.insertBefore(top,ov);top.innerHTML='';
- for(const id of ['scr_vo','scr_rung','scr_prompt','scr_source','scr_lad']){document.querySelectorAll('#'+id).forEach(x=>{if(x.parentElement!==top)top.appendChild(x)})}}
+// owner, 2026-12-21: that information changed height with every beat and the player jumped up and down. It now lives in a
+// floating window linked to the player (infowin.js); above the player stays one fixed bar with "Edit beat". If the window is
+// closed the information docks back here in a fixed-height box, so the player never moves either way.
+function scTop(){const ov=$('ov');if(!ov||!ov.parentElement)return;let top=document.getElementById('scr_top');
+ if(!top){top=document.createElement('div');top.id='scr_top';top.setAttribute('data-testid','scrub-info-top');
+  top.innerHTML=`<div class="scr-bar" data-testid="scrub-bar"><span id="scr_bb" class="rv-badge">—</span><button class="sec" id="scr_be" data-testid="scrub-bar-edit" style="padding:3px 12px" onclick="scEdit()" disabled>Edit beat ↗</button><button class="sec" id="scr_iw" data-iw-btn="1" data-testid="scrub-info-window" style="padding:3px 12px" onclick="IW.toggle()">Info window ↗</button></div><div id="scr_info" class="scr-info" data-testid="scrub-info-docked"></div>`}
+ if(top.nextElementSibling!==ov)ov.parentElement.insertBefore(top,ov);
+ const pop=window.IW&&IW.isOpen(),host=pop?IW.box():document.getElementById('scr_info');
+ document.getElementById('scr_info').hidden=!!pop;$('scr_iw').textContent=pop?'Dock info':'Info window ↗';
+ $('scr_iw').title=pop?'Bring the beat information back onto this page':'Show the beat information in its own window (move it anywhere, even to a second monitor)';
+ const fresh=['scr_vo','scr_rung','scr_prompt','scr_source','scr_lad'].map(id=>[...document.querySelectorAll('#'+id)].pop()).filter(Boolean);
+ if(fresh.length){host.innerHTML='';fresh.forEach(x=>host.appendChild(x))}}
 // ---- how each stretch's picture was made (owner, 2026-11-10: "I don't see the source of the clip, e.g. stock video or the rung")
 const RUNGN={ai_image:'AI image',chatgpt_chain:'ChatGPT image chain',static_image:'still image',card:'headline card',meta_chain:'Meta image → video',flow:'Google Flow video'};
 function stName(s){const h=String(s.how||'');const m=h.match(/^rung (\w+)/);if(/^trip /.test(h))return'your other clips ('+h.slice(5)+')';
@@ -647,6 +658,8 @@ function scTick(){const v=$('ov'),r=$('scr_r');if(!v||!r)return;const t=v.curren
  const ld=$('scr_lad');if(ld&&ld.dataset.beat!==(b?b.id:'')){ld.dataset.beat=b?b.id:'';ld.innerHTML=ladHtml(b)}
  $('scr_b').textContent=b?(b.label+(ED.kind!='short'?' · '+b.id:'')+(b.editable?'':' (not editable)')):(ED.beats.length?'between beats':'beats not loaded');
  $('scr_b').dataset.beat=b?b.id:'';
+ const be=document.getElementById('scr_bb'),bb=document.getElementById('scr_be');if(be){be.textContent=$('scr_b').textContent;bb.disabled=!(b&&b.editable)||!!busy;bb.title=busy?String(busy):b&&b.editable?'Open '+b.label+' in the beat editor':'No editable beat here'}
+ if(window.IW)IW.setTitle(b?`${b.label} · info`:'Beat info');
  const e=$('scr_e');e.disabled=!(b&&b.editable)||!!busy||!v.paused;e.title=!v.paused?'Stop the video first':busy?String(busy):'';
  document.querySelectorAll('.sc-seg,.sc-bn').forEach(x=>x.classList.toggle('cur',!!b&&x.dataset.beat==b.id))}
 function scEdit(){const v=$('ov');if(!v)return;v.pause();const b=edAt(v.currentTime);if(b&&b.editable)openBeat(b.id)}   // the beat editor window (2026-11-20)

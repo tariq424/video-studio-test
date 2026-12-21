@@ -25,11 +25,12 @@ input[type=text],select{width:100%;background:var(--inset);color:var(--fg);borde
 [hidden]{display:none!important}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#14181d;--panel:#1d232b;--line:#334050;--fg:#e6ebf0;--mut:#9aa8b6;--inset:#171c22;color-scheme:dark}}
 :root[data-theme=dark]{--bg:#14181d;--panel:#1d232b;--line:#334050;--fg:#e6ebf0;--mut:#9aa8b6;--inset:#171c22;color-scheme:dark}
-</style><script src="/static/ladder.js"></script></head><body><div class="wrap">
+</style><script src="/static/ladder.js"></script><script src="/static/infowin.js"></script></head><body><div class="wrap">
 <div class="row" style="margin-bottom:12px"><div style="flex:1;min-width:0"><h1 id="ttl">Beat editor</h1><div class="mut" id="sub">Loading…</div></div>
  <button class="sec" onclick="window.close()">Close</button></div>
 
-<div class="card"><h2>What is said here</h2><div id="words" class="words" data-testid="beat-stt"></div>
+<div id="infodock" class="card" hidden data-testid="beat-info-docked-note"><span class="mut">The beat information is in its own window.</span> <button class="sec" data-iw-btn="1" onclick="IW.close(true)">Dock it here</button></div>
+<div class="card" id="infocard"><div class="row" style="justify-content:flex-end;margin:-4px 0 4px"><button class="sec" data-iw-btn="1" data-testid="beat-info-window" style="padding:3px 12px" onclick="IW.toggle()" title="Show this information in its own window (move it anywhere, even to a second monitor)">Info window ↗</button></div><h2>What is said here</h2><div id="words" class="words" data-testid="beat-stt"></div>
  <h2 style="margin-top:12px">How the picture was made</h2><div class="kv" id="prompts" data-testid="beat-prompts"></div><div id="lad" class="lad"></div></div>
 
 <div class="card"><h2>Make a new picture for this beat</h2>
@@ -56,8 +57,13 @@ input[type=text],select{width:100%;background:var(--inset);color:var(--fg);borde
 <div id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="mt"><div class="box"><h2 id="mt">Please wait</h2><p id="mm"></p><div class="row" style="justify-content:flex-end"><button onclick="$('modal').hidden=true" data-testid="beat-modal-ok">OK</button></div></div></div>
 
 <script>
-const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const [,,JID,BID]=location.pathname.split('/');const KIND=new URLSearchParams(location.search).get('kind')||'';
+const $=id=>document.getElementById(id)||(window.IW&&IW.doc()?IW.doc().getElementById(id):null);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const [,,JID,BID]=location.pathname.split('/');
+// owner, 2026-12-21: the beat information can float in its own window, linked to this editor (closes with it)
+function iwPlace(){const c=document.getElementById('infocard')||(IW.doc()&&IW.doc().getElementById('infocard'));if(!c)return;
+ const pop=IW.isOpen();if(pop&&c.ownerDocument!==IW.doc()){IW.box().appendChild(c)}else if(!pop&&c.ownerDocument!==document){document.querySelector('.wrap').insertBefore(c,$('infodock').nextSibling)}
+ $('infodock').hidden=!pop;const b=c.querySelector('[data-testid="beat-info-window"]');if(b)b.textContent=pop?'Dock info':'Info window ↗'}
+IW.init({name:'vsbeatinfo',scope:BID,alive:()=>true,onOpen:iwPlace,onBeforeClose:d=>{const c=d.getElementById('infocard');if(c)document.querySelector('.wrap').insertBefore(c,document.getElementById('infodock').nextSibling)},onClosed:()=>{if(!document.getElementById('infocard'))location.reload();else iwPlace()}});const KIND=new URLSearchParams(location.search).get('kind')||'';
 let I=null,RV=null,SEL=[],PREV=null,poll=null;const SID=(()=>{try{let s=sessionStorage.getItem('vs_sid');if(!s){s=Math.random().toString(36).slice(2);sessionStorage.setItem('vs_sid',s)}return s}catch(e){return 'beat'+Date.now()}})();
 const RUNGN={own:'Your footage',stock:'Stock footage',photo:'Real photo',still:'AI still',animate:'AI animation',parallax:'Parallax',headline:'Headline card',supplied:'Your file',imagegen:'AI image',graphics:'Graphics',storyboard:'Storyboard',current:'In the video now',source:'Source clip',illustration:'Illustration',silhouette:'Silhouette'};
 const fmt=t=>{t=Math.max(0,t||0);return Math.floor(t/60)+':'+(t%60).toFixed(1).padStart(4,'0')};
@@ -77,7 +83,7 @@ function seek(t){const v=$('pv');v.currentTime=vstart()+t;tick()}
 function togglePlay(){const v=$('pv');if(v.paused){if(v.currentTime<vstart()||v.currentTime>=vstart()+vdur()-0.05)v.currentTime=vstart();v.play()}else v.pause()}
 function tick(){const v=$('pv');if(!I)return;const t=v.currentTime-vstart();if(!v.paused&&t>=vdur()){v.pause();v.currentTime=vstart()}
  $('scrub').value=Math.max(0,t).toFixed(2);$('tm').textContent=fmt(t)+' / '+fmt(vdur());$('playb').textContent=v.paused?'Play beat':'Pause';
- document.querySelectorAll('.words span[data-t]').forEach(s=>s.classList.toggle('now',+s.dataset.t<=t&&t<+s.dataset.e))}
+ (window.IW?IW.qsa('.words span[data-t]'):document.querySelectorAll('.words span[data-t]')).forEach(s=>s.classList.toggle('now',+s.dataset.t<=t&&t<+s.dataset.e))}
 $('pv').addEventListener('timeupdate',tick);$('pv').addEventListener('play',tick);$('pv').addEventListener('pause',tick);
 
 // ---- what is said, how it was made
