@@ -34,7 +34,9 @@ def test_invented_number_and_word_refused():
 
 
 def test_size_cap_and_must_draw():
-    assert "lines" in cc.validate("\n".join(["ctx.fillRect(0,0,1,1);"] * 70), VO)
+    assert "lines" in cc.validate("\n".join(["ctx.fillRect(0,0,1,1);"] * 160), VO)
+    assert cc.validate("\n".join(["ctx.fillRect(0,0,1,1);"] * 70), VO) is None   # canary 3: a real scene runs 60-80 lines
+    assert "too long" in cc.validate("ctx.fillRect(0,0,1,1);" * 300, VO)
     assert "draws nothing" in cc.validate("const a = 1;", VO)
 
 
@@ -126,3 +128,61 @@ def test_code_from_fenced_block_json_or_bare():
     assert cc.code_from('{"code": "ctx.fillRect(0,0,1,1);"}') == "ctx.fillRect(0,0,1,1);"
     assert cc.code_from("ctx.fillRect(0, 0, W, H);") == "ctx.fillRect(0, 0, W, H);"
     assert cc.code_from('{"code": "ctx.fillText(\\"unterminated') == ""   # the canary-1 failure: refused, never a crash
+
+
+def test_a_page_of_narration_text_is_refused_before_it_renders():
+    """Canary 3 (12-22): the scene drew the narration's sentences and its frame was rejected as 'mostly text' - refuse it unseen."""
+    from studio import custom_code as cc
+    vo = "Everyone is marketing their clusters. The only thing consistently utilized is the spin cycle on the press release."
+    code = ('ctx.fillStyle = "#fff"; ctx.font = "48px sans-serif";\n'
+            'ctx.fillText("Everyone is marketing their clusters", W*0.1, H*0.3);\n'
+            'ctx.fillText("The only thing consistently utilized is the spin cycle", W*0.1, H*0.5);\n')
+    why = cc.validate(code, vo)
+    assert why and "words of text" in why
+    short = 'ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W*t, H*0.2); ctx.font = "48px sans-serif"; ctx.fillText("spin cycle", 10, 50);'
+    assert cc.validate(short, vo) is None
+
+
+def test_an_answer_cut_off_mid_code_is_named_not_run():
+    """Canary 3 (12-22): the model hit its token cap mid-line; the unclosed fence went through as 'code'."""
+    from studio import custom_code as cc
+    code = cc.code_from("```javascript\nctx.fillStyle = '#fff';\nctx.fillRect(0, 0, W * Math.min(1, t / 7")
+    assert "cut off" in cc.validate(code, "a line")
+
+
+def test_a_whole_draw_function_is_called_not_left_empty():
+    """Canary 3 (12-22): the answer was `function draw(ctx, t, W, H) {...}`, never called - every frame was empty."""
+    from studio import custom_code as cc
+    js = cc.page_js("function draw(ctx, t, W, H) {\n  ctx.fillRect(0, 0, W, H);\n}", 5)
+    assert js.rstrip().splitlines()[-2].strip() == "draw(ctx, t, W, H);"
+    arrow = cc.body_of("const draw = (ctx, t, W, H) => { ctx.fillRect(0, 0, W, H); };")
+    assert arrow.endswith("draw(ctx, t, W, H);")
+    plain = "ctx.fillRect(0, 0, W, H);"
+    assert cc.body_of(plain) == plain
+    called = "function draw(ctx, t, W, H) { ctx.fillRect(0,0,W,H); }\ndraw(ctx, t, W, H);"
+    assert cc.body_of(called) == called
+
+
+def test_a_hyphenated_label_of_narration_words_is_allowed():
+    from studio import custom_code as cc
+    vo = "They buy chips just in case demand returns."
+    assert cc.validate('ctx.fillText("JUST-IN-CASE", 1, 1);', vo) is None
+    assert "word" in cc.validate('ctx.fillText("JUST-IN-TIME", 1, 1);', vo)
+
+
+def test_code_drawn_scene_is_judged_as_a_diagram_not_the_photo_shot(tmp_path, monkeypatch):
+    """Canary 3 (12-22): judged against the photographic shot, a good diagram scored 0/3."""
+    raw = tmp_path / "raw.mp4"; raw.write_bytes(b"x")
+    monkeypatch.setattr(cc, "make", lambda *a, **k: (raw, "code-drawn scene (new code, 4s)"))
+    monkeypatch.setattr(conveyor, "_mid_frame", lambda clip, dest: dest)
+    seen = {}
+    monkeypatch.setattr(conveyor, "check", lambda cfg, img, vo, shot, *a, **k: seen.update(shot=shot) or (True, "fits"))
+    monkeypatch.setattr(conveyor, "adapt_clip", lambda src, secs, out, log=print: (out, "cropped"))
+    c = {"cfg": {}, "shot": "Slow dolly push down a dark data center aisle, photorealistic", "vo": VO, "secs": 5.0, "tmp": tmp_path,
+         "out": tmp_path / "o.mp4", "bid": "s1_1", "log": lambda *a: None, "deadline": 0}
+    conveyor._r_custom_code(c)
+    assert "diagram" in seen["shot"] and "dolly" not in seen["shot"]
+
+
+def test_an_axis_zero_is_not_a_made_up_number():
+    assert cc.validate('ctx.fillText("0", 1, 1); ctx.fillText("5%", 1, 1);', "utilization at five percent") is None

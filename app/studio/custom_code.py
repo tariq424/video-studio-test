@@ -24,9 +24,10 @@ from . import procs
 
 KIT = Path(__file__).resolve().parent / "stage_kit"
 PAGE = "custom/player.html"
-VERSION = "cc-1"           # part of the cache key: a new prompt contract re-asks
+VERSION = "cc-3"           # part of the cache key: a new prompt contract re-asks
 W, H, FPS = 1280, 720, 24
-MAX_LINES = 60             # asked for 20-40; a little slack, never a sprawling program
+MAX_WORDS = 12             # the prompt says at most 12; canary 3 (12-22) drew the narration's sentences and was rejected as "mostly text"
+MAX_LINES = 150            # asked for 20-40; the model writes 60-80 for a real scene (canary 3) - MAX_CHARS is the size gate
 
 # identifiers model code may not use (checked with comments and strings removed): no network, no page, no timers, no escape
 BANNED = re.compile(r"\b(fetch|XMLHttpRequest|WebSocket|EventSource|importScripts|import|require|eval|Function|setTimeout|"
@@ -57,8 +58,10 @@ def system(duration):
         "- 20 to 40 lines of code; more than 60 is refused unseen. Plain Canvas 2D only: ctx.fillRect, arc, lineTo, fillText, gradients, Math. No DOM, no network, no "
         "timers, no images, no libraries, no eval. Never use these names, even for your own variables: top, parent, self, "
         "open, frames, window, document, Image.\n"
-        "- Simple geometry, a chart, a map outline, a timeline or a UI panel that SHOWS the narration's point. Smooth motion "
-        "(ease in, grow, draw on) over the whole duration; the last second holds still.\n"
+        "- A PICTURE first: simple geometry, a chart, a map outline, a timeline or a UI panel that SHOWS the narration's point and "
+        "fills at least half the frame. Text is only short labels (2-6 words each), never a sentence of the narration. Smooth motion "
+        "(ease in, grow, draw on) over the whole duration; nothing that has appeared disappears, and the last second holds the "
+        "finished picture still.\n"
         "- Any word or number drawn on screen is copied EXACTLY from the narration (same digits, units and spelling). Never invent "
         "a figure, a name or a date. At most 12 words of text on screen, large (at least H*0.045 px), inside a 6% safe margin. "
         "Text sits in its own clear band (top or bottom third) and never overlaps a shape or another text.\n"
@@ -91,7 +94,9 @@ def validate(code, vo, shot=""):
     """-> None if the code may run, else why not. Size, banned identifiers, and on-screen words/numbers taken from the narration."""
     code = str(code or "").strip()
     if not code: return "no code"
-    lines = [ln for ln in code.splitlines() if ln.strip() and not ln.strip().startswith(("//", "/*", "*"))]   # code lines only
+    if code.startswith("```"): return "the answer was cut off before the code ended (no closing fence)"   # canary 3 (12-22)
+    lines = [ln for ln in code.splitlines()   # code lines only: no blanks, comments or lone closing braces
+             if ln.strip() and not ln.strip().startswith(("//", "/*", "*")) and ln.strip() not in ("}", "};", "});", "})", "]", "];")]
     if len(lines) > MAX_LINES: return f"{len(lines)} lines (max {MAX_LINES})"
     if len(code) > 6000: return "code too long"
     bare = _STR.sub('""', _strip(code))
@@ -107,19 +112,36 @@ def validate(code, vo, shot=""):
     nums = {_norm_num(n) for n in _NUM.findall(said)}
     words = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z'\-]+", said)}
     stems = {w[:6] for w in words if len(w) >= 6}
-    for s in texts(code):
-        if _STYLE.fullmatch(s.strip()) or "px" in s: continue   # a colour, a font or a canvas keyword is not on-screen text
+    shown = [s for s in texts(code) if not (_STYLE.fullmatch(s.strip()) or "px" in s)]
+    n_words = sum(len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'%.,\-]*", s)) for s in shown)
+    if n_words > MAX_WORDS: return f"{n_words} words of text (max {MAX_WORDS}): a picture, not a page of text"   # canary 3
+    for s in shown:
         for n in _NUM.findall(s):
-            if _norm_num(n) not in nums: return f"draws the number {n!r}, which the narration does not say"
+            if _norm_num(n) not in nums and _norm_num(n) != "0":   # 0: an axis origin, not a claim (canary 3)
+                return f"draws the number {n!r}, which the narration does not say"
         for w in re.findall(r"[A-Za-z][A-Za-z'\-]{3,}", s):
             lw = w.lower()
-            if lw not in words and lw[:-1] not in words and lw[:6] not in stems:   # numbers exact; a word may change its ending
-                return f"draws the word {w!r}, which the narration does not say"
+            if lw in words or lw[:-1] in words or lw[:6] in stems: continue   # numbers exact; a word may change its ending
+            parts = [x for x in lw.split("-") if x]   # canary 3: "JUST-IN-CASE" for the narration's "just in case"
+            if len(parts) > 1 and all(x in words or x[:-1] in words or x[:6] in stems or len(x) < 4 for x in parts): continue
+            return f"draws the word {w!r}, which the narration does not say"
     return None
 
 
+_OWN_DRAW = re.compile(r"(?m)^\s*(?:function\s+draw\s*\(|(?:const|let|var)\s+draw\s*=)")
+
+
+def body_of(code):
+    """Canary 3 (12-22): asked for the BODY of draw(), the model sometimes writes the whole `function draw(ctx, t, W, H) {...}`
+    - a nested function nobody calls, so every frame came out empty. Call it when the code defines it and never calls it."""
+    body = str(code or "").strip()
+    if _OWN_DRAW.search(body) and not re.search(r"(?m)^\s*(?:return\s+)?draw\s*\(\s*ctx", body):
+        body += "\ndraw(ctx, t, W, H);"
+    return body
+
+
 def page_js(code, duration):
-    body = str(code).strip()
+    body = body_of(code)
     return ("// generated by custom_code.py - one code-drawn scene\n\"use strict\";\n"
             f"window.CC = {{ duration: {float(duration):.2f}, fps: {FPS}, draw: function (ctx, t, W, H) {{\n{body}\n}} }};\n")
 
@@ -128,9 +150,12 @@ def _write_code(cfg, shot, vo, duration, log):
     """One model call (no retry loop) -> the function body."""
     from .llm import LLM
     from .stage_rung import parse_json
-    user = f"Narration (draw its point; copy its words and numbers exactly): {vo}\nVisual idea: {shot}"
+    # canary 3 (12-22): given the photographic shot ("dolly down a server aisle") the model drew a poor 3D aisle that emptied
+    # mid-scene; the shot is only background context - the scene is a flat diagram of what the line SAYS
+    user = (f"Narration (draw its point as a flat diagram; copy its words and numbers exactly): {vo}\n"
+            f"Context only - a photographic shot planned for this line; do NOT try to draw it: {shot}")
     with LLM(cfg, log) as llm:
-        raw = llm._chat(system(duration), user, 1500)   # _chat, not chat: exactly one attempt (spec: no loop)
+        raw = llm._chat(system(duration), user, 3000)   # canary 3: 1500 tokens cut a 120-line answer mid-line   # _chat, not chat: exactly one attempt (spec: no loop)
     return code_from(raw)
 
 
@@ -142,6 +167,7 @@ def code_from(raw):
     t = str(raw or "")
     m = re.search(r"```(?:javascript|js)?[ \t]*\n(.*?)```", t, re.S)
     if m: return m.group(1).strip()
+    if t.lstrip().startswith("```"): return t.strip()   # an opened fence never closed: validate() names the cut-off
     try:
         from .stage_rung import parse_json
         got = parse_json(t)

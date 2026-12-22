@@ -1428,8 +1428,11 @@ def _r_custom_code(c):
     raw = c["tmp"] / "custom_code_raw.mp4"
     out, why = custom_code.make(c["cfg"], c["shot"], c["vo"], raw, min(12.0, c["secs"]), c["log"], slot=c["bid"])
     if not out: return None, why
-    ok, why2 = check(c["cfg"], _mid_frame(out, c["tmp"] / "custom_code.jpg"), c["vo"], c["shot"], c["deadline"], False, c["log"],
-                     meta=c.setdefault("meta", {}), avoid=_avoid(c))
+    # canary 3 (12-22): judged against the PHOTOGRAPHIC shot ("dolly down a server aisle") a good diagram of the line scored 0/3;
+    # the scene is a flat diagram of what the line says - judge it as that (broken / mostly text / collage still refuse it)
+    intent = "a flat, code-drawn diagram (simple shapes, a chart or labels) of this line's point"
+    ok, why2 = check(c["cfg"], _mid_frame(out, c["tmp"] / "custom_code.jpg"), c["vo"], intent, c["deadline"], False, c["log"],
+                     meta=c.setdefault("meta", {}))
     if not ok: return None, f"code-drawn scene rejected: {why2}"
     _, how = adapt_clip(out, c["secs"], c["out"], c["log"])
     c["ai"] = True; c["onscreen_label"] = "code-drawn"
