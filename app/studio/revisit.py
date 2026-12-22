@@ -3,8 +3,11 @@
 Every failure is transient (retry once with backoff) or deterministic (flag and skip).
 Revisit entries are appended to the job's state.json under revisit_queue."""
 import json
+import os
 import re
+import threading
 import time
+import uuid
 from pathlib import Path
 
 from . import rung_guard
@@ -43,9 +46,12 @@ def _job_state(job_dir):
         return {}, p
 
 
+_LOCK = threading.RLock()   # job 20261221_173541: two director threads planted in the same millisecond -> same tmp name, crash
+
+
 def _write_state(p, state):
     state["updated"] = time.time()
-    tmp = p.with_name(f"state.revisit.{int(time.time() * 1000)}.tmp")
+    tmp = p.with_name(f"state.revisit.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
     for _ in range(20):
         try:
@@ -57,7 +63,15 @@ def _write_state(p, state):
 
 
 def plant(job_dir, *, beat_id="", stage="", rung="", failure_class="", reason="", job_id=""):
-    """Append one revisit flag to state.json."""
+    """Append one revisit flag to state.json. A flag is bookkeeping: it never crashes the job (19:24 broll crash)."""
+    try:
+        with _LOCK:
+            return _plant(job_dir, beat_id=beat_id, stage=stage, rung=rung, failure_class=failure_class, reason=reason, job_id=job_id)
+    except Exception:
+        return None
+
+
+def _plant(job_dir, *, beat_id="", stage="", rung="", failure_class="", reason="", job_id=""):
     state, p = _job_state(job_dir)
     if not p.parent.is_dir():
         return None

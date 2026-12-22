@@ -240,6 +240,28 @@ def _recon_entry(job, kind, bid, prompt, event=""):
             "fallback_used": "makers", "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_recon.mp4")}
 
 
+def _media_entry(job, bid, shot, vo, of=""):
+    """Tariq 2026-12-21: Koda answered not_found for a long-video beat's stock ask - ONE follow-up ask for finished MEDIA for
+    that line, found or made, her choice (owner addendum 12-19: the pipeline asks Koda for media; what she does behind the
+    ask is hers - so this is not a "generate" ask and koda_generate_on does not gate it). Own request id (<beat>_media).
+    The studio labels made media on screen; Koda never burns text in."""
+    if not (shot or vo): return None
+    job = Path(job); line = " ".join(str(vo or "").split())[:400]; pic = _tidy(STYLE.sub("", shot or ""))[:400]
+    return {"request_id": _rid(job, "long", bid) + "_media", "beat": bid, "kind": "explainer", "media_followup": True,
+            "made_ok": True, "chase_of": of, "want": "video", "media": "video", "query": compact(pic or line), "shot": pic,
+            "context": line, "orient": "landscape", "min_secs": 5, "people_allowed": True, "licence": LICENCE,
+            "ask": (f"No free stock was found for this beat. Deliver ONE finished 16:9 landscape video (8-15 s) for this line: "
+                    f"\"{line[:300]}\". Picture: {pic or line[:200]}. Found or made, your choice. If made, say so in the result "
+                    f"(licence 'generated'); no text or captions burned in (the studio adds the AI ILLUSTRATION label). A named real "
+                    f"person is shown as themself, never a lookalike, and never doing anything the line does not state."),
+            "fallback_used": "koda_not_found", "target_path": str(job / "assets" / f"{bid}_media.mp4")}
+
+
+def ready_media(cfg, job, kind, bid, log=print):
+    """Koda's follow-up media for a beat whose stock ask was not_found, if it is already here and verified, else None."""
+    return ready(cfg, job, kind, bid, log, suffix="_media")
+
+
 def ready_recon(cfg, job, kind, bid, log=print):
     """Koda's reconstruction clip for this beat, if it is already here and verified -> (path, result), else None."""
     return ready(cfg, job, kind, bid, log, suffix="_recon")
@@ -620,7 +642,7 @@ def verify(entry, res):
     """A delivered result -> (ok, why): the file is at the request's target_path, its bytes and sha256 match, it decodes."""
     p = Path(res.get("target_path") or "")
     if res.get("schema") != RESULT: return False, "not a stock-result/1 file"
-    if not entry.get("generate") and not licence_known(res.get("licence")):
+    if not (entry.get("generate") or entry.get("made_ok")) and not licence_known(res.get("licence")):
         return False, f"licence unknown ({res.get('licence') or 'not given'}) - flagged not kosher, not used"
     if str(p).lower().replace("/", "\\") != str(entry["target_path"]).lower().replace("/", "\\"):
         return False, f"delivered to {p}, not the requested {entry['target_path']}"
@@ -739,6 +761,56 @@ def apply_job(cfg, job, items, log=print):
         except Exception as e:
             log(f"  provenance for {entry['beat']} not written ({str(e)[:80]})")
     return len(items)
+
+
+def chase(cfg, jobs_dir, log=print):
+    """Tariq 2026-12-21 (stock first must actually field to Koda): while a job still runs, a long-video stock ask Koda
+    answered not_found becomes ONE follow-up ask for finished media for that beat, found or made (<beat>_media), so
+    the belt's Koda step takes her media instead of a local animated still or a card. Job 20261220_231331: 12 not_found
+    answers came 30 min before the belt reached those beats, and nothing was asked. Only beats not yet locked are chased;
+    the Short (rendered before answers come) is not. Never waits; never raises. -> follow-up asks sent"""
+    try:
+        if not on(cfg) or not cfg.get("koda_chase_not_found", True): return 0
+        rp = repo(cfg)
+        if not (rp / ".git").exists(): return 0
+        sent = 0
+        for lp in Path(jobs_dir).glob(f"*/build/{LEDGER}"):
+            job = lp.parent.parent
+            try:
+                if json.loads((job / "state.json").read_text(encoding="utf-8")).get("status") != "running": continue
+            except (OSError, ValueError):
+                continue
+            led = _read(job)
+            if not led.get("sent"): continue
+            _pull(rp)
+            new = []
+            for rid, e in list(led["requests"].items()):
+                if e.get("generate") or e.get("chased") or not e.get("batch") or e.get("kind") == "short": continue
+                bid = e.get("beat")
+                if not bid or (rid + "_media") in led["requests"]: continue
+                if (job / "build" / "conveyor" / "clips" / f"{bid}.mp4").is_file(): continue   # already locked: too late
+                rf = rp / "stock_results" / f"{rid}.json"
+                if not rf.is_file(): continue
+                try: res = json.loads(rf.read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError): continue
+                if res.get("status") != "not_found": continue
+                shot, vo, _ = _beat_info(job, "long", bid)
+                g = _media_entry(job, bid, shot or e.get("shot") or "", vo or e.get("context") or "", of=rid)
+                if g: new.append((rid, g))
+            if not new: continue
+            with _lock:
+                led = _read(job)
+                for rid, g in new:
+                    if rid in led["requests"]: led["requests"][rid]["chased"] = time.time()
+                    led["requests"].setdefault(g["request_id"], g)
+                _write(job, led)
+            log(f"Stock requests {job.name}: Koda found no stock for {len(new)} beat(s) ("
+                + ", ".join(g["beat"] for _, g in new[:12]) + ") - asked her for finished media (found or made) instead")
+            if send(cfg, job, log): sent += len(new)
+        return sent
+    except Exception as x:
+        log(f"Stock requests: not_found chase skipped ({type(x).__name__}: {str(x)[:100]})")
+        return 0
 
 
 def apply_one(cfg, job, entry, res, log=print):
@@ -888,6 +960,10 @@ def watch(studio, cfg_load, jobs_dir_fn, every=60):
                 check_helper(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True))
             except Exception as e:
                 print(f"Koda helper check: {type(e).__name__}: {str(e)[:120]}", flush=True)
+            try:   # Tariq 2026-12-21: during a job too - Koda's not_found answers turn into asks for her to make the picture
+                chase(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True))
+            except Exception as e:
+                print(f"Stock not_found chase: {type(e).__name__}: {str(e)[:120]}", flush=True)
             try:
                 if idle():
                     poll(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True), busy=lambda: not idle())

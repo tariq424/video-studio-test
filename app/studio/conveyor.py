@@ -876,6 +876,11 @@ def _r_koda(c):
     for child in ([] if got else children_of(c["job"], c["bid"])):   # Grok spec 12-16: a folded beat's clip is already paid for
         got = stock_exchange.ready(c["cfg"], c["job"], "long", child, c["log"])
         if got: c["log"](f"    Koda clip of folded beat {child} offered to {c['bid']}"); break
+    made = False
+    if not got:   # Tariq 2026-12-21: her follow-up media for a not_found stock ask (stock_exchange.chase)
+        got = stock_exchange.ready_media(c["cfg"], c["job"], "long", c["bid"], c["log"])
+        made = bool(got) and (str(got[1].get("licence") or "").strip().lower() in ("generated", "made", "ai", "")
+                              or bool(got[1].get("generated")))
     if not got: return None, "no Koda clip delivered for this beat (yet)"
     src, res = got
     # Phase A 2026-12-19 (owner): Koda searches, judges and overrides - her delivered clip is used on HER verdict. Our own
@@ -894,16 +899,19 @@ def _r_koda(c):
         except Exception as e:
             ok, why = True, f"spot-check unavailable ({str(e)[:60]})"
         if not ok: return None, f"Koda clip refused by the spot-check (totally wrong or watermarked): {why}"
-    if not stock_exchange.may_modify(res.get("licence")):
+    if not made and not stock_exchange.may_modify(res.get("licence")):   # made media is ours to fit
         out = stock_exchange._framed(src, c["out"], W, H, c["secs"])
         if not out: return None, "Koda clip could not be framed"
         how = "shown unchanged in a framed window (licence)"
     else:
         _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
-    c["credit"] = stock_exchange.credit(res)
-    c["prov"] = {"provider": f"koda:{res.get('source') or '?'}", "page": res.get("page_url") or res.get("url") or "", "licence": res.get("licence") or "unknown",
+    if made:   # made behind the curtain: labelled like every made picture
+        c["ai"] = True; c["onscreen_label"] = "AI ILLUSTRATION"
+    c["credit"] = "" if made else stock_exchange.credit(res)
+    c["prov"] = {"provider": f"koda:{'made' if made else (res.get('source') or '?')}", "page": res.get("page_url") or res.get("url") or "", "licence": res.get("licence") or "unknown",
                  "author": res.get("attribution") or "", "koda_verdict": kv or "none"}
-    return c["out"], f"Koda clip ({res.get('source')}, {res.get('licence')}): {how}"
+    return c["out"], (f"Koda made media ({res.get('source') or 'behind the curtain'}; AI ILLUSTRATION): {how}" if made
+                      else f"Koda clip ({res.get('source')}, {res.get('licence')}): {how}")
 
 
 def _flow_pic(c, fid):
@@ -1150,7 +1158,9 @@ def _r_stock(c):
     # has no separate koda rung any more; a beat whose chain already tried Koda (specific) does not ask twice
     if not c.get("koda_tried"):
         out, why = _r_koda(c)
-        if out: return out, why
+        if out:
+            c["via_koda"] = True   # Tariq 2026-12-21: Koda's clip is labelled Koda's (stock_exchange), not keyword stock
+            return out, why
         c.setdefault("meta", {}).setdefault("sub", []).append(f"koda: {str(why)[:80]}")
         if "rejected" in str(why): c["log"](f"    {why}")   # Grok 12-16: a judged Muse/Koda clip shows in the log, not only in meta
     k = str(c["job"]); n = int(c["cfg"].get("stock_breaker_misses", 12) or 0)
@@ -1592,11 +1602,16 @@ REAL_WHILE_PENDING = ("source", "stock", "gallery", "stock_similar")   # our own
 def _pend(cfg, job, bid, rung, now=None):
     """Tariq 2026-12-20 (pend and come back): -> seconds Koda has been working on this beat's request when it is still open
     and under the hard cap (koda_pend_hard_cap_min), else None (not pending, or past the cap)."""
-    if not cfg.get("koda_pend_on", True) or rung not in PEND_RUNGS: return None
+    if not cfg.get("koda_pend_on", True) or (rung not in PEND_RUNGS and rung != "stock"): return None
     from . import stock_exchange
-    secs = stock_exchange.pending(cfg, job, "long", bid, PEND_RUNGS[rung], now=now)
-    if secs is None: return None
-    return secs if secs < float(cfg.get("koda_pend_hard_cap_min", 90)) * 60 else None
+    # Tariq 2026-12-21: a follow-up media ask (Koda found no stock; stock_exchange.chase) is pended like any open Koda ask -
+    # on the Koda rung, and on the made chain's stock rung (which tries Koda first)
+    sufs = ([PEND_RUNGS[rung]] if rung in PEND_RUNGS else []) + (["_media"] if rung in ("koda", "stock") else [])
+    cap = float(cfg.get("koda_pend_hard_cap_min", 90)) * 60
+    for suf in sufs:
+        secs = stock_exchange.pending(cfg, job, "long", bid, suf, now=now)
+        if secs is not None and secs < cap: return secs
+    return None
 
 
 def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), legal=None, allow_pend=True):
@@ -1743,6 +1758,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             flag_why = tries[-1].get("why") if tries else str(why or "")
             _plant_beat_revisit(job, bid, rung, flag_why)
         if res:
+            if rung == "stock" and c.get("via_koda"): rung = "koda"   # provenance names Koda as the supplier
             rel = _lock(c, rung, res, why)
             prev.update(move=c.get("move"), tpl=c.get("tpl"))
             lock_rung = "animated_still" if rung in ("animated_still_late",) or (rung == "flow" and c.get("as_animated")) else rung
@@ -1898,8 +1914,11 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         r = (state.get(v["id"]) or {}).get("rung") or "?"; tally[r] = tally.get(r, 0) + 1
     log(f"Conveyor: done in {(time.time() - t_all) / 60:.1f} min, {n_new} beat(s) walked: "
         + ", ".join(f"{NAMES.get(k, k)} {n}" for k, n in sorted(tally.items(), key=lambda x: -x[1])))
-    report(job, plan)
-    log("  " + coherence(state))
+    try:   # the summary is a report: it never stops a finished walk (job 20261221_173541 lost 23 min of locked beats)
+        report(job, plan)
+        log("  " + coherence(state))
+    except Exception as e:
+        log(f"  conveyor report skipped ({type(e).__name__}: {str(e)[:120]})")
     med = scene_median(job)
     if med is not None or _SCENE_CAPPED.get(str(job)):
         log(f"  seed scenes: {len(_SCENE_TIMES.get(str(job)) or [])} rendered, median {med or 0:.0f} s; "
@@ -2074,6 +2093,8 @@ def come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=ti
             if _pend(cfg, job, v["id"], rung, now=now()) is not None:
                 nxt.append((idx, s, v)); continue
             late = stock_exchange.pending(cfg, job, "long", v["id"], PEND_RUNGS.get(rung, ""), now=now())
+            if late is None and rung in ("koda", "stock"):
+                late = stock_exchange.pending(cfg, job, "long", v["id"], "_media", now=now())
             if late is not None:   # still open past the hard cap: the ladder takes over, loudly
                 log(f"  {v['id']}: PEND TIMEOUT - Koda still working after {late / 60:.0f} min (cap {cap_min:.0f}); the ladder takes over, flagged")
                 try:
@@ -2298,7 +2319,10 @@ def check_files(job, plan, log=print):
 def _try_text(t):
     """'makers x 300s [grok x 40s, imagebot ok 61s]': a rung's try, with the makers it walked inside it."""
     sub = t.get("sub") or []
-    inner = ", ".join(f"{u['rung']} {'skip' if u.get('skipped') else 'ok' if u['ok'] else 'x'} {u.get('secs', 0):.0f}s" for u in sub)
+    # job 20261221_173541: the stock rung's sub list also holds plain notes ("koda: no Koda clip ...") - a string here
+    # raised TypeError in report() and threw away a whole finished conveyor walk
+    inner = ", ".join(f"{u.get('rung', '?')} {'skip' if u.get('skipped') else 'ok' if u.get('ok') else 'x'} {float(u.get('secs') or 0):.0f}s"
+                      if isinstance(u, dict) else str(u)[:60] for u in sub)
     return f"{t['rung']} {'ok' if t['ok'] else 'x'} {t.get('secs', 0):.0f}s" + (f" [{inner}]" if inner else "")
 
 

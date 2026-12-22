@@ -201,6 +201,7 @@ DEFAULTS = {
     "voice_ref_text": "Every few months, someone announces that artificial intelligence is about to change everything. Some say it will end work as we know it. Others say it is mostly hype. Stanford economist Chad Jones has spent years building models to answer a simpler question.",
     "music_on": True,                 # music under Shorts/explainers from your own folder (music_dir\hook, music_dir\bed); none there = none
     "music_dir": "",                  # "" = <jobs folder parent>\music
+    "koda_chase_not_found": True,   # Tariq 2026-12-21: Koda's not_found stock answer -> one follow-up ask for finished media
     "koda_pend_on": True, "koda_pend_hard_cap_min": 90, "koda_pend_poll_secs": 30,   # Tariq 2026-12-20: pend and come back for Koda
     "reconstruct_on": True, "koda_reconstruct_on": True, "koda_reconstruct_max": 6, "label_ai_people": True,
     "music_hook_strong": True, "music_sting_secs": 1.2,   # Tariq 2026-12-20: drum/brass hook cue; full-level sting before ducking
