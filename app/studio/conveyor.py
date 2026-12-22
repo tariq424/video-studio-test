@@ -47,14 +47,18 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # after the picture makers, before Koda's or the keyword stock clip.
 # owner 2026-12-16 (decisions relayed by Grok Bot, confirmed "yes go"): made beats walk source, stock, gallery, makers, stage,
 # flow, stylized - Flow runs in the background only and is used when it is there; specific beats keep Koda stock right after source.
-CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized"],
-          "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "animated_still_late", "stage", "stylized"]}
+# Tariq-approved spec relayed by Koda 2026-12-22: custom_code (a code-drawn Canvas scene, custom_code.py) is the last rung
+# before the headline card, so it only runs on hard beats where stock and the templates failed.
+CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized",
+                   "custom_code"],
+          "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "animated_still_late", "stage", "stylized",
+                       "custom_code"]}
 # owner 2026-12-16: inside makers - Cloudflare, ImageBot, Koda's generated still, Grok, the ChatGPT chain, Meta; the rest after
 # owner addendum 2026-12-19: media Koda makes herself is not a pipeline rung (the pipeline only asks her for media; what she
 # does behind that ask is hers). meta_chain stays: Meta AI account allowance, independent of Koda.
 MAKERS_ORDER = ("cloud", "imagebot", "grok", "chatgpt_chain", "meta_chain")
 NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)",
-              "animated_still_late": "animated still after makers (eased zoom on landed picture)"}
+              "animated_still_late": "animated still after makers (eased zoom on landed picture)", "custom_code": "code-drawn scene"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
          "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card",
          "animated_still": "animated still (eased zoom on landed picture)",
@@ -97,7 +101,24 @@ def _read(p, default):
     except (OSError, ValueError): return default
 
 
+BEAT_STATES = ("pending", "running", "revisit", "done", "failed")   # harness rule 3 (Tariq 2026-12-22)
+
+
+def beat_state(rec):
+    """pending -> running -> revisit -> done | failed, from a beat's conveyor record. A timeout or a park is a timeslice
+    (revisit, with its reason), never a failure; a locked rung (the card included: it is a visual rung) is done; a technical
+    error is failed."""
+    if not isinstance(rec, dict) or not rec: return "pending"
+    if rec.get("state") == "running" and not rec.get("rung"): return "running"
+    if rec.get("rung") in ("error",) or (not rec.get("rung") and str(rec.get("why") or "").startswith("error")): return "failed"
+    if rec.get("revisit"): return "revisit"
+    return "done" if rec.get("rung") else "pending"
+
+
 def _write(p, v):
+    if Path(p).name == "state.json" and Path(p).parent.name == "conveyor" and isinstance(v, dict):
+        for r in v.values():   # every beat record carries its explicit state
+            if isinstance(r, dict) and not (r.get("state") == "running" and not r.get("rung")): r["state"] = beat_state(r)
     tmp = Path(p).with_suffix(".tmp")
     tmp.write_text(json.dumps(v, indent=1, ensure_ascii=False), encoding="utf-8"); tmp.replace(p)
 
@@ -888,19 +909,11 @@ def _r_koda(c):
     # Phase A 2026-12-19 (owner): Koda searches, judges and overrides - her delivered clip is used on HER verdict. Our own
     # vision judge no longer rejects it (job 20261219_131139 s0_2: a Coverr clip Koda delivered was thrown away here and
     # the beat fell to a generic man). Only her explicit REJECT, or a technically broken (frozen) clip, is refused.
+    # Tariq 2026-12-22 (directive): stock is an ABSTRACT rung - a delivered result is a valid asset, used as delivered. No
+    # re-judging and no QC gate of ours (frozen-clip check, spot-check, frame check, video QC all removed for it). Only her own
+    # answer decides: a REJECT / failure from her is a failure, and the beat falls to the next rung.
     kv = str(res.get("verdict") or "").strip().upper()
-    if kv == "REJECT": return None, f"Koda rejected her own clip: {str(res.get('reason') or '')[:100]}"
-    still = still_clip(c["cfg"], src)
-    if still: return None, f"Koda clip rejected: {still}"
-    if c["cfg"].get("koda_spot_check", False):
-        # Tariq 2026-12-20: a lenient spot-check of her clip - only a TOTALLY wrong subject (nothing of the line) or a watermark
-        # (Coverr+ etc.) is refused; a near miss stays hers to judge
-        try:
-            ok, why = check(c["cfg"], _mid_frame(src, c["tmp"] / "koda_spot.jpg"), c["vo"], c["shot"], c["deadline"], False, c["log"],
-                            need=1, meta=c.setdefault("meta", {}))
-        except Exception as e:
-            ok, why = True, f"spot-check unavailable ({str(e)[:60]})"
-        if not ok: return None, f"Koda clip refused by the spot-check (totally wrong or watermarked): {why}"
+    if kv == "REJECT": return None, f"Koda reported a failure for this clip: {str(res.get('reason') or '')[:100]}"
     if not made and not stock_exchange.may_modify(res.get("licence")):   # made media is ours to fit
         out = stock_exchange._framed(src, c["out"], W, H, c["secs"])
         if not out: return None, "Koda clip could not be framed"
@@ -1408,11 +1421,30 @@ def _r_recon(c):
     return c["out"], f"Koda reconstruction ({res.get('source') or 'behind the curtain'}): {how}"
 
 
+def _r_custom_code(c):
+    """Tariq 2026-12-22 (via Koda): a small code-drawn scene (Canvas 2D, about 20-40 lines) of the beat's own words and numbers.
+    One model attempt, cached by prompt hash, 30 s render cap; any failure -> the card. Labelled 'code-drawn' on screen."""
+    from . import custom_code
+    raw = c["tmp"] / "custom_code_raw.mp4"
+    out, why = custom_code.make(c["cfg"], c["shot"], c["vo"], raw, min(12.0, c["secs"]), c["log"], slot=c["bid"])
+    if not out: return None, why
+    # canary 3 (12-22): judged against the PHOTOGRAPHIC shot ("dolly down a server aisle") a good diagram of the line scored 0/3;
+    # the scene is a flat diagram of what the line says - judge it as that (broken / mostly text / collage still refuse it)
+    intent = "a flat, code-drawn diagram (simple shapes, a chart or labels) of this line's point"
+    ok, why2 = check(c["cfg"], _mid_frame(out, c["tmp"] / "custom_code.jpg"), c["vo"], intent, c["deadline"], False, c["log"],
+                     meta=c.setdefault("meta", {}))
+    if not ok: return None, f"code-drawn scene rejected: {why2}"
+    _, how = adapt_clip(out, c["secs"], c["out"], c["log"])
+    c["ai"] = True; c["onscreen_label"] = "code-drawn"
+    c["prov"] = {"provider": "custom_code", "licence": "generated", "prompt": str(c["shot"])[:400], "label": "code-drawn"}
+    return c["out"], f"{why}: {how}"
+
+
 RUNGS = {"source": _r_source, "koda": _r_koda, "recon": _r_recon, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
          "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage, "stylized": _r_stylized,
-         "animated_still": _r_animated_still, "animated_still_late": _r_animated_still_late}
+         "animated_still": _r_animated_still, "animated_still_late": _r_animated_still_late, "custom_code": _r_custom_code}
 NAMES.update(NAMES_MORE)
-PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "stylized"})
+PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "stylized", "custom_code": "custom_code"})
 CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs"}   # rungs with their own cap (the shared ladder walks several makers)
 
 
@@ -1632,7 +1664,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     tries = []; snippet = None; rest = float(secs)
     qc_retry_armed = False
     parked = None
-    for rung in _walk_order(cfg, pool_row, job, bid, planned):
+    for rung in ([v["canary_rung"]] if v.get("canary_rung") in RUNGS else _walk_order(cfg, pool_row, job, bid, planned)):   # canary (12-22)
         if stop(): raise RuntimeError("cancelled")
         if parked and rung not in REAL_WHILE_PENDING:   # parked for Koda: no generated / stand-in fallback fires meanwhile
             tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": f"held: waiting for Koda ({parked})", "skipped": True}); continue
@@ -1700,7 +1732,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         if res and (c.get("planned") or {}).get("use") == "reconstruct" and c.get("ai") and not c.get("onscreen_label"):
             c["onscreen_label"] = "AI RECONSTRUCTION"   # a conjured / drawn picture of the real event is labelled on screen
         qc_dropped = False
-        if res and res != "source" and rung != "source" and cfg.get("frame_check_on", True):
+        koda_asset = rung == "koda" or (rung == "stock" and c.get("via_koda"))   # abstract stock rung: no gate of ours (12-22)
+        if res and res != "source" and rung != "source" and not koda_asset and cfg.get("frame_check_on", True):
             bad = frame_problem(res, rung, tmp)
             if bad:
                 tries[-1].update(ok=False, why=f"{bad} - next rung"); log(f"  {bid}: {rung}: {bad}; next rung"); res = None
@@ -1711,7 +1744,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             except Exception as e:
                 log(f"  {bid}: snippet not joined ({str(e)[:80]}); our own picture alone")
                 legal["used"] -= snippet["secs"]
-        if res and str(res).endswith(".mp4"):
+        if res and str(res).endswith(".mp4") and not koda_asset:
             from . import video_qc
             if video_qc.enforce_on(cfg):
                 ch = flow_ready_first(chain(cfg, pool_row), job, bid, cfg)
@@ -1885,6 +1918,8 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
             log(f"  conveyor: Flow batch {'done' if st['flow_done'].is_set() else 'still running'} after {(time.time() - w0) / 60:.1f} min")
         slot = secs_of.get(v["id"], 6.0)
         secs = round(slot * 1.08 + OVERLAP, 2)
+        if not locked(job, v, state):   # harness rule 3: the beat is visibly running while it walks
+            state[v["id"]] = {"state": "running", "since": round(time.time(), 1)}; _write(sf, state)
         state[v["id"]] = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, named, legal)
         _write(sf, state); n_new += 1
         if save: save(plan)
@@ -1900,8 +1935,8 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
             state.update(_read(sf, {}))
     except RuntimeError:
         raise
-    except Exception as e:
-        log(f"  conveyor come-back stopped ({type(e).__name__}: {str(e)[:150]}); parked beats keep their revisit flag")
+    # harness rule 4 (12-22): a technical error in the come-back (late Koda clips, QC verdicts, timed-out rungs) is no longer
+    # swallowed with a log line - it raises and fails the job with its stage, so late clips are never silently lost
     if chart_pictures(cfg, job, plan, state, log, stop):
         _write(sf, state)
         if save: save(plan)
@@ -1958,7 +1993,7 @@ def near_black(img, mean=8, p999=24):
         return False
 
 
-TEXT_RUNGS = ("gallery", "stylized")   # rungs that draw words into the picture
+TEXT_RUNGS = ("gallery", "stylized", "custom_code")   # rungs that draw words into the picture
 
 
 def text_at_edge(img, border=0.025):
@@ -2088,19 +2123,26 @@ def come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=ti
         named = []
     legal = legal_budget(cfg, job, sum(secs_of.values()))
     if legal: legal["used"] = sum(float(v.get("third_party_secs") or 0) for _, v in todo if locked(job, v, state))
+    # harness rule 5 (canary 2, 12-22: the job sat 80 min in the come-back doing nothing): hold at most koda_pend_wait_min,
+    # with a heartbeat line, then the ladder fills the beat; Koda's clip landing later is spliced by the late queue
+    wait_min = min(cap_min, float(cfg.get("koda_pend_wait_min", 10)))
+    beat_every = float(cfg.get("koda_pend_heartbeat_min", 5)) * 60; said = now()
     left = list(want)
     while left:
         if stop(): raise RuntimeError("cancelled")
         nxt = []
         for idx, s, v in left:
             rung = (state.get(v["id"]) or {}).get("pend_rung") or "koda"
-            if _pend(cfg, job, v["id"], rung, now=now()) is not None:
+            open_for = _pend(cfg, job, v["id"], rung, now=now())
+            if open_for is not None and open_for < wait_min * 60:
                 nxt.append((idx, s, v)); continue
-            late = stock_exchange.pending(cfg, job, "long", v["id"], PEND_RUNGS.get(rung, ""), now=now())
+            late = open_for
+            if late is None: late = stock_exchange.pending(cfg, job, "long", v["id"], PEND_RUNGS.get(rung, ""), now=now())
             if late is None and rung in ("koda", "stock"):
                 late = stock_exchange.pending(cfg, job, "long", v["id"], "_media", now=now())
-            if late is not None:   # still open past the hard cap: the ladder takes over, loudly
-                log(f"  {v['id']}: PEND TIMEOUT - Koda still working after {late / 60:.0f} min (cap {cap_min:.0f}); the ladder takes over, flagged")
+            if late is not None:   # still open past the wait: the ladder takes over, loudly; her clip is spliced if it lands
+                log(f"  {v['id']}: PEND TIMEOUT - Koda still working after {late / 60:.0f} min (wait {wait_min:.0f} min); "
+                    "the ladder takes over, flagged; her clip is spliced in if it lands later")
                 try:
                     from . import revisit as _rv
                     _rv.plant(job, beat_id=v["id"], stage="conveyor", rung=rung, failure_class="koda_pend_timeout",
@@ -2115,7 +2157,12 @@ def come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=ti
             if save: save(plan)
             log(f"  {v['id']}: came back - {rec.get('rung')}")
         left = nxt
-        if left: sleep(poll)
+        if left:
+            if now() - said >= beat_every:   # heartbeat: a bounded wait is progress, never a silent stall
+                said = now()
+                log(f"Conveyor: come-back - still waiting for Koda on {', '.join(v['id'] for _, _, v in left[:12])} "
+                    f"(at most {wait_min:.0f} min from the ask)")
+            sleep(poll)
     return len(want)
 
 
@@ -2270,7 +2317,7 @@ def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
     return len(want)
 
 
-UPGRADE_FROM = ("stylized", "card")   # rungs below Flow in the made chain
+UPGRADE_FROM = ("stylized", "custom_code", "card")   # rungs below Flow in the made chain
 
 
 def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):

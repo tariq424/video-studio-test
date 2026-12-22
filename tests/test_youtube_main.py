@@ -221,6 +221,8 @@ def test_a_content_refusal_stops_after_two_and_resumes_on_a_new_description(tmp_
     assert ym.process({}, d, log=None) is True             # rebuilt description: dropped
     led = json.loads((d / "output" / "youtube_main.json").read_text())
     assert "drop_failed" not in led and led["drops"]
+    st = json.loads((d / "state.json").read_text())   # failed loudly at upload, then finished once the drop went through
+    assert st["status"] == "finished" and st["upload_status"] == "done"
 
 
 def test_desc_sig_covers_only_the_dropped_kinds(tmp_path):

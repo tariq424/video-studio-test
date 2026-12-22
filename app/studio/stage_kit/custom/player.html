@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- custom_code rung (2026-12-22): plays one code-drawn scene, custom/<style>.js, which sets window.CC = {duration, draw(ctx, t, W, H)}.
+     Same headless hooks as ../player.html (READY, DURATION, FPS, GPU, renderFrame, renderAudio). The page may load only its own
+     scripts and may not open any connection (connect-src 'none'): model-written code can draw, nothing else. -->
+<html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'none'">
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas>
+<script src="boot.js"></script>
+</body></html>

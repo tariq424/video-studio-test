@@ -8,6 +8,7 @@ STAGES = ["transcript", "script", "short_script", "review", "short_stock", "shor
           "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"]
 LONG = {"script", "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"}
 SHORT = {"short_script", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render"}
+CODE_BUGS = (AttributeError, NameError, ImportError, SyntaxError, TypeError)   # technical errors: failed at once (12-22)
 POST_STAGES = [("smoke", "smoke test", 900), ("smoke_repair", "smoke repair (re-splice flagged beats)", 1500),
                ("video_qc", "video QC (Koda)", 180), ("mismatch", "picture vs narration check", 900), ("gemini", "final judge", 900),
                ("qc", "frame QC", 1800)]
@@ -57,6 +58,35 @@ class PostStage:
         self.j.save(post_stages=ps)
         self.log(f"Post-assembly {self.label}: {status.upper()} in {secs:.0f}s" + (f" ({et.__name__}: {str(ev)[:160]})" if status == "failed" else ""))
         return status == "failed"   # a failed stage never stops the job; stop/pause propagate
+
+
+CANARY_WORDS = 45   # the canary's narration: title slot + 2 beats, about 15 s of voice
+
+
+def canary_trim(plan, log=print):
+    """Tariq 2026-12-22: the 2-beat canary job. The written plan is cut to its first section with exactly two picture beats and
+    about 45 words of narration, so the run is short but goes through the real queue, GPU, voice, assembly and upload. The
+    second beat walks only the custom_code rung (v["canary_rung"]), so the new rung is exercised end to end."""
+    from . import conveyor
+    secs = [x for x in plan.get("sections") or [] if not x.get("cta")]
+    if not secs: raise RuntimeError("canary: the script has no section to cut")
+    s0 = secs[0]
+    pics = [v for v in s0.get("visuals") or [] if conveyor.conveyable(v)]
+    if len(pics) < 2:
+        for x in secs[1:]:
+            pics += [v for v in x.get("visuals") or [] if conveyor.conveyable(v)]
+            if len(pics) >= 2: break
+    if len(pics) < 2: raise RuntimeError(f"canary: the script has {len(pics)} picture beat(s), needs 2")
+    pics = pics[:2]
+    for v in pics: (v.get("director") or {}).pop("vo", None)   # equal slots over the cut narration
+    pics[1]["canary_rung"] = "custom_code"
+    s0["visuals"] = pics
+    s0["vo"] = " ".join(str(s0.get("vo") or "").split()[:CANARY_WORDS])
+    s0["thinned"] = True   # canary 1 (12-22): the belt's thinning folded s0_1 into s0_2 - the canary keeps its 2 beats
+    plan["sections"] = [s0]
+    log(f"CANARY: plan cut to 1 section, 2 beats ({pics[0].get('id')}, {pics[1].get('id')} -> custom_code only), "
+        f"{len(s0['vo'].split())} words")
+    return plan
 
 
 def stages_for(mode): return [s for s in STAGES if not ((mode == "short" and s in LONG) or (mode == "long" and s in SHORT))]
@@ -455,7 +485,8 @@ class Job:
                     if i == 19: raise
                     time.sleep(0.05)
     def log(self, msg):
-        line = f"[{datetime.datetime.now():%H:%M:%S}] {msg}"
+        ts = f"[{datetime.datetime.now():%H:%M:%S}] "   # harness rule 6: EVERY line timestamped (tracebacks included)
+        line = "\n".join(ts + ln for ln in (str(msg).splitlines() or [""]))
         with open(self.dir / "log.txt", "a", encoding="utf-8") as f: f.write(line + "\n")
     def plan(self):
         p = self.dir / "plan.json"; return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
@@ -587,7 +618,9 @@ class Studio:
                 msg = (f"Queued: starts when '{title[:70]}' finishes" + (f" and {ahead} job(s) before it" if ahead else "")
                        + " (one video at a time on the GPU)")
                 self.job(jid).save(queued_behind=cur, queue_note=msg); self.job(jid).log(msg)
-        except Exception: pass
+        except Exception as e:   # Tariq 2026-12-22: never silent - the job still queues, and the error is in its log
+            try: self.job(jid).log(f"QUEUE NOTE ERROR ({type(e).__name__}: {str(e)[:200]}) - job still queued")
+            except Exception: print(f"queue note error for {jid}: {type(e).__name__}: {e}", flush=True)
         self.q.put(jid)
 
     def _refuse_live_jobs_dir(self):
@@ -677,6 +710,8 @@ class Studio:
                own_clips=None, tts_engine="", audience="", newsroom=False, length_flex=True, own_source=False):
         smoke = mode == "smoke"   # pipeline check: a ~30-second Short (about 75 words); real Shorts keep the 2:00 minimum
         if smoke: mode, short_secs = "short", SMOKE_SECS
+        canary = mode == "canary"   # Tariq 2026-12-22: the 2-beat canary - a real long job cut to 2 beats (canary_trim)
+        if canary: mode, minutes = "long", 1.0
         jid = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         j = self.job(jid); j.dir.mkdir(parents=True); (j.dir / "src").mkdir()
         up = ""
@@ -705,6 +740,7 @@ class Studio:
             from . import tts as _tts
             if tts_engine in _tts.VOICE_MENU: j.save(tts_engine="kokoro", kokoro_voice=tts_engine)
         if audience in writer.AUDIENCE: j.save(audience=audience)
+        if canary: j.save(canary=True)
         j.save(length_flex=bool(length_flex), own_source=bool(own_source))   # a set length may go longer only when essential (owner, 2026-11-19)
         what = url or (f"file {up}" if up else "pasted text")
         j.log(f"Job created for {what} (output: {'SMOKE TEST, ' if smoke else ''}{mode}; long {(f"{float(minutes):g} min" if float(minutes or 0) > 0 else f"auto ~{config.load().get('auto_target_min', 15):g} min")}, short {short_secs:.0f}s)"); self._enqueue(jid); return jid
@@ -867,6 +903,14 @@ class Studio:
                 if hard:   # hard stop (Abort) interrupted a step: stopped, not an error
                     self.cancel.discard(jid); j.save(status="stopped", cancelled=True); j.log("Stopped")
                     finish_partial(j, config.load(), j.log)
+                elif isinstance(e, CODE_BUGS):   # Tariq 2026-12-22: a technical error is FAILED at once, loudly - a missing
+                    # method (W-011 qsize) or a bad call fails the same way on every retry
+                    j.save(status="error", error=f"Technical error at '{stg or 'start'}': {type(e).__name__}: {str(e)[:400]}")
+                    j.log(f"FAILED (technical error, not retried) at '{stg or 'start'}': {type(e).__name__}: {str(e)[:300]}")
+                    try:
+                        from . import revisit
+                        revisit.plant(j.dir, stage=stg, rung="crash", failure_class="code_bug", reason=f"{type(e).__name__}: {str(e)[:200]}")
+                    except Exception as e_: j.log(f"  revisit not planted ({str(e_)[:100]})")
                 elif n < 3 and jid not in self.cancel and not needs_owner(e):
                     j.save(status="queued", error="", auto_retries=n + 1, retry_stage=stg)
                     j.log(f"Crashed at {stg or 'start'}: state saved; retrying automatically in 60s from this stage "
@@ -1163,6 +1207,7 @@ class Studio:
                 _pick_voice(j, cfg, meta, text, log)
                 plan = writer.write_plan(cfg, meta, text, s["minutes"], log, stop, j.dir / "src")
                 plan = short.verify_quotes(plan, text, log)
+                if s.get("canary"): plan = canary_trim(plan, log)
                 from . import director
                 director.route_plan(j.dir, plan, cfg, log, stop, kind="long")
                 j.save_plan(plan)

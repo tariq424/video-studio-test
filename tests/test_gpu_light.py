@@ -104,7 +104,7 @@ def test_revisit_walks_marked_beats_again_once_the_gpu_is_free(tmp_path, monkeyp
     n = conveyor.revisit({"conveyor_rungs": ["stage"]}, tmp_path, plan, print)
     assert n == 1 and conveyor.pending_revisits(tmp_path) == []
     st = conveyor._read(conveyor._dir(tmp_path) / "state.json", {})
-    assert st["b1"]["rung"] == "stage" and st["b1"]["revisited"] and st["b2"] == {"rung": "stock"}
+    assert st["b1"]["rung"] == "stage" and st["b1"]["revisited"] and {k: v for k, v in st["b2"].items() if k != "state"} == {"rung": "stock"}
     assert a["stock"] == "build/conveyor/clips/b1.mp4"
 
 

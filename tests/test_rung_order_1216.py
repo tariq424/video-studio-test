@@ -29,7 +29,8 @@ def test_count_caps_are_off_by_default_and_koda_generation_keeps_twelve():
 
 
 def test_made_chain_order():
-    assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized"]
+    assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized",
+                                     "custom_code"]   # 2026-12-22: the code-drawn scene, last before the card
     assert conveyor.CHAINS["specific"][:2] == ["source", "koda"]
     assert conveyor.MAKERS_ORDER == ("cloud", "imagebot", "grok", "chatgpt_chain", "meta_chain")   # addendum 12-19: Koda-made is not a rung
     assert "koda_image" not in conveyor.MAKERS_ORDER

@@ -1,0 +1,7 @@
+Data centers and idle chips: a short canary script.
+
+Cast AI puts average enterprise GPU utilization at five percent, not fifty percent. That means most of the expensive chips that companies buy sit idle for most of the day. The Dallas Federal Reserve estimates that thirteen percent of US data center capacity, roughly three gigawatts, is idle but live. Buyers keep ordering more hardware anyway, because nobody wants to be the company that ran short when demand finally arrived.
+
+This pattern is a familiar one. In early 2020, shoppers cleared supermarket shelves of toilet paper even though total use barely changed. The scarcity showed up in warehouses and purchase orders, not in actual consumption. Chips may be following the same path: firms reserve capacity out of fear, the capacity waits in racks, and the shortage headlines continue.
+
+The open question is what happens when the fear-driven buying stops. If all that reserved capacity lands on the market at once, prices for rented compute could fall quickly. Companies that bought late at the peak would then hold hardware worth far less than they paid. Watching utilization numbers, not order books, is the clearest way to see which way this goes.
