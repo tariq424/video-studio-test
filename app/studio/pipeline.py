@@ -87,8 +87,30 @@ def is_generic_pasted_title(title):
     return (title or "").strip().lower() in _PASTED_GENERIC
 
 
+_MD_LABEL = re.compile(
+    r"^(?:youtube\s+|video\s+|short\s+|explainer\s+)?(?:script|title|topic|headline|working title)\s*[:\-\u2013\u2014]\s*",
+    re.I,
+)
+_MD_META = re.compile(r"^(?:tone|voice|style|length|duration|audience|format|runtime|word count|notes?|date|author|by)\s*:", re.I)
+
+
+def strip_markdown_line(line):
+    """Plain text of one pasted line: no markdown marks (# > - * bullets, **bold**, `code`, [x](y)) and no
+    'YouTube Script:' / 'Title:' style label in front (owner, 2026-12-21: a pasted script put '# YouTube Script:' in the headline)."""
+    s = (line or "").strip()
+    s = re.sub(r"^(?:#{1,6}\s*|>\s*|[-*+\u2022]\s+|\d+[.)]\s+)+", "", s)
+    s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"(\*\*|__|\*|`)", "", s)
+    s = re.sub(r"\s+#+\s*$", "", s).strip()
+    for _ in range(2):
+        s2 = _MD_LABEL.sub("", s).strip()
+        if s2 == s: break
+        s = s2
+    return s.strip(" \"'\u201c\u201d")
+
+
 def _clean_topic_line(line, max_len=80):
-    line = re.sub(r"\s+", " ", (line or "").strip())
+    line = re.sub(r"\s+", " ", strip_markdown_line(line))
     if not line:
         return ""
     if len(line) <= max_len:
@@ -105,7 +127,9 @@ def topic_from_pasted_notes(job_dir):
         if not p.is_file():
             continue
         for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = re.sub(r"\s+", " ", raw).strip()
+            line = re.sub(r"\s+", " ", strip_markdown_line(raw)).strip()
+            if re.fullmatch(r"[-=*_~#\s]*", raw.strip()) or _MD_META.match(line):
+                continue
             if len(line) < 8 or _TOPIC_BOILERPLATE.match(line):
                 continue
             return _clean_topic_line(line)

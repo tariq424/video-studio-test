@@ -37,7 +37,8 @@
     }
     try { x.$ = IW.byId; } catch (e) {}
     x.__iwToken = token;
-    const keep = () => { try { if (!x.closed) localStorage.setItem(GEOM(), JSON.stringify([x.screenX, x.screenY, x.outerWidth, x.outerHeight])); } catch (e) {} };
+    // a minimised or squashed window is never remembered (owner 2026-12-21: the Factory's window came back as a black blob)
+    const keep = () => { try { if (!x.closed && x.outerWidth >= 320 && x.outerHeight >= 240 && x.screenX > -10000 && x.screenY > -10000) localStorage.setItem(GEOM(), JSON.stringify([x.screenX, x.screenY, x.outerWidth, x.outerHeight])); } catch (e) {} };
     x.addEventListener('beforeunload', keep);
     // closing the window: hand the elements back to the page first (the editor keeps its state)
     x.addEventListener('pagehide', () => { try { if (cfg && cfg.onBeforeClose) cfg.onBeforeClose(x.document); } catch (e) {} });
@@ -49,6 +50,7 @@
     if (!cfg) return false;
     if (IW.win()) { if (fromClick) try { w.focus(); } catch (e) {} return true; }
     let g = null; try { g = JSON.parse(localStorage.getItem(GEOM()) || 'null'); } catch (e) {}
+    if (!Array.isArray(g) || g.length < 4 || g[2] < 320 || g[3] < 240 || g[0] < -10000 || g[1] < -10000) g = null;   // bad size: open at the default
     const feat = g ? `left=${g[0]},top=${g[1]},width=${g[2]},height=${g[3]}` : 'width=620,height=780';
     let x = null; try { x = window.open('', cfg.name + '_' + (cfg.scope || ''), feat); } catch (e) {}
     if (!x) return false;
