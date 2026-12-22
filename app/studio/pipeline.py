@@ -291,6 +291,12 @@ class _StudioQueue:
     def get(self):
         return self._q.get()[2]
 
+    def qsize(self):   # 2026-12-21: stall_guard, stock_exchange.watch and the queue position call it (it was missing:
+        return self._q.qsize()   # their idle checks always failed, so stranded jobs and Koda's late clips were never handled)
+
+    def empty(self):
+        return self._q.empty()
+
 
 LENGTH_TOL = 0.10   # a finished video more than 10% off the requested length is flagged (never rejected)
 
