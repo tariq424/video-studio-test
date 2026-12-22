@@ -118,3 +118,11 @@ def test_word_endings_may_change_but_not_the_word():
     vo = "Cast AI puts average enterprise GPU utilization at five percent."
     assert cc.validate('ctx.fillText("GPUs utilized: 5%", 1, 1);', vo) is None
     assert "word" in cc.validate('ctx.fillText("Wasted", 1, 1);', vo)
+
+
+def test_code_from_fenced_block_json_or_bare():
+    body = 'const k = t / 2;\nctx.fillText("12 percent", W * 0.5, H * 0.5);'
+    assert cc.code_from("Here it is:\n```javascript\n" + body + "\n```\nDone.") == body
+    assert cc.code_from('{"code": "ctx.fillRect(0,0,1,1);"}') == "ctx.fillRect(0,0,1,1);"
+    assert cc.code_from("ctx.fillRect(0, 0, W, H);") == "ctx.fillRect(0, 0, W, H);"
+    assert cc.code_from('{"code": "ctx.fillText(\\"unterminated') == ""   # the canary-1 failure: refused, never a crash

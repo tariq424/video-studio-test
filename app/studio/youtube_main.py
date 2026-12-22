@@ -530,6 +530,39 @@ def queue(job_dir, log=None, delay=0):
         _cv.notify()
 
 
+class UploadTimeout(RuntimeError):
+    pass
+
+
+def process_with_deadline(cfg, jd, log, deadline=None, fn=None):
+    """process() with a hard deadline (cfg upload_deadline_s, default 30 min). The upload runs in its own thread; past the
+    deadline it is abandoned and UploadTimeout is raised (the worker goes on to the next job)."""
+    deadline = float(deadline if deadline is not None else (cfg or {}).get("upload_deadline_s", 1800))
+    box = {}
+    def run():
+        try: box["ok"] = (fn or process)(cfg, jd, log)
+        except BaseException as e: box["err"] = e
+    t = threading.Thread(target=run, name="youtube-main-upload", daemon=True); t.start(); t.join(deadline)
+    if t.is_alive():
+        raise UploadTimeout(f"upload timeout: the drop of {Path(jd).name} ran past its {deadline:.0f} s deadline")
+    if "err" in box: raise box["err"]
+    return box.get("ok")
+
+
+def fail_job(jd, reason, log=None):
+    """Mark the job FAILED with the upload stage and reason (state.json), and say so in its log and the drop log."""
+    _log_to(jd, log)(f"FAILED: {reason}")
+    f = Path(jd) / "state.json"
+    try:
+        st = json.loads(f.read_text(encoding="utf-8"))
+        st.update(status="error", stage="upload", error=f"Upload failed: {reason}"[:500], upload_status="failed")
+        tmp = f.with_suffix(".tmp"); tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8"); tmp.replace(f)
+        with open(Path(jd) / "log.txt", "a", encoding="utf-8") as fh:
+            fh.write(time.strftime("[%H:%M:%S] ") + f"FAILED at 'upload': {reason}\n")
+    except (OSError, ValueError) as e:
+        print(f"youtube_main: could not mark {Path(jd).name} failed ({e}); reason: {reason}", flush=True)
+
+
 def _worker():
     from . import config
     while True:
@@ -538,7 +571,9 @@ def _worker():
             jd, (t, log) = min(_due.items(), key=lambda kv: kv[1][0])
             if t > time.time(): _cv.wait(timeout=min(60, t - time.time())); continue
             _due.pop(jd)
-        try: ok = process(config.load(), jd, log)
+        try: ok = process_with_deadline(config.load(), jd, log)
+        except UploadTimeout as e:   # harness rule 3/4: a hung upload is a FAILED job, loudly - never a worker stuck forever
+            fail_job(jd, str(e), log); continue
         except Exception as e:
             _log_to(jd, log)(f"failed ({type(e).__name__}: {str(e)[:200]})"); ok = False
         if ok: _tries.pop(jd, None); continue

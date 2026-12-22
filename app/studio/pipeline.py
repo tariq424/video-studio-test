@@ -82,6 +82,7 @@ def canary_trim(plan, log=print):
     pics[1]["canary_rung"] = "custom_code"
     s0["visuals"] = pics
     s0["vo"] = " ".join(str(s0.get("vo") or "").split()[:CANARY_WORDS])
+    s0["thinned"] = True   # canary 1 (12-22): the belt's thinning folded s0_1 into s0_2 - the canary keeps its 2 beats
     plan["sections"] = [s0]
     log(f"CANARY: plan cut to 1 section, 2 beats ({pics[0].get('id')}, {pics[1].get('id')} -> custom_code only), "
         f"{len(s0['vo'].split())} words")
@@ -484,7 +485,8 @@ class Job:
                     if i == 19: raise
                     time.sleep(0.05)
     def log(self, msg):
-        line = f"[{datetime.datetime.now():%H:%M:%S}] {msg}"
+        ts = f"[{datetime.datetime.now():%H:%M:%S}] "   # harness rule 6: EVERY line timestamped (tracebacks included)
+        line = "\n".join(ts + ln for ln in (str(msg).splitlines() or [""]))
         with open(self.dir / "log.txt", "a", encoding="utf-8") as f: f.write(line + "\n")
     def plan(self):
         p = self.dir / "plan.json"; return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None

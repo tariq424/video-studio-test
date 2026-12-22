@@ -63,7 +63,7 @@ def system(duration):
         "a figure, a name or a date. At most 12 words of text on screen, large (at least H*0.045 px), inside a 6% safe margin. "
         "Text sits in its own clear band (top or bottom third) and never overlaps a shape or another text.\n"
         "- Sizes and positions as fractions of W and H. Clean flat look: 2-4 colours, good contrast.\n"
-        'Answer with JSON only: {"code": "<the function body, no function header>"}'
+        "Answer with the function body only (no function header), inside ONE ```javascript fenced block, and nothing else."
     )
 
 
@@ -131,8 +131,24 @@ def _write_code(cfg, shot, vo, duration, log):
     user = f"Narration (draw its point; copy its words and numbers exactly): {vo}\nVisual idea: {shot}"
     with LLM(cfg, log) as llm:
         raw = llm._chat(system(duration), user, 1500)   # _chat, not chat: exactly one attempt (spec: no loop)
-    got = parse_json(raw) if not isinstance(raw, dict) else raw
-    return str((got or {}).get("code") or "")
+    return code_from(raw)
+
+
+def code_from(raw):
+    """The function body from the model's answer: a fenced code block (asked for), else a JSON {"code"} (the old contract),
+    else the bare text when it draws. Canary 1 (12-22): code inside a JSON string came back with a broken string escape
+    (JSONDecodeError) - a fenced block carries code as it is."""
+    if isinstance(raw, dict): return str(raw.get("code") or "")
+    t = str(raw or "")
+    m = re.search(r"```(?:javascript|js)?[ \t]*\n(.*?)```", t, re.S)
+    if m: return m.group(1).strip()
+    try:
+        from .stage_rung import parse_json
+        got = parse_json(t)
+        if isinstance(got, dict) and got.get("code"): return str(got["code"])
+    except Exception:
+        pass
+    return t.strip() if "ctx." in t and not t.lstrip().startswith("{") else ""   # broken JSON is no code
 
 
 def _render(js, out_mp4, timeout, log, slot):

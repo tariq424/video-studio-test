@@ -98,6 +98,17 @@ def check(job_dir, state, cfg, offset, stage_since, now=None):
     return None
 
 
+def finalization_deadlock(state, cfg, quiet_min):
+    """Harness rule 3 (12-22): every beat done and assemble green, but no finalization heartbeat (log output) for N minutes
+    -> reason "finalization deadlock: ...", else None. The job is then flipped to failed at once."""
+    if state.get("status") != "running" or "assemble" not in (state.get("done") or []): return None
+    n = float(cfg.get("finalization_deadlock_minutes", 20))
+    if quiet_min >= n:
+        return (f"finalization deadlock: assemble is green and there has been no finalization heartbeat for {quiet_min:.0f} min "
+                f"(limit {n:.0f}) in '{state.get('stage')}'")
+    return None
+
+
 def post_overrun(state, cfg, stage_since, now):
     """Tariq 2026-12-22: after assembly the only deadlock is no progress. A post-assembly stage (post:<name>) that runs far past
     its own budget is hung inside a call that never checks it - the job must not sit 'running': -> reason, else None."""
@@ -196,6 +207,13 @@ class Guard:
                 j.log("STALL GUARD: no safe point reached; hard stop")
                 self.studio.stop(jid)
                 self.flagged[jid] = now + 10 ** 9   # once
+            return
+        dead = finalization_deadlock(s, cfg, quiet)
+        if dead:   # harness rule 3: flipped to failed NOW (the hung thread may never reach a safe point), then hard-stopped
+            report(j.dir, s, dead)
+            j.log(f"FAILED: {dead}"); j.save(status="error", stall=dict(reason=dead, at=now), error=f"Failed: {dead}"[:500])
+            self.flagged[jid] = now + 10 ** 9
+            self.studio.stop(jid)
             return
         reason = check(j.dir, s, cfg, w["offset"], w["since"], now) or post_overrun(s, cfg, w["since"], now)
         if not reason:

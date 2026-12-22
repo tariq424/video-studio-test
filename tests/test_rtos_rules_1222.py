@@ -91,6 +91,9 @@ def test_canary_trim_two_beats_second_forced_to_custom_code():
     assert out["sections"][0]["visuals"][1]["canary_rung"] == "custom_code"
     assert "vo" not in out["sections"][0]["visuals"][0]["director"]
     assert len(out["sections"][0]["vo"].split()) == pipeline.CANARY_WORDS
+    assert out["sections"][0]["thinned"] is True   # canary 1: thinning must not fold the 2 beats into one
+    from studio import conveyor as _c
+    assert _c.thin({"conveyor_beat_secs": 22}, out, lambda m: None) == 0
 
 
 def test_canary_needs_two_picture_beats():

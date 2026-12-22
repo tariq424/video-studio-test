@@ -62,3 +62,8 @@ _to_delete/
 # custom_code rung: code + render cache by prompt hash; generated scene files (deleted after each render)
 custom_code_cache/
 app/studio/stage_kit/custom/_cc_*.js
+
+# canary records (harness rule 2): written by scripts/canary.py, read by the main guard hook
+canary_runs/
+job_watchdog.pid
+job_watchdog.log

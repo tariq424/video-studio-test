@@ -414,6 +414,32 @@ def _pull(rp, every=30):
         pass
 
 
+def request(cfg, job, bid, kind="long", log=print):
+    """Harness rule 5 (12-22): stock as an abstract rung. request(beat) -> {"status": "delivered", "file", "result"} (a valid
+    asset, used as delivered) | {"status": "pending", "secs"} (asked, no answer yet: come back later) | {"status": "failure",
+    "why"} (fall to the next rung). Never re-judges a delivered result."""
+    got = ready(cfg, job, kind, bid, log)
+    if got: return {"status": "delivered", "file": got[0], "result": got[1]}
+    secs = pending(cfg, job, kind, bid)
+    if secs is not None: return {"status": "pending", "secs": secs}
+    e = _read(Path(job))["requests"].get(_rid(Path(job), kind, bid))
+    if not e: return {"status": "failure", "why": "not asked"}
+    c = e.get("closed") or {}
+    return {"status": "failure", "why": str(c.get("error") or c.get("status") or "no answer")}
+
+
+def cancel(cfg, job, bid, kind="long", log=print):
+    """Withdraw this beat's stock ask: closed as cancelled in the ledger, off the late-clip queue. -> True if it was open."""
+    job = Path(job); rid = _rid(job, kind, bid)
+    with _lock:
+        led = _read(job); e = led["requests"].get(rid)
+        if not e or e.get("closed"): return False
+        e["closed"] = {"status": "cancelled", "at": time.time()}; _write(job, led)
+    _late_done([rid])
+    log(f"  {bid}: stock ask cancelled")
+    return True
+
+
 def ready_generated(cfg, job, kind, bid, log=print):
     """Koda's generated still for this beat, if it is already here and verified -> (path, result), else None. Never waits."""
     return ready(cfg, job, kind, bid, log, suffix="_gen")
@@ -661,8 +687,8 @@ def verify(entry, res):
             if not media.ok(p): return False, "the clip does not decode"
     except Exception as x:
         if entry.get("generate"): return False, f"the picture does not decode ({str(x)[:60]})"
-    if entry.get("person") and not _shows_face(p):   # a known person's clip must show a person's face (who: Muse's report)
-        return False, f"no face on screen; asked for {entry['person']}"
+    # harness rule 5 (12-22): stock is an abstract rung - her delivered clip is not re-judged (the old "no face on screen"
+    # check is gone); only integrity (target path, bytes, sha256, decodes) and the licence are checked
     return True, "verified"
 
 
@@ -848,10 +874,9 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
         except (OSError, ValueError): continue
         st = res.get("status")
         if st == "delivered":
-            if busy(): continue   # never during a job: the next poll does it
             ok, why = verify(e, res)
             if ok:
-                groups.setdefault((job, e["kind"]), []).append((rid, e, res)); continue
+                requeue_late(job, rid, e, res, log); continue   # spliced below, or on a later poll while a job runs
             close = {"status": st, "at": time.time(), "spliced": False, "error": why}
             log(f"Stock results {job.name} {e['beat']}: delivered file rejected ({why}); the fallback stays")
         else:
@@ -861,12 +886,17 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
             led = _read(job)
             if rid in led["requests"]: led["requests"][rid]["closed"] = close; _write(job, led)
     done = 0
+    if busy(): return 0   # re-queued items wait (late_pending_count) for Studio to be idle
+    with _late_lock: items = list(LATE["items"].items())
+    for rid, (job, e, res) in items:
+        groups.setdefault((job, e["kind"]), []).append((rid, e, res))
     for (job, kind), its in groups.items():
         if busy(): break
         beats = ", ".join(e["beat"] for _, e, _ in its)
         try:
             apply_job(cfg, job, [(e, res) for _, e, res in its], log); done += len(its)
             log(f"Stock results {job.name}: {len(its)} late clip(s) from Muse spliced in ONE edit ({beats})")
+            _late_done([rid for rid, _, _ in its])
             closes = {rid: {"status": "delivered", "at": time.time(), "page_url": res.get("page_url"), "licence": res.get("licence"),
                             "spliced": True} for rid, e, res in its}
         except Exception as x:
@@ -878,6 +908,7 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
                         led = _read(job); led["requests"][rid]["tries"] = tries; _write(job, led)
                 else:
                     closes[rid] = {"status": "delivered", "at": time.time(), "spliced": False, "error": str(x)[:200]}
+            _late_done(list(closes))   # given up after 3 tries: off the late queue (closed in the ledger below)
             log(f"Stock results {job.name}: splice of {beats} failed ({str(x)[:120]}); "
                 + ("the fallbacks stay" if closes else "tried again on the next idle poll"))
         with _lock:
@@ -949,12 +980,44 @@ def check_helper(cfg, jobs_dir, log=print, every=600, rewake=3600):
     return False
 
 
+# harness rule 5 (Tariq 2026-12-22): late-delivered clips are RE-QUEUED explicitly - an in-process queue with a pending count
+# and an event - and spliced when Studio runs no job. Idleness comes from the job states, never from the job queue's size
+# (KB-004: with qsize() missing, Studio never looked idle and late clips were never spliced).
+LATE = {"items": {}, "event": threading.Event()}   # rid -> (job, entry, result)
+_late_lock = threading.Lock()
+
+
+def requeue_late(job, rid, entry, res, log=print):
+    with _late_lock:
+        new = rid not in LATE["items"]
+        LATE["items"][rid] = (Path(job), entry, res)
+        LATE["event"].set()
+        n = len(LATE["items"])
+    if new: log(f"Stock results {Path(job).name} {entry.get('beat')}: late Koda clip re-queued for splicing ({n} pending)")
+    return n
+
+
+def late_pending_count():
+    with _late_lock: return len(LATE["items"])
+
+
+def _late_done(rids):
+    with _late_lock:
+        for r in rids: LATE["items"].pop(r, None)
+        if not LATE["items"]: LATE["event"].clear()
+
+
+def studio_idle(studio):
+    """No job running or waiting to run, from the job states (never the queue size)."""
+    if getattr(studio, "current", None): return False
+    return not any(s.get("status") in ("running", "queued") for s in studio.list())
+
+
 def watch(studio, cfg_load, jobs_dir_fn, every=60):
-    """Server thread: poll every `every` s while Studio is idle (no job running or queued)."""
+    """Server thread: every `every` s, late Koda clips are re-queued (explicit pending count); they are spliced while Studio
+    runs no job."""
     def idle():
-        # Tariq 2026-12-22: no silent fallback - a broken queue raises to loop(), which prints it (was: quietly "busy" forever)
-        if getattr(studio, "current", None) or studio.q.qsize(): return False
-        return not any(s.get("status") in ("running", "queued") for s in studio.list())
+        return studio_idle(studio)
     def loop():
         while True:
             try:
@@ -965,9 +1028,8 @@ def watch(studio, cfg_load, jobs_dir_fn, every=60):
                 chase(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True))
             except Exception as e:
                 print(f"Stock not_found chase: {type(e).__name__}: {str(e)[:120]}", flush=True)
-            try:
-                if idle():
-                    poll(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True), busy=lambda: not idle())
+            try:   # every pass: late clips are re-queued even while a job runs; poll splices only when idle
+                poll(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True), busy=lambda: not idle())
             except Exception as e:
                 print(f"Stock results watcher: {type(e).__name__}: {str(e)[:120]}", flush=True)
             time.sleep(every)

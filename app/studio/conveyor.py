@@ -101,7 +101,24 @@ def _read(p, default):
     except (OSError, ValueError): return default
 
 
+BEAT_STATES = ("pending", "running", "revisit", "done", "failed")   # harness rule 3 (Tariq 2026-12-22)
+
+
+def beat_state(rec):
+    """pending -> running -> revisit -> done | failed, from a beat's conveyor record. A timeout or a park is a timeslice
+    (revisit, with its reason), never a failure; a locked rung (the card included: it is a visual rung) is done; a technical
+    error is failed."""
+    if not isinstance(rec, dict) or not rec: return "pending"
+    if rec.get("state") == "running" and not rec.get("rung"): return "running"
+    if rec.get("rung") in ("error",) or (not rec.get("rung") and str(rec.get("why") or "").startswith("error")): return "failed"
+    if rec.get("revisit"): return "revisit"
+    return "done" if rec.get("rung") else "pending"
+
+
 def _write(p, v):
+    if Path(p).name == "state.json" and Path(p).parent.name == "conveyor" and isinstance(v, dict):
+        for r in v.values():   # every beat record carries its explicit state
+            if isinstance(r, dict) and not (r.get("state") == "running" and not r.get("rung")): r["state"] = beat_state(r)
     tmp = Path(p).with_suffix(".tmp")
     tmp.write_text(json.dumps(v, indent=1, ensure_ascii=False), encoding="utf-8"); tmp.replace(p)
 
@@ -1898,6 +1915,8 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
             log(f"  conveyor: Flow batch {'done' if st['flow_done'].is_set() else 'still running'} after {(time.time() - w0) / 60:.1f} min")
         slot = secs_of.get(v["id"], 6.0)
         secs = round(slot * 1.08 + OVERLAP, 2)
+        if not locked(job, v, state):   # harness rule 3: the beat is visibly running while it walks
+            state[v["id"]] = {"state": "running", "since": round(time.time(), 1)}; _write(sf, state)
         state[v["id"]] = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, named, legal)
         _write(sf, state); n_new += 1
         if save: save(plan)
@@ -1913,8 +1932,8 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
             state.update(_read(sf, {}))
     except RuntimeError:
         raise
-    except Exception as e:
-        log(f"  conveyor come-back stopped ({type(e).__name__}: {str(e)[:150]}); parked beats keep their revisit flag")
+    # harness rule 4 (12-22): a technical error in the come-back (late Koda clips, QC verdicts, timed-out rungs) is no longer
+    # swallowed with a log line - it raises and fails the job with its stage, so late clips are never silently lost
     if chart_pictures(cfg, job, plan, state, log, stop):
         _write(sf, state)
         if save: save(plan)
