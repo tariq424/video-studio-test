@@ -67,7 +67,9 @@ def compact(text, words=12):
     for part in re.split(r"[,.;:\n]", t):
         w = part.split()
         if not w: continue
-        if out and len(out) + len(w) > words: break
+        if out and len(out) + len(w) > words:
+            if len(out) < 4: out += w   # "A vast, dimly lit data center hallway with ...": "A vast" alone is no search (canary 2)
+            break
         out += w
         # "... in a dim, cluttered office": a clause ending "a <adjective>" goes on to its noun when that fits
         if len(out) >= 4 and not (len(out) >= 2 and out[-2].lower() in ("a", "an", "the")): break

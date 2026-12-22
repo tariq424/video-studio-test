@@ -2120,19 +2120,26 @@ def come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=ti
         named = []
     legal = legal_budget(cfg, job, sum(secs_of.values()))
     if legal: legal["used"] = sum(float(v.get("third_party_secs") or 0) for _, v in todo if locked(job, v, state))
+    # harness rule 5 (canary 2, 12-22: the job sat 80 min in the come-back doing nothing): hold at most koda_pend_wait_min,
+    # with a heartbeat line, then the ladder fills the beat; Koda's clip landing later is spliced by the late queue
+    wait_min = min(cap_min, float(cfg.get("koda_pend_wait_min", 10)))
+    beat_every = float(cfg.get("koda_pend_heartbeat_min", 5)) * 60; said = now()
     left = list(want)
     while left:
         if stop(): raise RuntimeError("cancelled")
         nxt = []
         for idx, s, v in left:
             rung = (state.get(v["id"]) or {}).get("pend_rung") or "koda"
-            if _pend(cfg, job, v["id"], rung, now=now()) is not None:
+            open_for = _pend(cfg, job, v["id"], rung, now=now())
+            if open_for is not None and open_for < wait_min * 60:
                 nxt.append((idx, s, v)); continue
-            late = stock_exchange.pending(cfg, job, "long", v["id"], PEND_RUNGS.get(rung, ""), now=now())
+            late = open_for
+            if late is None: late = stock_exchange.pending(cfg, job, "long", v["id"], PEND_RUNGS.get(rung, ""), now=now())
             if late is None and rung in ("koda", "stock"):
                 late = stock_exchange.pending(cfg, job, "long", v["id"], "_media", now=now())
-            if late is not None:   # still open past the hard cap: the ladder takes over, loudly
-                log(f"  {v['id']}: PEND TIMEOUT - Koda still working after {late / 60:.0f} min (cap {cap_min:.0f}); the ladder takes over, flagged")
+            if late is not None:   # still open past the wait: the ladder takes over, loudly; her clip is spliced if it lands
+                log(f"  {v['id']}: PEND TIMEOUT - Koda still working after {late / 60:.0f} min (wait {wait_min:.0f} min); "
+                    "the ladder takes over, flagged; her clip is spliced in if it lands later")
                 try:
                     from . import revisit as _rv
                     _rv.plant(job, beat_id=v["id"], stage="conveyor", rung=rung, failure_class="koda_pend_timeout",
@@ -2147,7 +2154,12 @@ def come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=ti
             if save: save(plan)
             log(f"  {v['id']}: came back - {rec.get('rung')}")
         left = nxt
-        if left: sleep(poll)
+        if left:
+            if now() - said >= beat_every:   # heartbeat: a bounded wait is progress, never a silent stall
+                said = now()
+                log(f"Conveyor: come-back - still waiting for Koda on {', '.join(v['id'] for _, _, v in left[:12])} "
+                    f"(at most {wait_min:.0f} min from the ask)")
+            sleep(poll)
     return len(want)
 
 

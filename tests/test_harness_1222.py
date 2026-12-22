@@ -262,3 +262,35 @@ def test_refused_drop_leaves_no_pending_upload():
     i = src.index('led["last_refusal"] = dict(msg=msg, sig=sig, desc=dsig, at=time.time())')
     assert 'led.pop("pending_drop", None)' in src[i - 300:i]
     assert 'fail_job(job_dir, f"drop refused twice by the publisher' in src
+
+
+def test_watchdog_heartbeat_ignores_stall_warnings(tmp_path):
+    """Canary 2 (12-22): Studio's stall warning every 20 min reset the watchdog's heartbeat, so it never marked the stall."""
+    import importlib.util, os
+    spec = importlib.util.spec_from_file_location("jw", Path(__file__).resolve().parents[1] / "scripts" / "job_watchdog.py")
+    jw = importlib.util.module_from_spec(spec); spec.loader.exec_module(jw)
+    log = tmp_path / "log.txt"
+    log.write_text("[09:50:24] Conveyor: come-back - 1 beat(s) parked\n[10:10:39] STALL WARNING: no log output for 20 min\n"
+                   "[10:30:40] STALL WARNING: no log output for 20 min\n", encoding="utf-8")
+    mt = time.mktime(time.strptime(time.strftime("%Y-%m-%d") + " 10:30:41", "%Y-%m-%d %H:%M:%S"))
+    os.utime(log, (mt, mt))
+    hb = jw.heartbeat(tmp_path)
+    assert time.strftime("%H:%M:%S", time.localtime(hb)) == "09:50:24"
+    (tmp_path / "state.json").write_text(json.dumps({"status": "running", "stage": "conveyor"}), encoding="utf-8")
+    os.utime(tmp_path / "state.json", (mt, mt))
+    acts = jw.scan(tmp_path.parent, now=mt + 60, current=(True, tmp_path.name), days=400)
+    assert any(a[0] == tmp_path.name and a[1] == "stalled" for a in acts)
+
+
+def test_koda_query_is_not_cut_to_two_words():
+    """Canary 2 (12-22): Koda was asked to find "A vast"."""
+    from studio import stock_exchange as sx
+    q = sx.compact("A vast, dimly lit data center hallway with rows of humming server racks stretching into darkness, haze")
+    assert len(q.split()) >= 4 and "data center" in q
+
+
+def test_custom_code_line_limit_counts_code_lines_only():
+    """Canary 2 (12-22): a 94-line answer (comments and blanks included) was refused; comments are not code."""
+    from studio import custom_code as cc
+    body = "\n".join(["// a comment"] * 50 + ["ctx.fillRect(0, 0, W, H);"] * 30)
+    assert "lines" not in (cc.validate("window.CC={duration:5,fps:24,draw:function(ctx,t,W,H){\n" + body + "\n}};", "") or "")

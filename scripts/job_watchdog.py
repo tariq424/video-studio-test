@@ -21,9 +21,31 @@ VS = "http://127.0.0.1:42020"
 POLL = 60
 
 
+NOT_PROGRESS = ("STALL WARNING", "STALLED (watchdog)")   # warnings about the silence are not a sign of life (canary 2)
+
+
 def heartbeat(job_dir):
-    ts = [p.stat().st_mtime for p in (Path(job_dir) / "log.txt", Path(job_dir) / "state.json") if p.is_file()]
-    return max(ts) if ts else 0.0
+    """Time of the job's last real log line: warnings about its silence (Studio's stall guard writes one every 20 min,
+    which kept the watchdog from ever seeing 30 quiet minutes in canary 2) do not count. Falls back to the files' mtime."""
+    log = Path(job_dir) / "log.txt"
+    ts = [p.stat().st_mtime for p in (log, Path(job_dir) / "state.json") if p.is_file()]
+    if not ts: return 0.0
+    if not log.is_file(): return max(ts)
+    try:
+        with open(log, "rb") as fh:
+            fh.seek(0, 2); fh.seek(max(0, fh.tell() - 65536)); tail = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return max(ts)
+    mt = log.stat().st_mtime
+    for ln in reversed(tail):
+        if not ln.startswith("[") or any(w in ln for w in NOT_PROGRESS): continue
+        try: h, m, sec = (int(x) for x in ln[1:9].split(":"))
+        except ValueError: continue
+        day = time.localtime(mt)
+        t = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, h, m, sec, 0, 0, -1))
+        if t > mt + 60: t -= 86400   # the line was written before midnight
+        return t
+    return max(ts)
 
 
 def current_job(timeout=10):

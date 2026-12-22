@@ -54,7 +54,7 @@ def system(duration):
         f"t is seconds from 0 to {duration:.1f}; W x H is the frame (16:9). The function is called once per frame and must draw the "
         "WHOLE frame from t alone (no state kept between calls; the background is already cleared to a dark navy).\n"
         "Rules:\n"
-        "- 20 to 40 lines. Plain Canvas 2D only: ctx.fillRect, arc, lineTo, fillText, gradients, Math. No DOM, no network, no "
+        "- 20 to 40 lines of code; more than 60 is refused unseen. Plain Canvas 2D only: ctx.fillRect, arc, lineTo, fillText, gradients, Math. No DOM, no network, no "
         "timers, no images, no libraries, no eval. Never use these names, even for your own variables: top, parent, self, "
         "open, frames, window, document, Image.\n"
         "- Simple geometry, a chart, a map outline, a timeline or a UI panel that SHOWS the narration's point. Smooth motion "
@@ -91,7 +91,7 @@ def validate(code, vo, shot=""):
     """-> None if the code may run, else why not. Size, banned identifiers, and on-screen words/numbers taken from the narration."""
     code = str(code or "").strip()
     if not code: return "no code"
-    lines = [ln for ln in code.splitlines() if ln.strip()]
+    lines = [ln for ln in code.splitlines() if ln.strip() and not ln.strip().startswith(("//", "/*", "*"))]   # code lines only
     if len(lines) > MAX_LINES: return f"{len(lines)} lines (max {MAX_LINES})"
     if len(code) > 6000: return "code too long"
     bare = _STR.sub('""', _strip(code))
