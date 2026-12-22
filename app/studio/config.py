@@ -67,6 +67,9 @@ DEFAULTS = {
     "imagebot_timeout": 180,          # hard limit per picture; a beat never waits longer (an "Allow once" click may be pending)             # Grok clips per explainer; Grok stills after that
     "stage_parallel": 2,               # owner 2026-12-16: STAGE renders at once (2-3); no GPU-lock wait, tree killed at the deadline
     "stage_slot_wait_s": 5,            # a STAGE try with no free slot after this long is skipped (beats never wait)
+    "custom_code_on": True,            # Tariq 2026-12-22 (via Koda): code-drawn scene, the last rung before the card
+    "custom_code_timeout_s": 30,       # its render cap; a timeout -> the card
+    "custom_code_cache": "",           # "" = <repo>/custom_code_cache (code + render by prompt hash)
     "smoke_repair_on": True,          # 2026-12-16: smoke-flagged picture bugs re-spliced from media on disk (smoke_repair.py)
     "smoke_repair_max": None,            # beats per video
     "smoke_repair_budget_s": 600,     # whole repair pass, all videos

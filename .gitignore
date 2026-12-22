@@ -58,3 +58,7 @@ _to_delete/
 !tests/fixtures/unreal/map.png
 !tests/fixtures/unreal/good.mp4
 !tests/fixtures/unreal/rotated.mp4
+
+# custom_code rung: code + render cache by prompt hash; generated scene files (deleted after each render)
+custom_code_cache/
+app/studio/stage_kit/custom/_cc_*.js

@@ -47,14 +47,18 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # after the picture makers, before Koda's or the keyword stock clip.
 # owner 2026-12-16 (decisions relayed by Grok Bot, confirmed "yes go"): made beats walk source, stock, gallery, makers, stage,
 # flow, stylized - Flow runs in the background only and is used when it is there; specific beats keep Koda stock right after source.
-CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized"],
-          "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "animated_still_late", "stage", "stylized"]}
+# Tariq-approved spec relayed by Koda 2026-12-22: custom_code (a code-drawn Canvas scene, custom_code.py) is the last rung
+# before the headline card, so it only runs on hard beats where stock and the templates failed.
+CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized",
+                   "custom_code"],
+          "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "animated_still_late", "stage", "stylized",
+                       "custom_code"]}
 # owner 2026-12-16: inside makers - Cloudflare, ImageBot, Koda's generated still, Grok, the ChatGPT chain, Meta; the rest after
 # owner addendum 2026-12-19: media Koda makes herself is not a pipeline rung (the pipeline only asks her for media; what she
 # does behind that ask is hers). meta_chain stays: Meta AI account allowance, independent of Koda.
 MAKERS_ORDER = ("cloud", "imagebot", "grok", "chatgpt_chain", "meta_chain")
 NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)",
-              "animated_still_late": "animated still after makers (eased zoom on landed picture)"}
+              "animated_still_late": "animated still after makers (eased zoom on landed picture)", "custom_code": "code-drawn scene"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
          "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card",
          "animated_still": "animated still (eased zoom on landed picture)",
@@ -1408,11 +1412,27 @@ def _r_recon(c):
     return c["out"], f"Koda reconstruction ({res.get('source') or 'behind the curtain'}): {how}"
 
 
+def _r_custom_code(c):
+    """Tariq 2026-12-22 (via Koda): a small code-drawn scene (Canvas 2D, about 20-40 lines) of the beat's own words and numbers.
+    One model attempt, cached by prompt hash, 30 s render cap; any failure -> the card. Labelled 'code-drawn' on screen."""
+    from . import custom_code
+    raw = c["tmp"] / "custom_code_raw.mp4"
+    out, why = custom_code.make(c["cfg"], c["shot"], c["vo"], raw, min(12.0, c["secs"]), c["log"], slot=c["bid"])
+    if not out: return None, why
+    ok, why2 = check(c["cfg"], _mid_frame(out, c["tmp"] / "custom_code.jpg"), c["vo"], c["shot"], c["deadline"], False, c["log"],
+                     meta=c.setdefault("meta", {}), avoid=_avoid(c))
+    if not ok: return None, f"code-drawn scene rejected: {why2}"
+    _, how = adapt_clip(out, c["secs"], c["out"], c["log"])
+    c["ai"] = True; c["onscreen_label"] = "code-drawn"
+    c["prov"] = {"provider": "custom_code", "licence": "generated", "prompt": str(c["shot"])[:400], "label": "code-drawn"}
+    return c["out"], f"{why}: {how}"
+
+
 RUNGS = {"source": _r_source, "koda": _r_koda, "recon": _r_recon, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
          "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage, "stylized": _r_stylized,
-         "animated_still": _r_animated_still, "animated_still_late": _r_animated_still_late}
+         "animated_still": _r_animated_still, "animated_still_late": _r_animated_still_late, "custom_code": _r_custom_code}
 NAMES.update(NAMES_MORE)
-PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "stylized"})
+PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "stylized", "custom_code": "custom_code"})
 CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs"}   # rungs with their own cap (the shared ladder walks several makers)
 
 
@@ -1958,7 +1978,7 @@ def near_black(img, mean=8, p999=24):
         return False
 
 
-TEXT_RUNGS = ("gallery", "stylized")   # rungs that draw words into the picture
+TEXT_RUNGS = ("gallery", "stylized", "custom_code")   # rungs that draw words into the picture
 
 
 def text_at_edge(img, border=0.025):
@@ -2270,7 +2290,7 @@ def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
     return len(want)
 
 
-UPGRADE_FROM = ("stylized", "card")   # rungs below Flow in the made chain
+UPGRADE_FROM = ("stylized", "custom_code", "card")   # rungs below Flow in the made chain
 
 
 def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):
