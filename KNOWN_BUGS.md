@@ -11,12 +11,16 @@ Status values: `open` (not fixed), `fixed-unproven` (code + test, no canary line
 | KB-002 | `assemble` green but the job stays `running` (no finalization heartbeat) | Claude Studio | fixed-unproven |
 | KB-003 | Video QC (Koda ferry) session dies; beats wait on a verdict that never comes | Claude Studio + Koda | open |
 | KB-004 | Koda's late stock clips missed (watcher relied on queue size) | Claude Studio | fixed-unproven |
-| KB-005 | Work in nested sessions / branches diverged from what ran on main | Claude Studio | fixed-unproven |
+| KB-005 | Work in nested sessions / branches diverged from what ran on main | Claude Studio | fixed |
 | KB-006 | Koda's downloader gets Wikimedia HTTP 429 and reports `error` | Koda | open |
-| KB-007 | Canary folded to 1 beat (thinning) | Claude Studio | fixed-unproven |
-| KB-008 | custom_code: model's code inside JSON broke (JSONDecodeError) in a live job | Claude Studio | fixed-unproven |
-| KB-009 | Short video drop refused: fewer than 3 chapters | Claude Studio | fixed-unproven |
+| KB-007 | Canary folded to 1 beat (thinning) | Claude Studio | fixed |
+| KB-008 | custom_code: model's code inside JSON broke (JSONDecodeError) in a live job | Claude Studio | fixed |
+| KB-009 | Short video drop refused: fewer than 3 chapters | Claude Studio | fixed |
 | KB-010 | A refused drop keeps `pending_drop`; idle restart waits up to 4 h | Claude Studio | fixed-unproven |
+| KB-011 | Come-back held the job 90 min for Koda, silent | Claude Studio | fixed-unproven |
+| KB-012 | Watchdog heartbeat reset by Studio's own stall warnings | Claude Studio | fixed-unproven |
+| KB-013 | Koda stock query cut to two words ("A vast") | Claude Studio | fixed-unproven |
+| KB-014 | custom_code never landed live (photo-shot judge, uncalled draw(), cut-off answers, line cap) | Claude Studio | fixed |
 
 ## KB-001 Job queue without qsize()/empty()
 - Reproduction: `_StudioQueue(studio).qsize()` -> AttributeError (before 8cd72ec). Callers caught it and returned quietly:
@@ -67,3 +71,22 @@ Status values: `open` (not fixed), `fixed-unproven` (code + test, no canary line
 - KB-010: restart helper looped `waiting for the YouTube drop of 20261222_083733`. Fix: refusal pops pending_drop; a second
   identical refusal fails the job. Test: test_refused_drop_leaves_no_pending_upload.
 - Required proof for all four: canary 2 passes (2 beats, s0_2 on custom_code, drop not refused).
+
+## Proof lines (canary 4, job 20261222_123054, merged as 42ea618 on 2026-12-22)
+- KB-005: canary record canary_runs/d7d23d1f8c36ddee5de3578205f829613b10143b.json; main 42ea618 is a merge of that head;
+  core.hooksPath = .githooks (main_guard refuses plain commits on main).
+- KB-007: `[12:39:17] Conveyor: 2 picture beat(s), 0 already locked; ...`
+- KB-008, KB-014: `[12:42:31]   s1_0: custom_code: fired (29s): code-drawn scene (new code, 15s): 1280x720 clip, 12.0s ...`
+  (canary 3 + 3 live samples before it: 3/3 landed after the d7d23d1 fixes).
+- KB-009: canary 2 (job 20261222_094241): `drop 1 long: complete https://www.youtube.com/watch?v=Cd-3VmSkYgM` after the
+  32 s video's chapters were left out.
+- Still unproven (not exercised by canary 4): KB-001, KB-002, KB-004, KB-010, KB-011 (Koda was not asked: "over Koda's
+  image-generation cap"), KB-012, KB-013. Each needs a canary or live job log line showing the path fire.
+
+## KB-011..KB-013 Found by canary 2 (job 20261222_094241)
+- KB-011: log `Conveyor: come-back - 1 beat(s) parked ...` at 09:50, next line 11:19. Fix 855f8dc: wait <= koda_pend_wait_min
+  (10) with a heartbeat line every 5 min, then the ladder; a late Koda clip is spliced by the late queue.
+  Test: test_behind_curtain_1220 (wait bounded, heartbeat).
+- KB-012: no watchdog.json / STALLED line in 80 quiet minutes. Fix 855f8dc: heartbeat = last real log line.
+  Test: test_harness_1222::test_watchdog_heartbeat_ignores_stall_warnings.
+- KB-013: ledger query "A vast". Fix 855f8dc: stock_exchange.compact. Test: test_koda_query_is_not_cut_to_two_words.
