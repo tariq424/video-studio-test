@@ -48,7 +48,8 @@ def _state(job_dir):
 def outputs(job_dir):
     """The finished job's videos: [("long", path), ("short", path)] for those that exist; [] unless the job finished."""
     s = _state(job_dir)
-    if s.get("status") != "finished": return []
+    upload_failed = s.get("status") == "error" and s.get("upload_status") == "failed"   # render is done; only its drop failed
+    if s.get("status") != "finished" and not upload_failed: return []
     out = [(k, Path(s[f])) for k, f in (("long", "output"), ("short", "short_output")) if s.get(f)]
     return [(k, p) for k, p in out if p.is_file() and p.stat().st_size > 0]
 
@@ -188,6 +189,14 @@ DESC_RULES = b"desc-rules-2 (credits fit the limit, 2026-12-21)"
 DESC_LIMIT = 4900   # YouTube refuses over 5000 characters; a little room for what the publisher adds
 
 
+def clean_chapters(ch):
+    """YouTube takes chapters only as 3+ entries starting at 0:00; anything less is left out (canary 1, 12-22: a 32 s video's 2
+    chapters made the publisher refuse the whole drop: "Chapters need at least 3 entries starting at 0:00")."""
+    ch = list(ch or [])
+    if not ch or len(ch) < 3 or int((ch[0] or {}).get("seconds") or 0) != 0: return []
+    return ch
+
+
 def _draft(cfg, job, kind, channel, title, length, job_dir=None, published=()):
     """The publisher's defaults for this job, filled in: metadata already checked on another channel for this same video
     wins; else an interview job's own manifest; else the job's title (the default falls back to the file name). A frame
@@ -208,6 +217,7 @@ def _draft(cfg, job, kind, channel, title, length, job_dir=None, published=()):
             title = str(d["title"]).strip()   # owner 2026-12-12: the Short's own title, not the job headline (it was cut mid-word)
         if title:
             d["title"] = title if kind == "long" else short_title(title)
+    d["chapters"] = clean_chapters(d.get("chapters"))
     if seen and seen["metadata"].get("thumbnail") and not d.get("thumbnail"):   # the thumbnail already chosen for this video
         try:
             img = _get_bytes(cfg, f"/api/thumbnail/{seen['channel']}/{job}/{kind}/{seen['metadata']['thumbnail']}")
@@ -314,7 +324,10 @@ def process(cfg, job_dir, log=None):
                 lp.write_text(json.dumps(led, indent=1), encoding="utf-8")
                 say(f"DROP FAILED: the publisher refused the same content twice ({msg}); not retried until the description "
                     "or the render changes")
+                fail_job(job_dir, f"drop refused twice by the publisher: {msg}", log)   # harness rule 4: failed, loudly
                 return True
+            # canary 1 (12-22): a refusal uploads nothing - no "pending_drop" left behind, or the idle restart waits hours on it
+            led.pop("pending_drop", None)
             led["last_refusal"] = dict(msg=msg, sig=sig, desc=dsig, at=time.time())
             lp.write_text(json.dumps(led, indent=1), encoding="utf-8")
         say(("publisher busy" if busy else f"not dropped ({msg})") + f"; retrying in {RETRY // 60} min")
@@ -343,6 +356,7 @@ def process(cfg, job_dir, log=None):
     led.setdefault("drops", []).append(dict(n=n, sig=sig, at=time.time(), channel=channel, **rows))
     led.pop("pending_drop", None); led.pop("drop_failed", None); led.pop("last_refusal", None)
     lp.write_text(json.dumps(led, indent=1), encoding="utf-8")
+    _clear_upload_failure(job_dir, say)
     if long_d is None and rows.get("short", {}).get("video_id"):   # a Short-only job: its Related video is a sibling job's explainer
         say(f"Short-only drop: its Related video is set to the same source's explainer in {LINK_DELAY // 60} min")
         queue(job_dir, None, delay=LINK_DELAY)
@@ -535,9 +549,9 @@ class UploadTimeout(RuntimeError):
 
 
 def process_with_deadline(cfg, jd, log, deadline=None, fn=None):
-    """process() with a hard deadline (cfg upload_deadline_s, default 30 min). The upload runs in its own thread; past the
+    """process() with a hard deadline (cfg upload_deadline_s, default 4 h: the upload itself may poll up to 3 h). The upload runs in its own thread; past the
     deadline it is abandoned and UploadTimeout is raised (the worker goes on to the next job)."""
-    deadline = float(deadline if deadline is not None else (cfg or {}).get("upload_deadline_s", 1800))
+    deadline = float(deadline if deadline is not None else (cfg or {}).get("upload_deadline_s", 4 * 3600))
     box = {}
     def run():
         try: box["ok"] = (fn or process)(cfg, jd, log)
@@ -547,6 +561,17 @@ def process_with_deadline(cfg, jd, log, deadline=None, fn=None):
         raise UploadTimeout(f"upload timeout: the drop of {Path(jd).name} ran past its {deadline:.0f} s deadline")
     if "err" in box: raise box["err"]
     return box.get("ok")
+
+
+def _clear_upload_failure(jd, say):
+    """A job failed only at its drop (fail_job) and later dropped (rebuilt description): finished again, said in its log."""
+    f = Path(jd) / "state.json"
+    try: st = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return
+    if not (st.get("status") == "error" and st.get("upload_status") == "failed"): return
+    st.update(status="finished", stage="done", upload_status="done"); st.pop("error", None)
+    tmp = f.with_suffix(".tmp"); tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8"); tmp.replace(f)
+    say("upload failure cleared: the drop went through; job finished")
 
 
 def fail_job(jd, reason, log=None):

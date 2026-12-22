@@ -13,6 +13,10 @@ Status values: `open` (not fixed), `fixed-unproven` (code + test, no canary line
 | KB-004 | Koda's late stock clips missed (watcher relied on queue size) | Claude Studio | fixed-unproven |
 | KB-005 | Work in nested sessions / branches diverged from what ran on main | Claude Studio | fixed-unproven |
 | KB-006 | Koda's downloader gets Wikimedia HTTP 429 and reports `error` | Koda | open |
+| KB-007 | Canary folded to 1 beat (thinning) | Claude Studio | fixed-unproven |
+| KB-008 | custom_code: model's code inside JSON broke (JSONDecodeError) in a live job | Claude Studio | fixed-unproven |
+| KB-009 | Short video drop refused: fewer than 3 chapters | Claude Studio | fixed-unproven |
+| KB-010 | A refused drop keeps `pending_drop`; idle restart waits up to 4 h | Claude Studio | fixed-unproven |
 
 ## KB-001 Job queue without qsize()/empty()
 - Reproduction: `_StudioQueue(studio).qsize()` -> AttributeError (before 8cd72ec). Callers caught it and returned quietly:
@@ -52,3 +56,14 @@ Status values: `open` (not fixed), `fixed-unproven` (code + test, no canary line
 - Reproduction: request 20261221_231500_s0_6: her pick was right, her download got HTTP 429 from Wikimedia.
 - Fix: hers (User-Agent + backoff). Studio-side self-fetch of `download_url` is a logged to-do.
 - Required proof: a delivered result for a Wikimedia pick.
+
+## KB-007..KB-010 Found by canary 1 (job 20261222_083733, commit 7c7819d)
+- KB-007: log `Stock requests: 1 beat(s) not asked - folded into a neighbour's picture: s0_1 (folded into s0_2)`; the
+  conveyor walked 1 beat. Fix: canary_trim marks the section thinned. Test: test_rtos_rules_1222 (thin() drops 0).
+- KB-008: log `s0_2: custom_code: failed (15s): code-drawn scene failed (JSONDecodeError: Unterminated string ...)`. Fix: the
+  code comes in a fenced block (custom_code.code_from). Test: test_code_from_fenced_block_json_or_bare.
+- KB-009: log `main channel: not dropped (Chapters need at least 3 entries starting at 0:00.)`. Fix: clean_chapters.
+  Test: test_short_video_chapters_are_left_out.
+- KB-010: restart helper looped `waiting for the YouTube drop of 20261222_083733`. Fix: refusal pops pending_drop; a second
+  identical refusal fails the job. Test: test_refused_drop_leaves_no_pending_upload.
+- Required proof for all four: canary 2 passes (2 beats, s0_2 on custom_code, drop not refused).

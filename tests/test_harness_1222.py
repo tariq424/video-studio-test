@@ -245,3 +245,20 @@ def test_canary_judge_fails_a_running_job(tmp_path):
     names = {n: o for n, o, _ in checks}
     assert not ok and names["state finished/done"] is False and names["output MP4 exists"] is False
     assert tail == ["[08:00:00] == voice =="]
+
+
+# ---------------------------------------------------------------- canary 1 findings (12-22)
+def test_short_video_chapters_are_left_out():
+    two = [{"seconds": 0, "title": "a"}, {"seconds": 15, "title": "b"}]
+    assert youtube_main.clean_chapters(two) == []
+    late = [{"seconds": 5, "title": "a"}, {"seconds": 15, "title": "b"}, {"seconds": 25, "title": "c"}]
+    assert youtube_main.clean_chapters(late) == []
+    ok = [{"seconds": 0, "title": "a"}, {"seconds": 15, "title": "b"}, {"seconds": 25, "title": "c"}]
+    assert youtube_main.clean_chapters(ok) == ok and youtube_main.clean_chapters(None) == []
+
+
+def test_refused_drop_leaves_no_pending_upload():
+    src = open(youtube_main.__file__, encoding="utf-8").read()
+    i = src.index('led["last_refusal"] = dict(msg=msg, sig=sig, desc=dsig, at=time.time())')
+    assert 'led.pop("pending_drop", None)' in src[i - 300:i]
+    assert 'fail_job(job_dir, f"drop refused twice by the publisher' in src
