@@ -147,9 +147,18 @@ def test_stock_rung_takes_kodas_clip_first(tmp_path, monkeypatch):
 def test_stock_rung_does_not_ask_koda_twice(tmp_path, monkeypatch):
     monkeypatch.setattr(conveyor, "_r_koda", lambda c: pytest.fail("Koda already tried by the specific chain"))
     monkeypatch.setattr(conveyor, "wide_search", lambda *a, **k: [])
-    c = _ctx(tmp_path); c["pool"] = {}; c["koda_tried"] = True
+    c = _ctx(tmp_path); c["pool"] = {}; c["koda_tried"] = True; c["cfg"] = {"own_stock_search": True}
     out, why = conveyor._r_stock(c)
     assert out is None and "no stock" in why
+
+
+def test_stock_rung_is_koda_only_by_default(tmp_path, monkeypatch):
+    """Tariq 2026-12-21: all stock requests go to Koda - with no clip from her, the stock rung never searches on its own."""
+    monkeypatch.setattr(conveyor, "wide_search", lambda *a, **k: pytest.fail("our own stock search ran"))
+    monkeypatch.setattr(conveyor, "_r_koda", lambda c: (None, "no Koda clip delivered for this beat (yet)"))
+    c = _ctx(tmp_path); c["pool"] = {}; c["cfg"] = dict(config.DEFAULTS)
+    out, why = conveyor._r_stock(c)
+    assert out is None and "Koda" in why
 
 
 def test_flow_cap_is_off():

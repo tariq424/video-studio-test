@@ -148,7 +148,8 @@ DEFAULTS = {
     "stock_exchange": True,   # owner 2026-12-10: beats stock could not fill go to Muse in one batch per job (claude-exchange)
     "claude_exchange_dir": "F:/code/claude-exchange",
     "ai_renditions_of_people": True,   # owner 2026-12-10: AI pictures of real/known people are fine (\"i like this rendition\") within YouTube rules: policy_safe prompt, GENERATED tag, altered-content disclosure; supersedes 12-04/12-07 "never lookalikes"
-    "own_stock_search": True,   # owner 2026-12-12 ("what about stock videos?"): the plan searches the free APIs again (seconds a beat); was False 2026-12-10 -   # owner 2026-12-10: "i don't see why we do our own stock search at all" - Koda finds stock
+    "own_stock_search": False,   # Tariq 2026-12-21: ALL stock requests go to Koda (our API picks rarely matched the narration); rung order unchanged.
+    # was True:   # owner 2026-12-12 ("what about stock videos?"): the plan searches the free APIs again (seconds a beat); was False 2026-12-10 -   # owner 2026-12-10: "i don't see why we do our own stock search at all" - Koda finds stock
     # owner 2026-12-12 ("completely overhaul the pipeline's architecture"): the conveyor belt - every picture beat fetched in bulk
     # beside the narration, then made one by one in the plan (top rung -> local vision check -> camera move / 3D template ->
     # locked .mp4), 2 min cap per rung; B-roll is a file check and assembly only glues (conveyor.py, scene_lib.py)
@@ -201,6 +202,7 @@ DEFAULTS = {
     "voice_ref_text": "Every few months, someone announces that artificial intelligence is about to change everything. Some say it will end work as we know it. Others say it is mostly hype. Stanford economist Chad Jones has spent years building models to answer a simpler question.",
     "music_on": True,                 # music under Shorts/explainers from your own folder (music_dir\hook, music_dir\bed); none there = none
     "music_dir": "",                  # "" = <jobs folder parent>\music
+    "koda_stock_first": True,   # Tariq 2026-12-21: every picture beat goes to Koda, not only what our own stock search left empty
     "koda_chase_not_found": True,   # Tariq 2026-12-21: Koda's not_found stock answer -> one follow-up ask for finished media
     "koda_pend_on": True, "koda_pend_hard_cap_min": 90, "koda_pend_poll_secs": 30,   # Tariq 2026-12-20: pend and come back for Koda
     "reconstruct_on": True, "koda_reconstruct_on": True, "koda_reconstruct_max": 6, "label_ai_people": True,

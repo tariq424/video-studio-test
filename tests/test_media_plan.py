@@ -177,7 +177,9 @@ def test_muse_is_only_asked_for_stock_beats_our_search_left_empty(tmp_path):
     (job / "short" / "stock").mkdir(); (job / "short" / "stock" / "pick.json").write_text(json.dumps({"b8": [{"id": "px1"}],
                                                                                                     "b10": []}), encoding="utf-8")
     # s1 found by our search, b8 picked; s2 is a figures beat (never Muse): only b10 goes out
-    assert {r["request_id"] for r in sx.plan_requests(job)} == {f"{job.name}_short_b10"}
+    assert {r["request_id"] for r in sx.plan_requests(job, {"koda_stock_first": False})} == {f"{job.name}_short_b10"}
+    # Tariq 2026-12-21 (koda_stock_first, the default): our search's picks are asked of Koda too; figures beats still never
+    assert {f"{job.name}_short_b8", f"{job.name}_short_b10"} <= {r["request_id"] for r in sx.plan_requests(job)}
 
 
 def test_dead_helper_task_is_started_again_never_killed(tmp_path, monkeypatch):

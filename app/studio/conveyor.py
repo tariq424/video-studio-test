@@ -467,6 +467,8 @@ def wide_search(qs, vo, log, want=8, k=4):
 def _stock_cands(cfg, job, items, pool, source_ids, log, stop):
     """Stock candidates searched in the pool for every beat over all its queries (spec 12-19 item 1: stock first wherever
     moving footage fits; specific beats searched first). The stock prefetch budget still bounds it."""
+    if not cfg.get("own_stock_search", False):   # Tariq 2026-12-21: all stock comes from Koda - no API search in the pool
+        log("  conveyor pool: no stock search of our own (all stock requests go to Koda)"); return
     cf = _dir(job) / "stock_cands.json"; have = _read(cf, {})
     n = 0
     WIDE_STOCK["commons"] = bool(cfg.get("commons_on", True))
@@ -1163,6 +1165,8 @@ def _r_stock(c):
             return out, why
         c.setdefault("meta", {}).setdefault("sub", []).append(f"koda: {str(why)[:80]}")
         if "rejected" in str(why): c["log"](f"    {why}")   # Grok 12-16: a judged Muse/Koda clip shows in the log, not only in meta
+    if not c["cfg"].get("own_stock_search", False):   # Tariq 2026-12-21: all stock comes from Koda; no keyword search of our own
+        return None, ("Koda's clip is not here yet (stock comes from Koda only)" if c.get("koda_tried") else "no Koda clip")
     k = str(c["job"]); n = int(c["cfg"].get("stock_breaker_misses", 12) or 0)
     if n and _STOCK_MISSES.get(k, 0) >= n:
         return None, f"stock off for this job ({_STOCK_MISSES[k]} misses in a row, no hit)"

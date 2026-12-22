@@ -210,7 +210,7 @@ class StockAndEcho1216(unittest.TestCase):
         from app.studio import conveyor
         job = "G:/fake_job_breaker"; conveyor._STOCK_MISSES.pop(job, None)
         logs = []
-        c = {"cfg": {"stock_breaker_misses": 3}, "job": job, "bid": "b", "koda_tried": True, "pool": {}, "shot": "s", "vo": "v",
+        c = {"cfg": {"stock_breaker_misses": 3, "own_stock_search": True}, "job": job, "bid": "b", "koda_tried": True, "pool": {}, "shot": "s", "vo": "v",
              "log": logs.append}
         # spec 12-19: only EMPTY stock answers trip the breaker; candidates that fail the fit gate never switch stock off
         with mock.patch.object(conveyor, "_read", lambda *a, **k: {"b": [{"id": 1}]}), \

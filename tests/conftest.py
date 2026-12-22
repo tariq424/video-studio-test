@@ -7,6 +7,63 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
+# owner 2026-12-21: test runs flashed hundreds of console windows (ffmpeg/python/node children). On Windows every child
+# process a test starts gets CREATE_NO_WINDOW unless it asks for its own creation flags. Tests only; the app is unchanged.
+if sys.platform == "win32":
+    import subprocess as _sp
+
+    class _QuietPopen(_sp.Popen):
+        def __init__(self, *a, **k):
+            if not k.get("creationflags"):
+                k["creationflags"] = _sp.CREATE_NO_WINDOW
+            super().__init__(*a, **k)
+
+    _sp.Popen = _QuietPopen
+
+
+# 2026-12-21: full runs were force-killed (bash + pytest gone, no output) about 3 min in. Something kills a remembered PID's
+# tree after Windows reused that PID for the test run's own shell. During tests, a kill aimed at this process or one of its
+# parents is refused and its stack written to G:/claude_work/tmp/killguard.log, so the run survives and names the caller.
+def _kill_guard():
+    import os, traceback
+    try:
+        import psutil
+    except ImportError:
+        return
+    me = psutil.Process(os.getpid())
+    keep = {me.pid} | {p.pid for p in me.parents()}
+
+    def _note(what):
+        try:
+            with open("G:/claude_work/tmp/killguard.log", "a", encoding="utf-8") as f:
+                f.write(f"--- refused {what}\n" + "".join(traceback.format_stack(limit=25)))
+        except OSError:
+            pass
+
+    for name in ("kill", "terminate"):
+        orig = getattr(psutil.Process, name)
+
+        def guarded(self, _orig=orig, _name=name):
+            if self.pid in keep:
+                _note(f"psutil {_name} of pid {self.pid}"); return None
+            return _orig(self)
+        setattr(psutil.Process, name, guarded)
+
+    orig_init = _sp.Popen.__init__
+
+    def guarded_init(self, args, *a, **k):
+        cmd = [str(x) for x in args] if isinstance(args, (list, tuple)) else str(args).split()
+        if cmd and "taskkill" in cmd[0].lower() and "/PID" in [c.upper() for c in cmd]:
+            i = [c.upper() for c in cmd].index("/PID")
+            if i + 1 < len(cmd) and cmd[i + 1].isdigit() and int(cmd[i + 1]) in keep:
+                _note("taskkill " + " ".join(cmd)); args = ["cmd", "/c", "exit", "0"]
+        return orig_init(self, args, *a, **k)
+    _sp.Popen.__init__ = guarded_init
+
+
+if sys.platform == "win32":
+    _kill_guard()
+
 
 @pytest.fixture(autouse=True)
 def _no_real_atlas(monkeypatch, request):

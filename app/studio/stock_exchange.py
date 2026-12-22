@@ -298,7 +298,9 @@ def plan_requests(job, cfg=None, log=print):
     from . import media_plan
     job = Path(job); out = []
     planned = (job / "build" / media_plan.FILE).is_file()
-    filled = _filled_in_plan(job)
+    # Tariq 2026-12-21: our own stock search's picks rarely matched the narration and Koda (who QCs, and can render a fitting
+    # clip herself) never saw those beats. koda_stock_first: every picture beat is asked of Koda; her delivery replaces the pick.
+    filled = set() if (cfg or {}).get("koda_stock_first", True) else _filled_in_plan(job)
     try:
         from . import conveyor
         fold = conveyor.folded(cfg or {}, json.loads((job / "plan.json").read_text(encoding="utf-8")))

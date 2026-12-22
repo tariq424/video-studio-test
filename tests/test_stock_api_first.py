@@ -32,8 +32,9 @@ def test_too_few_api_clips_ask_the_browser_first_in_the_list(monkeypatch):
     assert calls and out[0]["src"] == "web"
 
 
-def test_own_stock_search_is_on_by_default():
-    assert config.DEFAULTS["own_stock_search"] is True
+def test_all_stock_goes_to_koda_by_default():
+    # Tariq 2026-12-21: all stock requests go to Koda (was True 12-12); every picture beat is asked of her
+    assert config.DEFAULTS["own_stock_search"] is False and config.DEFAULTS["koda_stock_first"] is True
 
 
 def test_voice_reads_with_10_steps(monkeypatch):
