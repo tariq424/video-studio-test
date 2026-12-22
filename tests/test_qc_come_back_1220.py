@@ -74,13 +74,24 @@ def test_query_drift():
     assert not conveyor.query_drifted("", "anything")
 
 
-def test_koda_clip_spot_check_refuses_totally_wrong(tmp_path, monkeypatch):
+def test_koda_clip_is_used_as_delivered_no_gate_of_ours(tmp_path, monkeypatch):
+    """Tariq 2026-12-22: stock is an abstract rung - her delivered clip is never re-judged (no spot-check, no frozen check)."""
     src = tmp_path / "k.mp4"; src.write_bytes(b"\0" * 20000)
     monkeypatch.setattr(sx, "ready", lambda *a, **k: (src, {"source": "Coverr", "licence": "Coverr License"}))
-    monkeypatch.setattr(conveyor, "still_clip", lambda cfg, p: "")
-    monkeypatch.setattr(conveyor, "_mid_frame", lambda clip, dest: dest)
-    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (False, "fit 0/3, needs 1 (trees and sky)"))
+    monkeypatch.setattr(conveyor, "still_clip", lambda cfg, p: (_ for _ in ()).throw(AssertionError("no frozen check")))
+    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no vision check")))
+    monkeypatch.setattr(sx, "may_modify", lambda lic: True)
+    monkeypatch.setattr(conveyor, "adapt_clip", lambda src, secs, out, log=print: (out, "cropped"))
     c = {"cfg": {"koda_spot_check": True}, "job": tmp_path, "bid": "s0_0", "log": lambda *_: None, "tmp": tmp_path, "vo": "the council voted",
          "shot": "council chamber", "deadline": time.time() + 60, "out": tmp_path / "o.mp4", "secs": 6.0}
     out, why = conveyor._r_koda(c)
-    assert out is None and "spot-check" in why
+    assert out == c["out"] and "Koda clip" in why
+
+
+def test_koda_failure_falls_to_next_rung(tmp_path, monkeypatch):
+    src = tmp_path / "k.mp4"; src.write_bytes(b"\0" * 20000)
+    monkeypatch.setattr(sx, "ready", lambda *a, **k: (src, {"source": "Coverr", "verdict": "REJECT", "reason": "watermark"}))
+    c = {"cfg": {}, "job": tmp_path, "bid": "s0_0", "log": lambda *_: None, "tmp": tmp_path, "vo": "v", "shot": "s",
+         "deadline": time.time() + 60, "out": tmp_path / "o.mp4", "secs": 6.0}
+    out, why = conveyor._r_koda(c)
+    assert out is None and "failure" in why

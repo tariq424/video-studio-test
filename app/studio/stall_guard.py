@@ -98,6 +98,21 @@ def check(job_dir, state, cfg, offset, stage_since, now=None):
     return None
 
 
+def post_overrun(state, cfg, stage_since, now):
+    """Tariq 2026-12-22: after assembly the only deadlock is no progress. A post-assembly stage (post:<name>) that runs far past
+    its own budget is hung inside a call that never checks it - the job must not sit 'running': -> reason, else None."""
+    stg = str(state.get("stage") or "")
+    if not stg.startswith("post:"): return None
+    from .pipeline import POST_STAGES
+    budget = {k: b for k, _, b in POST_STAGES}.get(stg[5:])
+    if budget is None: return None
+    budget = float((cfg.get("post_stage_timeouts") or {}).get(stg[5:], budget))
+    limit = budget + float(cfg.get("post_overrun_grace_s", 600))
+    if now - stage_since > limit:
+        return f"hung after assembly: '{stg}' has run {(now - stage_since) / 60:.0f} min, past its {budget / 60:.0f} min budget + grace"
+    return None
+
+
 def report(job_dir, state, reason):
     """stall_report.md: what the guard saw, for debugging in downtime."""
     log = Path(job_dir) / "log.txt"
@@ -140,6 +155,13 @@ class Guard:
         now = now or time.time()
         if not cfg.get("stall_guard", True):
             return
+        for fj in list(self.flagged):   # Tariq 2026-12-22: a job the guard stopped ends FAILED with the exact reason
+            st = self.studio.job(fj).state
+            if st.get("status") in ("stopped", "paused") and st.get("stall"):
+                why = (st.get("stall") or {}).get("reason") or "stall"
+                self.studio.job(fj).save(status="error", error=f"Failed (stall guard) at '{st.get('stage')}': {why}"[:500])
+                self.studio.job(fj).log(f"FAILED: stopped by the stall guard at '{st.get('stage')}': {why}")
+                self.flagged.pop(fj, None)
         jid = self.studio.current
         if not jid:
             self.idle_tick(cfg, now)
@@ -175,7 +197,7 @@ class Guard:
                 self.studio.stop(jid)
                 self.flagged[jid] = now + 10 ** 9   # once
             return
-        reason = check(j.dir, s, cfg, w["offset"], w["since"], now)
+        reason = check(j.dir, s, cfg, w["offset"], w["since"], now) or post_overrun(s, cfg, w["since"], now)
         if not reason:
             return
         report(j.dir, s, reason)
@@ -210,10 +232,9 @@ def _idle_tick(self, cfg, now):
     if self.idle_since is None: self.idle_since = now
     if now - self.last_scan < 300: return
     self.last_scan = now
-    try:
-        if self.studio.q.qsize(): return
-    except Exception:
-        return
+    # Tariq 2026-12-22: no silent fallback for a technical error - a broken queue (W-011: no qsize()) raises to _loop, which
+    # prints it, instead of quietly skipping the idle watchdog every 5 minutes
+    if self.studio.q.qsize(): return
     idle_min = float(cfg.get("stall_idle_minutes", 15))
     if (now - self.idle_since) / 60 < idle_min: return
     for jid, why, kind in stranded(self.studio.jobs_dir(), now, idle_min, float(cfg.get("crash_resume_cooldown_min", 30))):

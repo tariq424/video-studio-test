@@ -952,10 +952,9 @@ def check_helper(cfg, jobs_dir, log=print, every=600, rewake=3600):
 def watch(studio, cfg_load, jobs_dir_fn, every=60):
     """Server thread: poll every `every` s while Studio is idle (no job running or queued)."""
     def idle():
-        try:
-            if getattr(studio, "current", None) or studio.q.qsize(): return False
-            return not any(s.get("status") in ("running", "queued") for s in studio.list())
-        except Exception: return False
+        # Tariq 2026-12-22: no silent fallback - a broken queue raises to loop(), which prints it (was: quietly "busy" forever)
+        if getattr(studio, "current", None) or studio.q.qsize(): return False
+        return not any(s.get("status") in ("running", "queued") for s in studio.list())
     def loop():
         while True:
             try:

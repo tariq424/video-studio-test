@@ -892,19 +892,11 @@ def _r_koda(c):
     # Phase A 2026-12-19 (owner): Koda searches, judges and overrides - her delivered clip is used on HER verdict. Our own
     # vision judge no longer rejects it (job 20261219_131139 s0_2: a Coverr clip Koda delivered was thrown away here and
     # the beat fell to a generic man). Only her explicit REJECT, or a technically broken (frozen) clip, is refused.
+    # Tariq 2026-12-22 (directive): stock is an ABSTRACT rung - a delivered result is a valid asset, used as delivered. No
+    # re-judging and no QC gate of ours (frozen-clip check, spot-check, frame check, video QC all removed for it). Only her own
+    # answer decides: a REJECT / failure from her is a failure, and the beat falls to the next rung.
     kv = str(res.get("verdict") or "").strip().upper()
-    if kv == "REJECT": return None, f"Koda rejected her own clip: {str(res.get('reason') or '')[:100]}"
-    still = still_clip(c["cfg"], src)
-    if still: return None, f"Koda clip rejected: {still}"
-    if c["cfg"].get("koda_spot_check", False):
-        # Tariq 2026-12-20: a lenient spot-check of her clip - only a TOTALLY wrong subject (nothing of the line) or a watermark
-        # (Coverr+ etc.) is refused; a near miss stays hers to judge
-        try:
-            ok, why = check(c["cfg"], _mid_frame(src, c["tmp"] / "koda_spot.jpg"), c["vo"], c["shot"], c["deadline"], False, c["log"],
-                            need=1, meta=c.setdefault("meta", {}))
-        except Exception as e:
-            ok, why = True, f"spot-check unavailable ({str(e)[:60]})"
-        if not ok: return None, f"Koda clip refused by the spot-check (totally wrong or watermarked): {why}"
+    if kv == "REJECT": return None, f"Koda reported a failure for this clip: {str(res.get('reason') or '')[:100]}"
     if not made and not stock_exchange.may_modify(res.get("licence")):   # made media is ours to fit
         out = stock_exchange._framed(src, c["out"], W, H, c["secs"])
         if not out: return None, "Koda clip could not be framed"
@@ -1652,7 +1644,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     tries = []; snippet = None; rest = float(secs)
     qc_retry_armed = False
     parked = None
-    for rung in _walk_order(cfg, pool_row, job, bid, planned):
+    for rung in ([v["canary_rung"]] if v.get("canary_rung") in RUNGS else _walk_order(cfg, pool_row, job, bid, planned)):   # canary (12-22)
         if stop(): raise RuntimeError("cancelled")
         if parked and rung not in REAL_WHILE_PENDING:   # parked for Koda: no generated / stand-in fallback fires meanwhile
             tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": f"held: waiting for Koda ({parked})", "skipped": True}); continue
@@ -1720,7 +1712,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         if res and (c.get("planned") or {}).get("use") == "reconstruct" and c.get("ai") and not c.get("onscreen_label"):
             c["onscreen_label"] = "AI RECONSTRUCTION"   # a conjured / drawn picture of the real event is labelled on screen
         qc_dropped = False
-        if res and res != "source" and rung != "source" and cfg.get("frame_check_on", True):
+        koda_asset = rung == "koda" or (rung == "stock" and c.get("via_koda"))   # abstract stock rung: no gate of ours (12-22)
+        if res and res != "source" and rung != "source" and not koda_asset and cfg.get("frame_check_on", True):
             bad = frame_problem(res, rung, tmp)
             if bad:
                 tries[-1].update(ok=False, why=f"{bad} - next rung"); log(f"  {bid}: {rung}: {bad}; next rung"); res = None
@@ -1731,7 +1724,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
             except Exception as e:
                 log(f"  {bid}: snippet not joined ({str(e)[:80]}); our own picture alone")
                 legal["used"] -= snippet["secs"]
-        if res and str(res).endswith(".mp4"):
+        if res and str(res).endswith(".mp4") and not koda_asset:
             from . import video_qc
             if video_qc.enforce_on(cfg):
                 ch = flow_ready_first(chain(cfg, pool_row), job, bid, cfg)
