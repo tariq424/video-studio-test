@@ -150,9 +150,93 @@ def _unlock(fh):
         pass
 
 
-def acquire(desc="gpu", timeout=None, poll=0.5, on_wait=None):
+# ---- W-010 pipeline scheduler: the GPU want board (SCHEDULER_DESIGN.md). A process waiting for the GPU posts its priority
+# (0 = urgent .. 3 = maintenance) in gpu.lock.wants.json; a holder checks higher_want_elsewhere() at its safe points and
+# yields, and acquire(prio=...) leaves a free lock to a live, strictly more urgent waiter. Calls without prio are unchanged.
+WANT_TTL_S = 120.0
+WANT_REFRESH_S = 10.0
+
+
+def wants_path():
+    p = lock_path(); return p.with_name(p.name + ".wants.json")
+
+
+def _me(owner=None):
+    return str(owner) if owner is not None else str(os.getpid())
+
+
+def _pid_alive(pid):
+    try:
+        import psutil
+        return psutil.pid_exists(int(pid))
+    except ImportError:
+        pass
+    except (TypeError, ValueError):
+        return False
+    try:
+        if os.name == "nt":
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))   # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h: return False
+            ctypes.windll.kernel32.CloseHandle(h); return True
+        os.kill(int(pid), 0); return True
+    except (OSError, ValueError):
+        return False
+
+
+_wlk = threading.Lock()
+
+
+def _read_wants():
+    try: return json.loads(wants_path().read_text(encoding="utf-8")) or {}
+    except Exception: return {}
+
+
+def _write_wants(d):
+    p = wants_path(); p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
+    for _ in range(40):
+        try: os.replace(tmp, p); return
+        except PermissionError: time.sleep(0.05)
+    try: tmp.unlink()
+    except OSError: pass
+
+
+def post_want(prio, desc="", owner=None):
+    """Say this process (owner: 'pid' or 'pid:tag') waits for the GPU at priority prio. Re-posting refreshes it."""
+    me = _me(owner); head = me.split(":")[0]
+    with _wlk:
+        d = _read_wants()
+        d[me] = {"pid": int(head) if head.isdigit() else os.getpid(), "prio": int(prio), "desc": desc, "t": time.time()}
+        _write_wants(d)
+
+
+def clear_want(owner=None):
+    with _wlk:
+        d = _read_wants()
+        if d.pop(_me(owner), None) is not None: _write_wants(d)
+
+
+def wants(ttl=None):
+    """Live wants: {owner: {pid, prio, desc, t}} without dead processes or entries older than ttl (WANT_TTL_S)."""
+    ttl = WANT_TTL_S if ttl is None else ttl; now = time.time()
+    return {o: w for o, w in _read_wants().items()
+            if isinstance(w, dict) and now - float(w.get("t") or 0) <= ttl and _pid_alive(w.get("pid"))}
+
+
+def higher_want_elsewhere(prio, owner=None):
+    """The most urgent live want from ANOTHER owner with a strictly higher priority (lower number) than prio, else None."""
+    me = _me(owner)
+    best = min((dict(w, owner=o) for o, w in wants().items() if o != me and int(w.get("prio", 9)) < int(prio)),
+               key=lambda w: w["prio"], default=None)
+    return best
+
+
+def acquire(desc="gpu", timeout=None, poll=0.5, on_wait=None, prio=None, owner=None):
     """Take the GPU. Blocks (polling) until free, or returns False after `timeout` seconds.
-    on_wait(holder_meta) is called once when we first have to wait (for 'Waiting: GPU busy' messages)."""
+    on_wait(holder_meta) is called once when we first have to wait (for 'Waiting: GPU busy' messages).
+    prio (W-010 scheduler, optional): post this wait on the want board, and leave a free lock to a more urgent waiter."""
     global _fh, _owner, _depth, _desc, _since
     if _borrowed(): return True
     y = _YIELD.get()
@@ -165,19 +249,31 @@ def acquire(desc="gpu", timeout=None, poll=0.5, on_wait=None):
     try:
         if _owner == threading.get_ident():
             _depth += 1; return True
-        fh = _open(); told = False
-        while not _try_lock(fh):
-            if not told and on_wait:
-                try: on_wait(_read_meta())
+        fh = _open(); told = False; posted = 0.0
+
+        def _deferred():   # a more urgent process waits: a free lock is left to it
+            return prio is not None and higher_want_elsewhere(prio, owner) is not None
+
+        try:
+            while _deferred() or not _try_lock(fh):
+                if prio is not None and time.time() - posted > WANT_REFRESH_S:   # re-posting also heals a write lost to a racing process
+                    try: post_want(prio, desc, owner); posted = time.time()
+                    except Exception: pass
+                if not told and on_wait:
+                    try: on_wait(_read_meta())
+                    except Exception: pass
+                    told = True
+                if timeout is not None and time.time() - t0 >= timeout:
+                    fh.close(); _rl.release()
+                    if y is not None and _GAVE.get() is not None: _GAVE.get().append(desc)
+                    return False
+                time.sleep(poll)
+        finally:
+            if posted:
+                try: clear_want(owner)
                 except Exception: pass
-                told = True
-            if timeout is not None and time.time() - t0 >= timeout:
-                fh.close(); _rl.release()
-                if y is not None and _GAVE.get() is not None: _GAVE.get().append(desc)
-                return False
-            time.sleep(poll)
         _fh, _owner, _depth, _desc, _since = fh, threading.get_ident(), 1, desc, time.time()
-        _write_meta({"pid": os.getpid(), "desc": desc, "t": _since})
+        _write_meta({"pid": os.getpid(), "desc": desc, "t": _since, **({"prio": int(prio)} if prio is not None else {})})
         return True
     except Exception:
         _rl.release(); raise

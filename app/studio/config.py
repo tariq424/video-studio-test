@@ -205,6 +205,9 @@ DEFAULTS = {
     "koda_stock_first": True,   # Tariq 2026-12-21: every picture beat goes to Koda, not only what our own stock search left empty
     "koda_chase_not_found": True,   # Tariq 2026-12-21: Koda's not_found stock answer -> one follow-up ask for finished media
     "koda_pend_on": True, "koda_pend_hard_cap_min": 90, "koda_pend_poll_secs": 30,   # Tariq 2026-12-20: pend and come back for Koda
+    # W-010 pipeline scheduler (SCHEDULER_DESIGN.md): priority classes, preemption at stage boundaries through the GPU want
+    # board, EDF on soft deadlines. Off until the owner turns it on after a supervised run.
+    "scheduler_on": False,
     "reconstruct_on": True, "koda_reconstruct_on": True, "koda_reconstruct_max": 6, "label_ai_people": True,
     "music_hook_strong": True, "music_sting_secs": 1.2,   # Tariq 2026-12-20: drum/brass hook cue; full-level sting before ducking
     "music_hook_db": -4, "music_bed_db": -6, "music_long": True,   # level in the pauses, dB under the narration; dips ~10 dB under speech

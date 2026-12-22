@@ -286,13 +286,25 @@ class _StudioQueue:
     def put(self, jid):
         with self._lk:
             self._seq += 1
-            self._q.put((self._studio._prio(jid), self._seq, jid))
+            dl = getattr(self._studio, "_deadline", None)
+            self._q.put((self._studio._prio(jid), dl(jid) if dl else float("inf"), self._seq, jid))
 
     def get(self):
-        return self._q.get()[2]
+        return self._q.get()[3]
+
+    def top_prio(self):
+        """The most urgent queued job's priority, else None (W-010: a running job yields to it at a stage boundary)."""
+        with self._q.mutex:
+            return self._q.queue[0][0] if self._q.queue else None
 
 
 LENGTH_TOL = 0.10   # a finished video more than 10% off the requested length is flagged (never rejected)
+
+def _sched_on(cfg=None):
+    """W-010 pipeline scheduler switch (settings scheduler_on, default off)."""
+    try: return bool((cfg if cfg is not None else config.load()).get("scheduler_on", False))
+    except Exception: return False
+
 
 def _length_check(j, out, target, what, log):
     """After a render: warn (log + job page) when the video misses the requested length by more than LENGTH_TOL."""
@@ -565,11 +577,38 @@ class Studio:
             s = self.job(jid).state
         except Exception:
             return 2
+        if _sched_on():   # W-010: the scheduler's classes (P0 Newsroom / urgent, P1 the owner's jobs, P2 background, P3 maintenance)
+            from . import scheduler
+            return scheduler.job_class(s)
         if s.get("editor_owned"):
             return 0
         if s.get("newsroom") or s.get("priority") == "newsroom":
             return 1
         return 2
+
+    def _deadline(self, jid):
+        """W-010: a job's optional soft deadline (epoch seconds; earliest first within a priority). inf when none or off."""
+        if not _sched_on(): return float("inf")
+        try: return float(self.job(jid).state.get("deadline") or "inf")
+        except Exception: return float("inf")
+
+    def _preempt_point(self, j, jid, st, gpu_held, log):
+        """W-010 safe point, before a stage: a job holding the GPU yields it to a more urgent job (queued here, or waiting in
+        another process on the GPU want board). Raises debug.Paused(kind=preempt); _run requeues the job, and the resume
+        skips every finished stage, locked beat and rendered segment."""
+        if not gpu_held: return
+        from . import scheduler
+        mine = scheduler.job_class(j.state)
+        by = None
+        top = self.q.top_prio()
+        if top is not None and top < mine:
+            by = f"a queued {scheduler.NAMES.get(top, top)} job"
+        else:
+            w = gpu_lock.higher_want_elsewhere(mine)
+            if w: by = f"{w.get('desc') or 'another process'} (P{w.get('prio')})"
+        if by:
+            raise debug.Paused({"kind": "preempt", "label": f"Preempted by {by}", "where": st, "stage": st, "by": by,
+                                "prio": mine, "t": time.time()})
 
     def _enqueue(self, jid):
         # owner 2026-12-08 ("the queue is lying"): one video at a time on the GPU, so a queued job says what it waits behind
@@ -893,6 +932,24 @@ class Studio:
     # ---- YouTube transcripts without hammering YouTube: reuse what we have, respect a cooldown after a block
     YT_COOLDOWN = 30 * 60
 
+    def _preempted(self, j, jid, info, log):
+        """W-010 context switch: the GPU is let go (the worker's finally releases it), the job goes back in the queue with its
+        place kept by priority; finished work is reused on resume."""
+        from . import scheduler
+        n = int(j.state.get("preemptions") or 0) + 1
+        j.save(status="queued", pause=None, pause_req=False, preemptions=n,
+               preempted={"stage": info.get("stage"), "by": info.get("by"), "t": info.get("t")})
+        log(f"{info['label']} before {info.get('stage')}: GPU handed over at a safe point; this job resumes from here "
+            f"automatically (finished stages, beats and segments are kept; preemption {n})")
+        try: debug.trace(j.dir, {"ev": "preempt", "by": info.get("by"), "where": info.get("stage")})
+        except Exception: pass
+        scheduler.metric_line(self.jobs_dir() / "_scheduler_metrics.jsonl",
+                              {"t": round(time.time(), 3), "ev": "preempt", "task": jid, "kind": "studio",
+                               "prio": info.get("prio"), "by": info.get("by"), "stage": info.get("stage")})
+        try: gpu_lock.release_all()
+        except Exception: pass
+        self._enqueue(jid)
+
     def _yt_block_file(self): return self.jobs_dir() / "_youtube_blocked.json"
 
     def _youtube_transcript(self, j, s, log):
@@ -993,6 +1050,8 @@ class Studio:
             else: self._stages(j, s, cfg, wg, log, stop, dbg, jid)
         except debug.Paused as p:
             info = p.info
+            if info.get("kind") == "preempt" and not j.state.get("cancel_req"):
+                self._preempted(j, jid, info, log); return
             if j.state.get("cancel_req"):   # Stop video reached its safe point
                 where = f"Beat {info['n']}" if info.get("n") else (info.get("where") or j.state.get("stage") or "")
                 j.save(status="stopped", pause=None, pause_req=False, cancel_req=False, cancelled=True)
@@ -1078,7 +1137,11 @@ class Studio:
                                 try: _conv.start(cfg, j.dir, j.plan(), log, stop)
                                 finally: gpu_lock.set_yield(None)
                         except Exception as e_: log(f"  early picture plan skipped ({str(e_)[:120]})")
-                    if gpu_lock.acquire(desc=f"job:{jid}:{st}", timeout=wait_s if light else None, on_wait=None if light else _waiting):
+                    _pr = {}
+                    if not light and _sched_on(cfg):   # W-010: post this wait on the GPU want board; a more urgent waiter goes first
+                        from . import scheduler as _sch
+                        _pr = {"prio": _sch.job_class(j.state)}
+                    if gpu_lock.acquire(desc=f"job:{jid}:{st}", timeout=wait_s if light else None, on_wait=None if light else _waiting, **_pr):
                         gpu_held = True
                     else:
                         b = gpu_lock.busy_elsewhere() or {}
@@ -1102,6 +1165,7 @@ class Studio:
                                 if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
                                 log(f"Conveyor revisit stopped ({type(e_).__name__}: {str(e_)[:200]}); those beats keep their cards")
 
+            if _sched_on(cfg): self._preempt_point(j, jid, st, gpu_held, log)
             dbg.manual(st)
             j.save(prog={"out": output_of(st), "stage": st, "n": 0, "of": 0})
             if st == "assemble":   # every picture is in: say where the rung time went and which rungs were switched off
