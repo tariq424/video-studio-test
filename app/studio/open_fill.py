@@ -179,10 +179,44 @@ def _record_credit(job, x):
         rows.append(c); f.write_text(json.dumps(rows, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
-def description_block(job):
+_HEAD = "Public-domain / Creative-Commons media:"
+
+
+def _compact(row):
+    """One credit line, shorter but still title + author + licence + where: no 'https://', no 'via Wikimedia Commons -',
+    and the '(modified: ...)' note moved to one line under the list."""
+    r = re.sub(r"\s*\(modified:[^)]*\)", "", row)
+    r = re.sub(r",?\s*via Wikimedia Commons\s*-\s*", " - ", r)
+    return re.sub(r"https?://(?:www\.)?", "", r).strip()
+
+
+def description_block(job, budget=None):
+    """The credits block for the YouTube description. budget (characters) keeps it inside YouTube's 5000-character limit
+    (job 20261221_173541: 36 credits = 7553 characters and the drop was refused twice): compact lines first, then the
+    end of the list gives way to a '+N more' line. Without a budget the full list."""
     try: rows = json.loads((Path(job) / "open_fill_credits.json").read_text(encoding="utf-8"))
     except (OSError, ValueError): return ""
-    return ("Public-domain / Creative-Commons media:\n" + "\n".join(rows)) if rows else ""
+    rows = list(dict.fromkeys(str(r).strip() for r in rows or [] if str(r).strip()))
+    if not rows: return ""
+    full = _HEAD + "\n" + "\n".join(rows)
+    if budget is None or len(full) <= budget: return full
+    note = " ".join(x for x in (
+        "All via Wikimedia Commons." if all("Wikimedia Commons" in r for r in rows) else "",
+        "CC BY-SA pictures were cropped/reframed to fit the frame." if any("(modified:" in r for r in rows) else "") if x)
+    small = [_compact(r) for r in rows]
+    if len("\n".join([_HEAD] + small + ([note] if note else []))) > budget:   # every credit named beats links for some
+        small = [re.sub(r"\s+-\s+\S*/\S*$", "", r) for r in small]
+    keep = []
+    for i, r in enumerate(small):
+        rest = len(small) - i - 1
+        tail = ([f"+{rest} more (list kept with the video's records)"] if rest else []) + ([note] if note else [])
+        if len("\n".join([_HEAD] + keep + [r] + tail)) > budget:
+            break
+        keep.append(r)
+    more = len(small) - len(keep)
+    out = [_HEAD] + keep + ([f"+{more} more (list kept with the video's records)"] if more else []) + ([note] if note else [])
+    txt = "\n".join(out)
+    return txt if len(txt) <= budget and keep else ""
 
 
 def splice_in(b, i, a, e, bg_new):

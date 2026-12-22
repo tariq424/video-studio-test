@@ -175,13 +175,17 @@ def _desc_sig(job_dir, kinds=("long", "short")):
     """A fingerprint of the description files THIS drop publishes (Grok 12-16: exactly those, so a rebuilt Short description
     does not reopen a failed explainer-only drop): a refused drop is tried again once they are rebuilt."""
     import hashlib
-    h = hashlib.sha1()
+    h = hashlib.sha1(DESC_RULES)   # bumped when the description rules change, so a refusal they fix is tried again
     for k in sorted(kinds):
         f = Path(job_dir) / "output" / DESC_FILES.get(k, "")
         if not f.is_file(): continue
         try: h.update(k.encode() + f.read_bytes())
         except OSError: pass
     return h.hexdigest()[:16]
+
+
+DESC_RULES = b"desc-rules-2 (credits fit the limit, 2026-12-21)"
+DESC_LIMIT = 4900   # YouTube refuses over 5000 characters; a little room for what the publisher adds
 
 
 def _draft(cfg, job, kind, channel, title, length, job_dir=None, published=()):
@@ -223,9 +227,11 @@ def _draft(cfg, job, kind, channel, title, length, job_dir=None, published=()):
     if job_dir:   # owner 2026-12-08: DVIDS media used -> its credits + the DoW disclaimer, once
         from . import dvids
         from . import open_fill
-        blk = open_fill.description_block(job_dir)
-        if blk and blk not in (d.get("description") or ""): d["description"] = ((d.get("description") or "").rstrip() + chr(10) * 2 + blk).strip()
-        d["description"] = dvids.add_to_description(d.get("description") or "", job_dir)
+        base = (d.get("description") or "").rstrip()
+        room = DESC_LIMIT - len(dvids.add_to_description(base, job_dir)) - 2   # the DoW disclaimer always fits first
+        blk = open_fill.description_block(job_dir, budget=room)
+        if blk and blk not in base: base = (base + chr(10) * 2 + blk).strip()
+        d["description"] = dvids.add_to_description(base, job_dir)
     d.update(visibility=str(cfg.get("youtube_main_visibility") or "Unlisted"), channel=channel)   # owner, 2026-11-20: Unlisted (was Private), so end screens and Related links work
     return d
 
