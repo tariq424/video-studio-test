@@ -73,7 +73,7 @@ def judge(job_dir, state, log=print):
     if out.is_file():
         bl = black_frames(out, job_dir / "canary_frames")
         add("no black frame", not bl, f"black at s {bl[:10]}" if bl else "none")
-    try: plan = json.loads((job_dir / "build" / "plan.json").read_text(encoding="utf-8"))
+    try: plan = json.loads((job_dir / "plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError): plan = {}
     try: cst = json.loads((job_dir / "build" / "conveyor" / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError): cst = {}
