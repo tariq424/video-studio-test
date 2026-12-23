@@ -258,9 +258,34 @@ def files_url(path):
     rel = Path(path).resolve().relative_to(Path(config.load()["jobs_dir"]).resolve()).as_posix()
     return f"http://127.0.0.1:{os.environ.get('PORT') or 42020}/files/{rel}"
 
-def _urlify(bg, sd):
-    """Media paths (relative to the workspace's short folder) -> http URLs served by Video Studio."""
-    base = files_url(sd) + "/"
+def _in_jobs(path):
+    from . import config
+    try: Path(path).resolve().relative_to(Path(config.load()["jobs_dir"]).resolve()); return True
+    except ValueError: return False
+
+class _DirServer:
+    """A throwaway local http server for a workspace outside the jobs folder (the rung smoke, scratch renders): Video
+    Studio's /files serves job folders only. Used as a context manager around one render."""
+    def __init__(self, root):
+        self.root = str(Path(root).resolve()); self.srv = None; self.base = None
+    def __enter__(self):
+        import functools
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+        class H(SimpleHTTPRequestHandler):
+            def end_headers(self):
+                self.send_header("Access-Control-Allow-Origin", "*"); super().end_headers()
+            def log_message(self, *a): pass
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=self.root))
+        self.srv.daemon_threads = True
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}/"
+        return self
+    def __exit__(self, *a):
+        if self.srv: self.srv.shutdown(); self.srv.server_close()
+
+def _urlify(bg, sd, base=None):
+    """Media paths (relative to the workspace's short folder) -> http URLs served by Video Studio (or by `base`)."""
+    base = base or files_url(sd) + "/"
     bg = json.loads(json.dumps(bg))
     if bg.get("src"): bg["src"] = base + bg["src"]
     if bg.get("layers"): bg["layers"] = [base + x for x in bg["layers"]]
@@ -270,7 +295,14 @@ def _remotion(sd, bg, secs, out, cfg, log, frame=None, frames=None, scale=0.25, 
     from . import short
     rdir, bundle = _bundle(log); out = Path(out); out.parent.mkdir(parents=True, exist_ok=True)
     w, h = _fsize(sd)
-    pf = out.with_name(out.stem + "_props.json"); pf.write_text(json.dumps({"bg": _urlify(bg, sd), "secs": secs, "w": w, "h": h}), encoding="utf-8")
+    if not _in_jobs(sd):   # outside the jobs folder Video Studio can't serve the media: a local server does, for this render
+        with _DirServer(sd) as srv:
+            return _remotion_run(sd, bg, secs, out, cfg, log, rdir, bundle, w, h, srv.base, frame, frames, scale, crf, timeout)
+    return _remotion_run(sd, bg, secs, out, cfg, log, rdir, bundle, w, h, None, frame, frames, scale, crf, timeout)
+
+def _remotion_run(sd, bg, secs, out, cfg, log, rdir, bundle, w, h, base, frame, frames, scale, crf, timeout):
+    from . import short
+    pf = out.with_name(out.stem + "_props.json"); pf.write_text(json.dumps({"bg": _urlify(bg, sd, base), "secs": secs, "w": w, "h": h}), encoding="utf-8")
     cmd = [short._npx(), "remotion", "still" if frame is not None else "render", str(bundle), "ShotPreview", str(out), f"--props={pf}",
            f"--gl={short._gl(cfg)}", f"--scale={scale}", "--log=error"]
     cmd += [f"--frame={frame}"] if frame is not None else [f"--frames={frames[0]}-{frames[1]}", f"--crf={crf}", "--concurrency=2"]
