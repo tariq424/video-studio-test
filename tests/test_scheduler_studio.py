@@ -216,6 +216,9 @@ def test_a_newsroom_job_preempts_a_running_job_at_a_stage_boundary_and_it_resume
         assert pipeline.Job(tmp_path / "news").state["status"] == "done"
         done_at = {e["task"]: e["t"] for e in st.kernel.events if e["ev"] == "done"}
         assert done_at["news"] <= done_at["hand"]
+        # the Studio yield is counted once by the kernel (it was written past it, so /api/scheduler showed 0)
+        assert st.kernel.summary()["preemptions"] == 1
+        assert sum(e["ev"] == "preempt" for e in st.kernel.events) == 1
     finally:
         st.kernel.stop()
 

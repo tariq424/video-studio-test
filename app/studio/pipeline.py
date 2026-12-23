@@ -1102,9 +1102,10 @@ class Studio:
             f"automatically (finished stages, beats and segments are kept; preemption {n})")
         try: debug.trace(j.dir, {"ev": "preempt", "by": info.get("by"), "where": info.get("stage")})
         except Exception: pass
-        scheduler.metric_line(self.jobs_dir() / "_scheduler_metrics.jsonl",
-                              {"t": round(time.time(), 3), "ev": "preempt", "task": jid, "kind": "studio",
-                               "prio": info.get("prio"), "by": info.get("by"), "stage": info.get("stage")})
+        if getattr(self, "kernel", None) is None:   # on the kernel the preemption is recorded (and counted) by the kernel
+            scheduler.metric_line(self.jobs_dir() / "_scheduler_metrics.jsonl",
+                                  {"t": round(time.time(), 3), "ev": "preempt", "task": jid, "kind": "studio",
+                                   "prio": info.get("prio"), "by": info.get("by"), "stage": info.get("stage")})
         try: gpu_lock.release_all()
         except Exception: pass
         if getattr(self, "kernel", None) is not None: self._yielding[jid] = info.get("by") or "a more urgent job"

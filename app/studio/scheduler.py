@@ -127,6 +127,7 @@ class TaskContext:
         by = self.s.should_yield(self.t)
         if by:
             self.s._metric("preempt", self.t, by=by, checkpoint_cost_s=round(cost, 4))
+            self.t.preempt_logged = True
             raise Preempted(by)
 
     def block(self, reason, retry_after=None, ready_when=None, check_every=None, **state):
@@ -498,6 +499,9 @@ class Scheduler:
                 t.deadline_missed = True; self._metric("deadline_miss", t, late_s=round(now - t.deadline, 3), phase="finished")
             self._drop_store(t)
         elif kind == "preempted":
+            if not getattr(t, "preempt_logged", False):   # a task that yielded on its own (Studio's stage boundary) - counted here
+                self._metric("preempt", t, by=out[1])
+            t.preempt_logged = False
             t.preemptions += 1; t.state = READY; t.ready_since = now
         elif kind == "blocked":
             t.state = BLOCKED; t.blocked_reason = out[1]; t.blocked_since = now
