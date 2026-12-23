@@ -46,7 +46,7 @@ def available(cfg, route=None):
         and not (route and route in _down)
 
 
-def run(cfg, route, desc, aspect, out, log, image=None, timeout=None):
+def run(cfg, route, desc, aspect, out, log, image=None, timeout=None, env_extra=None):
     """-> {"output": Path, "note": str} or None."""
     d = data_dir(cfg)
     if not available(cfg):
@@ -61,7 +61,7 @@ def run(cfg, route, desc, aspect, out, log, image=None, timeout=None):
     # owner 2026-12-10: AI pictures of people stay within the content policy (every route)
     cmd = [sys.executable, "-m", "studio.routelib.run_route", route, "--desc", str(desc)[:1500], "--aspect", aspect, "--out", str(out)]
     if image: cmd += ["--image", str(image)]
-    env = dict(os.environ, VS_MEDIA_DATA=str(d), PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, VS_MEDIA_DATA=str(d), PYTHONIOENCODING="utf-8", **(env_extra or {}))
     try:
         from . import gpu_lock
         if gpu_lock.held_by_me(): env["VS_GPU_LOCK_HELD"] = "1"   # r11 then uses this hold instead of deadlocking on it
@@ -225,8 +225,14 @@ def blender_rung(cfg, sd, sec, key, log, aspect="16:9"):
     out = d / f"{key}.mp4"
     if media.ok(out): return out
     if (d / f"{key}.partial").exists(): return None   # already tried for this beat
-    r = run(cfg, "r11", visual_prompt(cfg, sec, log), aspect, out, log, timeout=int(cfg.get("media_routes_timeout", 900)))
-    if not r: return None
+    r = run(cfg, "r11", visual_prompt(cfg, sec, log), aspect, out, log, timeout=int(cfg.get("media_routes_timeout", 900)),
+            env_extra={"VS_BLENDER_COMPLETE_ONLY": "1"})   # a partial scene stops before its Cycles render (it is never used)
+    if not r:
+        why = last_fail.get("r11", "")
+        if "PARTIAL" in why.upper():   # stopped early for a missing model: remember it, so this beat never plans it again
+            log("  blender: partial scene (" + why.split("PARTIAL", 1)[1][:120].strip(" -") + "); next rung")
+            (d / f"{key}.partial").write_text(why, encoding="utf-8")
+        return None
     if "PARTIAL" in (r.get("note") or "").upper():
         log("  blender: partial scene (" + r["note"].split("PARTIAL", 1)[1][:120].strip(" -") + "); not used, next rung")
         (d / f"{key}.partial").write_text(r["note"], encoding="utf-8"); out.unlink(missing_ok=True)

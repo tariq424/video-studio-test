@@ -21,7 +21,7 @@ class Ladder(unittest.TestCase):
 
     def test_blender_partial_scene_is_not_used(self):
         with tempfile.TemporaryDirectory() as sd:
-            def fake_run(cfg, route, desc, aspect, out, log, image=None, timeout=None):
+            def fake_run(cfg, route, desc, aspect, out, log, image=None, timeout=None, env_extra=None):
                 _fake_clip(out); return {"output": Path(out), "note": "PARTIAL - no photoreal model for: aircraft"}
             with patch.object(mediaroutes, "available", return_value=True), patch.object(mediaroutes, "run", side_effect=fake_run), \
                     patch("studio.flow.visual_prompt", return_value="a jet"), patch("studio.media.ok", side_effect=lambda p: Path(p).exists()):

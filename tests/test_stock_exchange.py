@@ -286,7 +286,7 @@ def test_muse_gets_a_capped_count_in_small_batches(tmp_path, monkeypatch):
     assert sum(1 for a in git if a[0] == "push") == 1
 
 
-def test_a_known_persons_clip_is_never_changed_and_must_show_a_face(tmp_path, monkeypatch):
+def test_a_known_persons_clip_is_never_changed_and_is_not_re_judged(tmp_path, monkeypatch):
     from studio import grok_rung
     src = tmp_path / "s1_stock.mp4"; src.write_bytes(b"x")
     entry = {"beat": "s1", "target_path": str(src), "person": "Jimmy Carter", "unmodified": True}
@@ -300,4 +300,4 @@ def test_a_known_persons_clip_is_never_changed_and_must_show_a_face(tmp_path, mo
     from studio import media
     monkeypatch.setattr(media, "ok", lambda p, *a: True)
     ok, why = sx.verify(entry, {"schema": sx.RESULT, "status": "delivered", "target_path": str(src), "licence": "Public domain"})
-    assert not ok and "no face" in why
+    assert ok, why   # harness rule 5 (12-22): a delivered clip is used as delivered - no face re-judge of ours

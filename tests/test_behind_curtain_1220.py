@@ -133,3 +133,42 @@ def test_onscreen_label_reaches_the_timeline():
     assert 'bg["onscreen_label"] = v["onscreen_label"]' in (root / "explainer.py").read_text(encoding="utf-8")
     tsx = (root.parents[1] / "remotion" / "src" / "Background.tsx").read_text(encoding="utf-8")
     assert "OnScreenLabel" in tsx and "onscreen_label" in tsx
+
+
+def test_come_back_holds_the_job_at_most_the_wait_then_the_ladder_fills_it(monkeypatch, tmp_path):
+    """Canary 2 (12-22): the job sat 80 min in the come-back doing nothing. Harness rule 5: hold at most koda_pend_wait_min,
+    then the ladder; Koda's clip landing later is spliced by the late queue."""
+    pend = _Pend(15 * 60.0)   # out 15 min: under the 90-min cap, past the 10-min wait
+    job, cfg, plan, s, v, calls = _belt(monkeypatch, tmp_path, pend)
+    (conveyor._dir(job) / "state.json").write_text(json.dumps({"s1_0": {"rung": "pending", "revisit": "koda", "pend_rung": "koda"}}),
+                                                   encoding="utf-8")
+    monkeypatch.setattr(conveyor, "slot_secs", lambda *a, **k: {"s1_0": 6.0})
+    monkeypatch.setattr(conveyor, "legal_budget", lambda *a, **k: None)
+    from app.studio import revisit
+    monkeypatch.setattr(revisit, "plant", lambda j, **kw: None)
+    lines, sleeps = [], []
+    conveyor.come_back(cfg, job, plan, lines.append, sleep=sleeps.append)
+    st = json.loads((conveyor._dir(job) / "state.json").read_text(encoding="utf-8"))["s1_0"]
+    assert not sleeps and st["rung"] == "makers" and st["pend_timeout"]
+    assert any("PEND TIMEOUT" in l and "spliced in if it lands later" in l for l in lines)
+
+
+def test_come_back_wait_says_it_is_alive(monkeypatch, tmp_path):
+    """A bounded wait is progress: a heartbeat line every koda_pend_heartbeat_min, so no stall guard or watchdog mistakes it."""
+    clock = {"t": 1000.0}
+    class Ticking(_Pend):
+        def __call__(self, *a, **k): return None if self.landed else clock["t"] - 1000.0
+    pend = Ticking(0)
+    job, cfg, plan, s, v, calls = _belt(monkeypatch, tmp_path, pend)
+    cfg.update(koda_pend_wait_min=10, koda_pend_heartbeat_min=5)
+    (conveyor._dir(job) / "state.json").write_text(json.dumps({"s1_0": {"rung": "pending", "revisit": "koda", "pend_rung": "koda"}}),
+                                                   encoding="utf-8")
+    monkeypatch.setattr(conveyor, "slot_secs", lambda *a, **k: {"s1_0": 6.0})
+    monkeypatch.setattr(conveyor, "legal_budget", lambda *a, **k: None)
+    from app.studio import revisit
+    monkeypatch.setattr(revisit, "plant", lambda j, **kw: None)
+    lines = []
+    def sleep(x): clock["t"] += x
+    conveyor.come_back(cfg, job, plan, lines.append, sleep=sleep, now=lambda: clock["t"])
+    beats_ = [l for l in lines if "still waiting for Koda" in l]
+    assert len(beats_) >= 1 and clock["t"] - 1000.0 <= 10 * 60 + 60   # bounded by the wait, not the 90-min cap

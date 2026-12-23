@@ -1,0 +1,4 @@
+#!/bin/sh
+g="$(git rev-parse --show-toplevel)/scripts/main_guard.py"
+[ -f "$g" ] || exit 0
+exec python "$g" ref-update "$1"

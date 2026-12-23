@@ -7,6 +7,7 @@ Result status: "ok", or "partial" when subjects had no photoreal asset (the ladd
 """
 import asyncio
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -130,6 +131,10 @@ async def _build_and_render(mcp, plan, job, frames, quality, aspect, frames_dir,
         dims[o["name"]] = got["dims"]
         job["assets"]["objects"][o["name"]] = key
         log(f"Model: {o['name']} <- {a['name']} ({a['id']}), " + " x ".join(f"{v:.2f}" for v in got["dims"]) + " m")
+    if job["missing"] and os.environ.get("VS_BLENDER_COMPLETE_ONLY") == "1":
+        # Video Studio uses only a COMPLETE scene: a partial one used to render every Cycles frame (~2-3 min) and then be
+        # thrown away (rung smoke 2026-12-23). Stop here instead; the caller's next rung (STAGE) takes the beat.
+        raise Blocked("PARTIAL - no photoreal model for: " + ", ".join(job["missing"]) + " (stopped before the render)")
     if plan["hero"] not in dims:
         plan["hero"] = next(iter(dims), "")
 

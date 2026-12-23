@@ -868,6 +868,11 @@ if __name__ == "__main__":
             if n: print(f"Main channel save: {n} finished job(s) queued", flush=True)
         except Exception as e:
             print(f"Main channel save sweep skipped: {e}", flush=True)
+        try:   # harness rule 4 (Tariq 2026-12-22): the job watchdog runs as its own process (one instance)
+            from studio import watchdog_proc
+            watchdog_proc.ensure(Path(__file__).resolve().parents[1], log=lambda m: print(m, flush=True))
+        except Exception as e:
+            print(f"JOB WATCHDOG NOT STARTED ({type(e).__name__}: {e}) - stale running jobs will not be flipped", flush=True)
         try:   # owner 2026-12-10: Muse's stock results (claude-exchange) are spliced in, one beat each, only while Studio is idle
             from studio import stock_exchange
             stock_exchange.watch(studio, config.load, lambda: config.disk_path(config.load()["jobs_dir"]))

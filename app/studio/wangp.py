@@ -82,12 +82,32 @@ def owned():
     return p is not None and p.poll() is None
 
 
+def free_ram_gb():
+    try:
+        import psutil
+        return psutil.virtual_memory().available / 2**30
+    except Exception:
+        return None
+
+
+def low_memory(cfg):
+    """Why WanGP must not start now ("" = it may). Its model loads into system RAM first: with too little free the PC swaps
+    and the load crawls (rung smoke 2026-12-23: 4.9 GB free, still loading after 5 min with the GPU idle). Skipping at once
+    lets the ladder move on; the start is tried again after DOWN_SECS."""
+    need = float(cfg.get("wangp_min_free_ram_gb", 16))
+    free = free_ram_gb()
+    if need <= 0 or free is None or free >= need: return ""
+    return f"not enough free memory to load WanGP ({free:.1f} GB free, needs {need:.0f} GB; close other programs)"
+
+
 def start(cfg, log=print):
     """Launch WanGP's MCP server and wait until it answers. -> MCP URL. Raises RuntimeError."""
     with _proc["lock"]:
         if owned() and _probe(_proc["url"]): return _proc["url"]
         py = _python(cfg)
         if not installed(cfg): raise RuntimeError(f"WanGP is not running and no on-demand install was found at {wangp_dir(cfg)}")
+        low = low_memory(cfg)
+        if low: raise RuntimeError(low)
         with socket.socket() as so:
             so.bind(("127.0.0.1", 0)); port = so.getsockname()[1]
         app = wangp_dir(cfg) / "app"; env = dict(os.environ)

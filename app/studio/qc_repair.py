@@ -583,10 +583,13 @@ def _rung_wangp(ctx):
     if not ctx["vo"]: return None, None, "no narration for the span"
     from . import gpu_lock
     if gpu_lock.light_skip("WanGP still"): return None, None, gpu_lock.BUSY
-    from .wangp import WanGP
+    from .wangp import WanGP, low_memory
     from .render import _still
+    wg = WanGP(ctx["cfg"])
+    low = "" if wg.running() else low_memory(ctx["cfg"])   # an on-demand start with too little RAM swaps for minutes
+    if low: return None, None, low
     png = ctx["work"] / f"{ctx['key']}_wangp.png"
-    try: ok = _still(ctx["cfg"], WanGP(ctx["cfg"]), ctx["log"], _prompt(ctx), png, 4242, lambda: False, f"WanGP {ctx['key']}")
+    try: ok = _still(ctx["cfg"], wg, ctx["log"], _prompt(ctx), png, 4242, lambda: False, f"WanGP {ctx['key']}")
     except Exception as e: return None, None, f"WanGP unavailable ({str(e)[:80]})"
     return _img_rung(ctx, png, "WanGP still -> image-to-video") if ok and png.exists() else (None, None, "WanGP made no usable still")
 
