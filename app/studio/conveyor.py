@@ -1890,6 +1890,7 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         s, v = todo[idx]
         if stop(): raise RuntimeError("cancelled")
         if locked(job, v, state): continue
+        pause_between_beats(job, v["id"])
         if (not waited and float(cfg.get("conveyor_flow_wait_secs", 0) or 0) > 0   # owner 2026-12-16: 0 = never wait for Flow
                 and look_of(pool.get(v["id"])) == "made" and st and st.get("flow_ids") and not st["flow_done"].is_set()):
             waited = True; w0 = time.time()
@@ -2175,6 +2176,18 @@ def come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=ti
             _sch.heartbeat()
             sleep(poll)
     return len(want)
+
+
+def pause_between_beats(job, bid):
+    """2026-12-23: "Stop video" / "Pause now" take effect between beats. The conveyor only checked the hard Abort, so a stop
+    asked during the picture stage waited for EVERY beat to be walked (a 5-min video: 20+ min). Each walked beat is already
+    saved, so the resume starts at the next one. Raises debug.Paused (manual) - the pipeline ends it as stopped or paused."""
+    try: asked = bool(json.loads((Path(job) / "state.json").read_text(encoding="utf-8")).get("pause_req"))
+    except (OSError, ValueError): return
+    if asked:
+        from .debug import Paused
+        raise Paused({"kind": "manual", "label": "Paused: manual", "where": "conveyor", "beat": bid, "n": None,
+                      "t": time.strftime("%H:%M:%S")})
 
 
 def come_back_ready(cfg, job, plan):
