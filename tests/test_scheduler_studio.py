@@ -300,6 +300,20 @@ def test_off_the_old_worker_runs_and_no_kernel_is_made(tmp_path, monkeypatch):
     assert st.q.get() == "x"
 
 
+def test_a_resumed_job_reuses_its_fresh_precheck(tmp_path):
+    import os
+    from studio import precheck
+    b = tmp_path / "build"; b.mkdir()
+    rows = [{"rung": "grok", "state": "failed", "why": "login wall"}, {"rung": "meta", "state": "ready", "why": ""}]
+    (b / "precheck.json").write_text(json.dumps({"rows": rows}), encoding="utf-8")
+    logs = []
+    bad = precheck.recent(tmp_path, 1800, logs.append)
+    assert [r["rung"] for r in bad] == ["grok"] and "reused" in logs[0]
+    old = time.time() - 3600; os.utime(b / "precheck.json", (old, old))
+    assert precheck.recent(tmp_path, 1800, logs.append) is None   # stale: a full precheck runs
+    assert precheck.recent(tmp_path / "nojob", 1800, logs.append) is None
+
+
 # ---------------------------------------------------------------- conveyor come-back
 def _parked(tmp_path, monkeypatch, open_secs):
     job = tmp_path / "job"; (job / "build").mkdir(parents=True)

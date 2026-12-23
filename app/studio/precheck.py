@@ -138,6 +138,21 @@ def skips(bad):
     return out
 
 
+def recent(job_dir, max_age_s, log=print):
+    """W-010: the job's own precheck from its last run when it is younger than max_age_s -> its [failed rows], else None.
+    A job resumed after a context switch (preempted, blocked, crash retry) then skips minutes of sign-in probes."""
+    p = Path(job_dir) / "build" / "precheck.json"
+    try:
+        age = time.time() - p.stat().st_mtime
+        if age > max_age_s: return None
+        rows = json.loads(p.read_text(encoding="utf-8")).get("rows") or []
+    except (OSError, ValueError):
+        return None
+    bad = [r for r in rows if r.get("state") == "failed"]
+    log(f"== precheck == reused from {age / 60:.0f} min ago (this job's last run): {len(rows) - len(bad)} of {len(rows)} ready")
+    return bad
+
+
 def run(cfg, job_dir, log):
     """Check, write build/precheck.json, log the table. -> [failed rows] (empty = go). Only fatal() rows stop the job;
     the rest are skipped with skips() (owner 2026-12-07: never wait on a sign-in)."""

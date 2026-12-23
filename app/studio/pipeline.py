@@ -1204,7 +1204,10 @@ class Studio:
         if todo and todo[0] not in ("short_render", "assemble"):   # a re-render of a finished job needs no rung
             # owner 2026-12-06: every rung checked before the pipeline starts; a failure stops it with the fix (no silent skips)
             from . import precheck
-            bad = precheck.run(cfg, j.dir, log)
+            bad = None
+            if _sched_on(cfg):   # W-010: a resume after a context switch reuses this job's fresh precheck (it took ~4 min)
+                bad = precheck.recent(j.dir, float(cfg.get("scheduler_precheck_reuse_min", 30)) * 60, log)
+            if bad is None: bad = precheck.run(cfg, j.dir, log)
             stop_rows = [r for r in bad if precheck.fatal(r)]
             if stop_rows:   # owner 2026-12-07: only a missing script key / full disk pauses; a failed rung is skipped
                 raise debug.Paused({"kind": "precheck", "where": "precheck", "stage": todo[0],
