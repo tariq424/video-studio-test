@@ -154,6 +154,7 @@ def _unlock(fh):
 # (0 = urgent .. 3 = maintenance) in gpu.lock.wants.json; a holder checks higher_want_elsewhere() at its safe points and
 # yields, and acquire(prio=...) leaves a free lock to a live, strictly more urgent waiter. Calls without prio are unchanged.
 WANT_TTL_S = 120.0
+POLL_HOOK = None   # called on every wait poll (the scheduler's heartbeat: waiting for the GPU is not a stall)
 WANT_REFRESH_S = 10.0
 
 
@@ -263,6 +264,9 @@ def acquire(desc="gpu", timeout=None, poll=0.5, on_wait=None, prio=None, owner=N
                     try: on_wait(_read_meta())
                     except Exception: pass
                     told = True
+                if POLL_HOOK is not None:
+                    try: POLL_HOOK()
+                    except Exception: pass
                 if timeout is not None and time.time() - t0 >= timeout:
                     fh.close(); _rl.release()
                     if y is not None and _GAVE.get() is not None: _GAVE.get().append(desc)

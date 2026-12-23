@@ -1901,6 +1901,7 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
     except RuntimeError:
         raise
     except Exception as e:
+        if type(e).__name__ == "Paused": raise   # W-010: blocked on Koda - the job waits without its slot
         log(f"  conveyor come-back stopped ({type(e).__name__}: {str(e)[:150]}); parked beats keep their revisit flag")
     if chart_pictures(cfg, job, plan, state, log, stop):
         _write(sf, state)
@@ -2115,8 +2116,29 @@ def come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=ti
             if save: save(plan)
             log(f"  {v['id']}: came back - {rec.get('rung')}")
         left = nxt
-        if left: sleep(poll)
+        if left:
+            from . import scheduler as _sch
+            ctx = _sch.current()
+            if ctx is not None and cfg.get("scheduler_on") and ctx.others_ready():
+                # W-010 pend and come back: another job waits for the slot - let it run; this one is delivered when a parked
+                # beat can be collected (come_back_ready, on a timer). Collected beats are already saved.
+                from .debug import Paused
+                raise Paused({"kind": "blocked", "reason": "koda stock", "check": "koda", "check_every": poll,
+                              "stage": "conveyor", "where": "conveyor come-back",
+                              "label": f"Waiting for Koda: {len(left)} parked beat(s); the next job runs meanwhile and this one "
+                                       "resumes by itself when her media lands"})
+            _sch.heartbeat()
+            sleep(poll)
     return len(want)
+
+
+def come_back_ready(cfg, job, plan):
+    """W-010: True when the come-back has something to do - a parked beat's Koda ask closed or delivered, or past the hard
+    cap - or nothing is parked. Cheap (reads the exchange state); run on a timer for a blocked job."""
+    job = Path(job); state = _read(_dir(job) / "state.json", {})
+    want = [v for _, v in beats(plan) if (state.get(v["id"]) or {}).get("revisit") == "koda"]
+    if not want: return True
+    return any(_pend(cfg, job, v["id"], (state.get(v["id"]) or {}).get("pend_rung") or "koda") is None for v in want)
 
 
 def qc_come_back(cfg, job, plan, log=print, stop=lambda: False, save=None, sleep=time.sleep, now=time.time):

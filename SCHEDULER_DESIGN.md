@@ -72,10 +72,31 @@ Factory joins the protocol by posting P2 wants and checking `higher_want_elsewhe
 * `pipeline.py` hooks: class/deadline queue order, preemption at stage boundaries and the `preempt` context switch.
   All of them run only when `scheduler_on` is true.
 
+**Part 2 (2026-12-23): Studio runs on the kernel** when `scheduler_on` is true:
+* `Studio._make_kernel()` replaces the worker thread. Each job is a kernel task in the exclusive `job` slot (one video at a
+  time, as before), with its class, soft deadline and aging. The old per-job body is `_run_one()`, shared by both paths,
+  so crash snapshots and the 3-try crash retry are unchanged.
+* Preemption: a more urgent job waiting for the slot makes the running job yield before its next stage, even outside a
+  GPU stage. The preempted job goes back to READY and resumes with nothing redone.
+* Pend and come back: the conveyor's Koda come-back raises `Paused(kind=blocked)` when another job waits. The job is
+  saved as `status: blocked` (reason, since) and gives up the slot. A timer checks `conveyor.come_back_ready()` every
+  `koda_pend_poll_secs` and makes it ready when a parked beat can be collected. Stop video / Abort / Resume reach a
+  blocked job. With nothing else waiting, it still waits in place, as before.
+* Watchdog: every job log line, and every GPU-lock wait poll, is a heartbeat. With no line for `scheduler_stale_min`
+  (90), the job is STALLED: the log tail goes to `scheduler_stall.txt` and the job stops at its next safe point (a hard
+  stop after `stall_kill_minutes`, aimed only at that run). Only after that run has ended does the kernel retry it once
+  from where it stopped. A second stall marks it failed, with a revisit flag (`stall_twice`).
+* VRAM admission: a GPU stage waits up to `scheduler_vram_wait_s` (120) for `scheduler_vram_min_gb` (6) of free VRAM,
+  then goes on anyway.
+* API: `GET /api/scheduler` (tasks, metrics summary, GPU lock, want board); `POST /api/jobs/<id>/priority`
+  `{priority: urgent|normal|background|maintenance, deadline_min}`. The job page shows "Waiting for koda stock — other
+  jobs run meanwhile".
+* A copy from this branch runs on port 42050 with `G:\claude_work\start-studio-sched.ps1`. Its settings.json sandboxes
+  everything outward: its own jobs dir, no YouTube drop, no Koda asks.
+
 **Not ready / not done:**
-* The Studio worker is not yet run *by* the kernel: today Studio gets classes, EDF, cross-process preemption and the
-  metrics line, but not aging, the heartbeat watchdog or VRAM admission (those live in the kernel; `stall_guard` stays the
-  Studio watchdog). The next step is to move `_worker` onto `Scheduler` with each stage as a resumable task.
+* `stall_guard` is not started for the scheduler copy, because it runs only on live 42020. On 42020 with the scheduler on,
+  both would watch: stall_guard catches spinning (the same failure over and over), the kernel catches silence.
 * The Factory does not read or post on the want board yet (its `interlock.py` is its own copy). Until then a Studio job
   can never preempt a Factory render; it only gets the GPU first when both are waiting.
 * The want board's read-modify-write is guarded within one process only. A write lost to a racing process heals on the

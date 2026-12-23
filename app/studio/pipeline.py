@@ -300,6 +300,9 @@ class _StudioQueue:
 
 LENGTH_TOL = 0.10   # a finished video more than 10% off the requested length is flagged (never rejected)
 
+_HEARTBEAT = {}   # W-010: job folder name -> the running scheduler task's heartbeat
+
+
 def _sched_on(cfg=None):
     """W-010 pipeline scheduler switch (settings scheduler_on, default off)."""
     try: return bool((cfg if cfg is not None else config.load()).get("scheduler_on", False))
@@ -463,6 +466,10 @@ class Job:
     def log(self, msg):
         line = f"[{datetime.datetime.now():%H:%M:%S}] {msg}"
         with open(self.dir / "log.txt", "a", encoding="utf-8") as f: f.write(line + "\n")
+        hb = _HEARTBEAT.get(self.dir.name)   # W-010: a log line is a heartbeat for the scheduler's watchdog
+        if hb is not None:
+            try: hb()
+            except Exception: pass
     def plan(self):
         p = self.dir / "plan.json"; return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
     def save_plan(self, plan): (self.dir / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
@@ -529,12 +536,16 @@ class Studio:
             for d in self.jobs_dir().iterdir():
                 if d.is_dir() and (d / "state.json").exists():
                     j = Job(d)
-                    if j.state.get("status") in ("running", "queued"):
+                    if j.state.get("status") in ("running", "queued", "blocked"):
                         j.save(status="stopped"); j.log("Interrupted (the app or PC restarted). Press Resume to continue; finished work is kept.")
         except Exception: pass
         threading.Thread(target=self._editor_wait_watcher, daemon=True).start()
         threading.Thread(target=self._slow_job_watcher, daemon=True).start()
-        threading.Thread(target=self._worker, daemon=True).start()
+        self.kernel = None; self._yielding = {}
+        if _sched_on():   # W-010: jobs run on the scheduler (classes, deadlines, aging, watchdog, pend and come back)
+            self.kernel = self._make_kernel()
+        else:
+            threading.Thread(target=self._worker, daemon=True).start()
         from . import llm as _llm
         _llm.on_out_of_credit = self._out_of_credit
         if self.live:   # owner, 2026-11-25: a spinning or hung job is stopped with a written cause, the queue moves on
@@ -596,12 +607,16 @@ class Studio:
         """W-010 safe point, before a stage: a job holding the GPU yields it to a more urgent job (queued here, or waiting in
         another process on the GPU want board). Raises debug.Paused(kind=preempt); _run requeues the job, and the resume
         skips every finished stage, locked beat and rendered segment."""
-        if not gpu_held: return
         from . import scheduler
         mine = scheduler.job_class(j.state)
         by = None
-        top = self.q.top_prio()
-        if top is not None and top < mine:
+        ctx = scheduler.current() if getattr(self, "kernel", None) is not None else None
+        if ctx is not None:
+            by = ctx.should_yield()   # a more urgent job waits for the job slot: yield even outside a GPU stage
+        if not by and not gpu_held: return
+        top = self.q.top_prio() if not by else None
+        if by: pass
+        elif top is not None and top < mine:
             by = f"a queued {scheduler.NAMES.get(top, top)} job"
         else:
             w = gpu_lock.higher_want_elsewhere(mine)
@@ -621,7 +636,8 @@ class Studio:
                        + " (one video at a time on the GPU)")
                 self.job(jid).save(queued_behind=cur, queue_note=msg); self.job(jid).log(msg)
         except Exception: pass
-        self.q.put(jid)
+        if getattr(self, "kernel", None) is not None: self._submit(jid)
+        else: self.q.put(jid)
 
     def _refuse_live_jobs_dir(self):
         live_settings = Path(r"F:\code\video-studio-test\settings.json")
@@ -859,6 +875,7 @@ class Studio:
         j = self.job(jid)
         if j.state.get("status") in ("running", "queued"): self.stop(jid); return
         j.save(status="stopped", pause=None, pause_req=False); j.log("Aborted"); debug.trace(j.dir, {"ev": "abort"}); debug.render_md(j.dir)
+        if getattr(self, "kernel", None) is not None: self.kernel.cancel(jid, "Abort")
     def stop(self, jid): self.cancel.add(jid); self.job(jid).log("Stop requested")   # hard stop (Abort): interrupts WanGP / Remotion
 
     def _out_of_credit(self, msg):
@@ -877,14 +894,106 @@ class Studio:
         if st == "running":
             j.save(pause_req=True, cancel_req=True); j.log("Stop video: stopping at the next safe point (never inside a render or a generation)")
             return "stopping"
-        if st in ("queued", "paused", "awaiting_visuals", "awaiting_review"):
+        if st in ("queued", "paused", "awaiting_visuals", "awaiting_review", "blocked"):
             j.save(status="stopped", pause=None, pause_req=False, cancel_req=False, cancelled=True); j.log("Cancelled (Stop video). Resume continues from here.")
+            if getattr(self, "kernel", None) is not None: self.kernel.cancel(jid, "Stop video")
             return "stopped"
         return st or "unknown"
 
     def _worker(self):
         while True:
             jid = self.q.get()
+            self._run_one(jid)
+
+    # ---- W-010: the scheduler runs the jobs (settings scheduler_on) ------------------------------------------------------
+    def _make_kernel(self):
+        from . import scheduler
+        cfg = config.load()
+        k = scheduler.Scheduler(
+            owner=f"{os.getpid()}:studio", clock=time.time,
+            aging_step_s=float(cfg.get("scheduler_aging_min", 10)) * 60,
+            stale_s=float(cfg.get("scheduler_stale_min", cfg.get("stall_quiet_minutes", 90))) * 60,
+            metrics_path=self.jobs_dir() / "_scheduler_metrics.jsonl",
+            log_tail=self._log_tail, on_stall=self._on_stall, on_report=self._on_stall_report, stall_wait_exit=True)
+        gpu_lock.POLL_HOOK = scheduler.heartbeat   # waiting for the GPU is alive, not stalled
+        return k
+
+    def _submit(self, jid):
+        from . import scheduler
+        s = self.job(jid).state
+        if s.get("status") not in ("queued", "blocked", None):   # a late timer (crash retry) for a job that has moved on
+            self.job(jid).log(f"Scheduler: not queued again - the job is already {s.get('status')}"); return
+        try: dl = float(s.get("deadline")) if s.get("deadline") else None
+        except (TypeError, ValueError): dl = None
+        self.kernel.submit(scheduler.Task(self._job_fn(jid), id=jid, prio=scheduler.job_class(s), deadline=dl, kind="studio",
+                                          desc=f"job {jid}", slot="job"), resume=False)
+
+    def _job_fn(self, jid):
+        def fn(ctx):
+            from . import scheduler
+            j = self.job(jid); t = ctx.t
+            if t.retries and not t.checkpoint.get("retried"):   # the watchdog's one retry, from where it stopped
+                t.checkpoint["retried"] = True
+                self.cancel.discard(jid)
+                j.save(status="queued", error="", pause=None, pause_req=False, cancel_req=False, cancelled=False)
+                j.log("WATCHDOG: retrying once from where it stopped (finished stages, beats and segments are kept)")
+            if j.state.get("status") == "blocked": j.save(status="queued", blocked=None)
+            def hb():
+                try: ctx.heartbeat()
+                except scheduler.Stalled: pass
+            _HEARTBEAT[j.dir.name] = hb
+            try: self._run_one(jid)
+            finally: _HEARTBEAT.pop(j.dir.name, None)
+            st = self.job(jid).state
+            by = self._yielding.pop(jid, None)
+            if by and st.get("status") == "queued": raise scheduler.Preempted(by)
+            if st.get("status") == "blocked":
+                b = st.get("blocked") or {}
+                ctx.block(b.get("reason") or "waiting", ready_when=self._ready_check(jid, b),
+                          check_every=float(b.get("check_every") or 30))
+            return st.get("status")
+        return fn
+
+    def _ready_check(self, jid, b):
+        """-> a cheap check of what a blocked job waits for (run on a timer)."""
+        if b.get("check") == "koda":
+            j = self.job(jid)
+            def ready():
+                from . import conveyor
+                return conveyor.come_back_ready(config.load(), j.dir, j.plan() or {})
+            return ready
+        return None   # unknown wait: delivered after check_every
+
+    def _log_tail(self, t):
+        try:
+            with open(self.jobs_dir() / t.id / "log.txt", "rb") as f:
+                f.seek(0, 2); f.seek(max(0, f.tell() - 2000)); return f.read().decode("utf-8", "replace")
+        except OSError: return ""
+
+    def _on_stall(self, t):
+        """Watchdog: no log line for scheduler_stale_min. The tail is kept, the job stops at its next safe point (hard stop
+        after stall_kill_minutes), and the scheduler retries it once from there when that run has ended."""
+        jid = t.id; j = self.job(jid)
+        try: (j.dir / "scheduler_stall.txt").write_text(getattr(t, "stall_tail", ""), encoding="utf-8")
+        except OSError: pass
+        j.log(f"WATCHDOG: no progress for {getattr(t, 'stall_quiet', 0) / 60:.0f} min; log tail kept in scheduler_stall.txt. "
+              "Stopping at the next safe point, then one retry from where it stopped")
+        self.cancel_job(jid)
+        kill = float(config.load().get("stall_kill_minutes", 10)) * 60
+        def hard(run=t.runs):   # only the stalled run, never the retry that follows it
+            if self.current == jid and t.state == "stalled" and t.runs == run: self.stop(jid)
+        threading.Timer(kill, hard).start()
+
+    def _on_stall_report(self, t, text):
+        j = self.job(t.id)
+        j.save(status="error", error="Stalled twice (watchdog); see scheduler_stall.txt")
+        j.log("WATCHDOG: stalled again after its retry; kept as failed for the fix. Resume continues from here")
+        try:
+            from . import revisit
+            revisit.plant(j.dir, stage=j.state.get("stage") or "", rung="watchdog", failure_class="stall_twice", reason=text[:300])
+        except Exception: pass
+
+    def _run_one(self, jid):
             try: self._run(jid)
             except Exception as e:
                 j = self.job(jid); tb = traceback.format_exc(); j.log("ERROR: " + str(e)); j.log(tb[-1500:])
@@ -948,7 +1057,8 @@ class Studio:
                                "prio": info.get("prio"), "by": info.get("by"), "stage": info.get("stage")})
         try: gpu_lock.release_all()
         except Exception: pass
-        self._enqueue(jid)
+        if getattr(self, "kernel", None) is not None: self._yielding[jid] = info.get("by") or "a more urgent job"
+        else: self._enqueue(jid)
 
     def _yt_block_file(self): return self.jobs_dir() / "_youtube_blocked.json"
 
@@ -1052,6 +1162,14 @@ class Studio:
             info = p.info
             if info.get("kind") == "preempt" and not j.state.get("cancel_req"):
                 self._preempted(j, jid, info, log); return
+            if info.get("kind") == "blocked" and not j.state.get("cancel_req"):   # W-010: wait without holding the job slot
+                j.save(status="blocked", pause=None, pause_req=False,
+                       blocked={"reason": info.get("reason") or "waiting", "since": time.time(), "check": info.get("check"),
+                                "check_every": info.get("check_every"), "stage": info.get("stage")})
+                log(info.get("label") or "Blocked"); debug.trace(j.dir, {"ev": "blocked", "reason": info.get("reason")})
+                try: gpu_lock.release_all()
+                except Exception: pass
+                return
             if j.state.get("cancel_req"):   # Stop video reached its safe point
                 where = f"Beat {info['n']}" if info.get("n") else (info.get("where") or j.state.get("stage") or "")
                 j.save(status="stopped", pause=None, pause_req=False, cancel_req=False, cancelled=True)
@@ -1141,6 +1259,7 @@ class Studio:
                     if not light and _sched_on(cfg):   # W-010: post this wait on the GPU want board; a more urgent waiter goes first
                         from . import scheduler as _sch
                         _pr = {"prio": _sch.job_class(j.state)}
+                        _sch.vram_admit(float(cfg.get("scheduler_vram_min_gb", 6)), float(cfg.get("scheduler_vram_wait_s", 120)), log)
                     if gpu_lock.acquire(desc=f"job:{jid}:{st}", timeout=wait_s if light else None, on_wait=None if light else _waiting, **_pr):
                         gpu_held = True
                     else:

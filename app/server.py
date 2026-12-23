@@ -103,6 +103,34 @@ def status():
 @app.get("/api/jobs")
 def jobs(): return jsonify(studio.list())
 
+@app.get("/api/scheduler")
+def scheduler_state():
+    """W-010: the pipeline scheduler - its tasks (state, class, blocked reason), metrics summary, the GPU and its want board."""
+    from studio import gpu_lock
+    k = getattr(studio, "kernel", None)
+    return jsonify(on=k is not None, tasks=k.views() if k else [], summary=k.summary() if k else {},
+                   gpu=gpu_lock.status(), wants=gpu_lock.wants())
+
+@app.post("/api/jobs/<jid>/priority")
+def job_priority(jid):
+    """W-010: set a job's class (urgent | normal | background | maintenance) and optional soft deadline (minutes from now)."""
+    import time as _t
+    b = request.get_json(silent=True) or {}
+    j = studio.job(jid)
+    if not (j.dir / "state.json").exists(): return jsonify(ok=False, msg="no such job"), 404
+    kw = {}
+    if b.get("priority") in ("urgent", "normal", "background", "maintenance"): kw["priority"] = b["priority"]
+    if b.get("deadline_min") not in (None, ""):
+        kw["deadline"] = _t.time() + float(b["deadline_min"]) * 60 if float(b["deadline_min"]) > 0 else None
+    j.save(**kw)
+    k = getattr(studio, "kernel", None)
+    if k is not None and jid in k.tasks:   # a waiting job takes its new place at once (a blocked one stays blocked)
+        from studio import scheduler as _sch
+        with k._cv:
+            k.tasks[jid].prio = _sch.job_class(j.state); k.tasks[jid].deadline = j.state.get("deadline")
+        k.kick()
+    return jsonify(ok=True, state={k: j.state.get(k) for k in ("priority", "deadline", "status")})
+
 @app.post("/api/jobs")
 def create():
     from studio.sources import kind_of

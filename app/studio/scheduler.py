@@ -16,7 +16,7 @@ A small kernel on top of the shared GPU semaphore (gpu_lock):
 Task functions take a TaskContext and must resume from ctx.checkpoint (the same contract as the pipeline's stages:
 finished work is recorded and skipped on the next run).
 """
-import itertools, json, math, os, threading, time, traceback
+import contextvars, itertools, json, math, os, threading, time, traceback
 from collections import Counter
 from pathlib import Path
 
@@ -30,8 +30,9 @@ class Preempted(Exception):
 
 
 class Blocked(Exception):
-    def __init__(self, reason):
+    def __init__(self, reason, retry_after=None, ready_when=None, check_every=None):
         super().__init__(reason); self.reason = reason
+        self.retry_after, self.ready_when, self.check_every = retry_after, ready_when, check_every
 
 
 class Stalled(Exception):
@@ -49,13 +50,31 @@ def job_class(state):
     return P1
 
 
+_CUR = contextvars.ContextVar("sched_task", default=None)
+
+
+def current():
+    """The TaskContext of the task running in this thread, else None (code deep in a stage asks it for heartbeat / block)."""
+    return _CUR.get()
+
+
+def heartbeat():
+    """Heartbeat for the task running in this thread (no-op outside a scheduled task)."""
+    c = _CUR.get()
+    if c is not None:
+        try: c.heartbeat()
+        except Stalled: pass
+
+
 class Task:
     _ids = itertools.count(1)
 
-    def __init__(self, fn, id=None, prio=P1, heavy=False, vram_gb=0.0, deadline=None, kind="studio", desc=""):
+    def __init__(self, fn, id=None, prio=P1, heavy=False, vram_gb=0.0, deadline=None, kind="studio", desc="", slot=None):
+        """slot: an exclusive named slot (e.g. "job": one video at a time). heavy: the GPU slot (taken through the gpu object)."""
         self.id = id or f"t{next(self._ids)}"
         self.fn, self.prio, self.heavy, self.vram_gb = fn, int(prio), bool(heavy), float(vram_gb or 0)
-        self.deadline, self.kind, self.desc = deadline, kind, desc or self.id
+        self.deadline, self.kind, self.desc, self.slot = deadline, kind, desc or self.id, slot
+        self.stalled_exit = False; self.cancelled = False; self._timer = None
         self.state = READY; self.gen = 0
         self.checkpoint = {}; self.retries = 0; self.preemptions = 0; self.runs = 0
         self.submit_t = self.ready_since = None; self.wait_total = 0.0
@@ -64,8 +83,8 @@ class Task:
         self.result = None; self.error = ""; self.log = []; self.deadline_missed = False; self.vram_noted = False
 
     def view(self):
-        return {"id": self.id, "prio": self.prio, "kind": self.kind, "state": self.state, "heavy": self.heavy,
-                "blocked": self.blocked_reason or None, "preemptions": self.preemptions, "retries": self.retries,
+        return {"id": self.id, "prio": self.prio, "kind": self.kind, "state": self.state, "heavy": self.heavy, "slot": self.slot,
+                "desc": self.desc, "blocked": self.blocked_reason or None, "blocked_since": self.blocked_since, "preemptions": self.preemptions, "retries": self.retries,
                 "deadline": self.deadline, "checkpoint": dict(self.checkpoint)}
 
 
@@ -110,10 +129,20 @@ class TaskContext:
             self.s._metric("preempt", self.t, by=by, checkpoint_cost_s=round(cost, 4))
             raise Preempted(by)
 
-    def block(self, reason, **state):
-        """Wait for something outside (Koda stock, QC, network, a helper): the slot is freed; deliver() resumes the task."""
+    def block(self, reason, retry_after=None, ready_when=None, check_every=None, **state):
+        """Wait for something outside (Koda stock, QC, network, a helper): the slot is freed; deliver() resumes the task.
+        retry_after (s): deliver on a timer. ready_when(): a cheap check of the outside state, run every check_every s
+        (on a timer, never by a spinning thread); the task is delivered when it returns true."""
         if state: self.save(**state)
-        raise Blocked(reason)
+        raise Blocked(reason, retry_after, ready_when, check_every)
+
+    def should_yield(self):
+        """-> who this task should yield its slot / the GPU to, else None (for safe points that raise their own exception)."""
+        return self.s.should_yield(self.t)
+
+    def others_ready(self):
+        """True when another task waits for the same slot (or the GPU): a wait here would hold it up."""
+        return self.s.others_ready(self.t)
 
     def delivery(self):
         return self.t.delivered
@@ -206,10 +235,30 @@ def nvidia_free_gb():
     return v
 
 
+def vram_admit(need_gb, wait_s=120.0, log=print, probe=None, sleep=time.sleep, every=10.0):
+    """Admission before GPU work takes the lock: wait (bounded, heartbeating) until need_gb of VRAM is free - something that
+    does not use the lock (an Ollama model, a WanGP leftover) may still hold it. -> True when admitted; after wait_s the work
+    goes on anyway (never a deadlock: the stage's own out-of-memory fallbacks still apply)."""
+    probe = probe or nvidia_free_gb
+    free = probe()
+    if not need_gb or free is None or free >= need_gb: return True
+    log(f"Admission: {free:.1f} GB VRAM free, {need_gb:.0f} GB wanted; waiting up to {wait_s:.0f}s for it to free up")
+    end = time.time() + float(wait_s)
+    while time.time() < end:
+        sleep(every); heartbeat()
+        free = probe()
+        if free is None or free >= need_gb:
+            log(f"Admission: {free if free is not None else '?'} GB VRAM free; going on"); return True
+    log(f"Admission: VRAM still short ({free:.1f} GB); going on - the stage's own fallbacks handle an out-of-memory")
+    return False
+
+
 class Scheduler:
     def __init__(self, owner=None, gpu=None, board=None, clock=time.time, cpu_slots=3, aging_step_s=600.0, stale_s=600.0,
                  vram_free=None, vram_recheck_s=30.0, metrics_path=None, store_dir=None, log_tail=None, on_report=None,
-                 gpu_wait_hb_s=None):
+                 gpu_wait_hb_s=None, on_stall=None, stall_wait_exit=False):
+        """on_stall(task): asked to stop a stalled run (e.g. Studio's hard stop). stall_wait_exit: keep the stalled task's
+        slot until that run has really ended, then retry - for work that must never run twice at once (a job's folder)."""
         self.owner = owner or str(os.getpid())
         self.gpu = gpu if gpu is not None else FileGpu()
         self.board = board if board is not None else (FileBoard() if isinstance(self.gpu, FileGpu) else None)
@@ -219,6 +268,7 @@ class Scheduler:
         self.metrics_path = Path(metrics_path) if metrics_path else None
         self.store_dir = Path(store_dir) if store_dir else None
         self.log_tail, self.on_report = log_tail, on_report
+        self.on_stall, self.stall_wait_exit = on_stall, bool(stall_wait_exit)
         self.gpu_wait_hb_s = gpu_wait_hb_s or max(0.05, min(10.0, self.stale_s / 3))
         self.tasks = {}; self.events = []
         self._cv = threading.Condition(threading.RLock())
@@ -231,6 +281,11 @@ class Scheduler:
     def submit(self, task, resume=True):
         """Queue a task. resume: pick up a checkpoint left by an earlier run (a crash or restart) from the store."""
         with self._cv:
+            old = self.tasks.get(task.id)
+            if old is not None and old.state in (READY, RUNNING, BLOCKED, STALLED):
+                if old.state == BLOCKED: self._unblock(old, {"resubmitted": True})
+                old.prio = task.prio; old.deadline = task.deadline
+                self._cv.notify_all(); return old
             now = self.clock()
             if resume and not task.checkpoint:
                 task.checkpoint = self._load(task.id)
@@ -251,6 +306,27 @@ class Scheduler:
                 t._early_delivery = data   # arrived before the task finished blocking: it goes straight back to ready
             self._cv.notify_all()
 
+    def cancel(self, task_id, why="cancelled"):
+        """Drop a READY or BLOCKED task (a running one is stopped by its own code). Logged, never silent."""
+        with self._cv:
+            t = self.tasks.get(task_id)
+            if t is None or t.state not in (READY, BLOCKED): return False
+            self._stop_timer(t)
+            t.state = DONE; t.cancelled = True; t.result = why
+            if t.ready_since is not None: t.wait_total += self.clock() - t.ready_since; t.ready_since = None
+            self._metric("cancel", t, why=why); self._cv.notify_all(); return True
+
+    def views(self):
+        with self._cv:
+            now = self.clock()
+            return [dict(t.view(), eff_prio=self.effective_prio(t, now)) for t in
+                    sorted(self.tasks.values(), key=lambda t: (t.state != RUNNING, t.state != READY, t.state != BLOCKED, t.submit_t or 0))]
+
+    def others_ready(self, t):
+        with self._cv:
+            return any(u is not t and u.state == READY and ((t.heavy and u.heavy) or (t.slot and u.slot == t.slot))
+                       for u in self.tasks.values())
+
     def kick(self):
         with self._cv: self._cv.notify_all()
 
@@ -267,12 +343,13 @@ class Scheduler:
     def should_yield(self, t):
         """-> who t should yield the GPU to (a description), else None. Only GPU holders are preempted, only by a strictly
         higher BASE priority: aged work never preempts."""
-        if not t.heavy: return None
+        if not t.heavy and not t.slot: return None
         with self._cv:
-            u = min((u for u in self.tasks.values() if u.heavy and u.state == READY and u.prio < t.prio),
+            u = min((u for u in self.tasks.values() if u.state == READY and u.prio < t.prio
+                     and ((t.heavy and u.heavy) or (t.slot and u.slot == t.slot))),
                     key=lambda u: u.prio, default=None)
             if u: return f"{u.desc} ({NAMES[u.prio]})"
-        if self.board:
+        if self.board and t.heavy:
             w = self.board.higher_than(self.owner, t.prio)
             if w: return f"{w.get('desc') or w.get('owner')} (P{w['prio']}, elsewhere)"
         return None
@@ -331,7 +408,7 @@ class Scheduler:
     def _next_wake(self, now):
         t = []
         for x in self.tasks.values():
-            if x.state == RUNNING and x.hb_t is not None: t.append(x.hb_t + self.stale_s)
+            if x.state == RUNNING and x.hb_t is not None and self.stale_s > 0: t.append(x.hb_t + self.stale_s)
             if x.state == READY and x.deadline is not None and not x.deadline_missed: t.append(x.deadline)
             if x.state == READY and x.heavy and x.vram_noted: t.append(now + self.vram_recheck_s)
             if x.state == READY and x.prio >= P2 and self.aging_step_s > 0: t.append(now + self.aging_step_s)
@@ -339,10 +416,18 @@ class Scheduler:
         return None if not t else max(0.01, min(t) - now)
 
     def _dispatch(self, now):
-        running_light = sum(1 for t in self.tasks.values() if t.state == RUNNING and not t.heavy)
+        running_light = sum(1 for t in self.tasks.values() if t.state == RUNNING and not t.heavy and not t.slot)
         heavy_tried = False
+        busy_slots = {t.slot for t in self.tasks.values() if t.slot and (t.state == RUNNING or (t.state == STALLED and t.stalled_exit))}
+        tried_slots = set()
         for t in sorted((t for t in self.tasks.values() if t.state == READY), key=self._key(now)):
-            if t.heavy:
+            if t.slot:
+                if t.slot in busy_slots or t.slot in tried_slots: continue
+                tried_slots.add(t.slot)
+                if t.heavy and (heavy_tried or self._gpu_task is not None): continue
+                if t.heavy: heavy_tried = True
+                busy_slots.add(t.slot); self._start(t, now)
+            elif t.heavy:
                 if heavy_tried or self._gpu_task is not None: continue
                 heavy_tried = True   # only the best heavy candidate: a VRAM wait never lets a lower one jump the line
                 if t.vram_gb and self.vram_free:
@@ -375,6 +460,7 @@ class Scheduler:
 
     def _run_task(self, t, gen):
         ctx = TaskContext(self, t, gen); got = False; out = None
+        tok = _CUR.set(ctx)
         try:
             if t.heavy:
                 with self._cv: t.gpu_waiting = True; self._sync_want()
@@ -387,16 +473,18 @@ class Scheduler:
                         else: self._sync_want()
             out = ("done", t.fn(ctx))
         except Preempted as e: out = ("preempted", str(e))
-        except Blocked as e: out = ("blocked", e.reason)
+        except Blocked as e: out = ("blocked", e.reason, e)
         except Stalled: out = ("stalled_exit", "")
         except Exception as e: out = ("error", f"{type(e).__name__}: {e}", traceback.format_exc()[-1500:])
         finally:
+            _CUR.reset(tok)
             if got:
                 try: self.gpu.release(self.owner)
                 except Exception: pass
             with self._cv:
                 t.gpu_waiting = False
                 if gen == t.gen and t.state == RUNNING: self._finish(t, out)
+                elif gen == t.gen and t.state == STALLED and t.stalled_exit: self._after_stall(t)
                 self._sync_want()
                 self._cv.notify_all()
 
@@ -413,14 +501,41 @@ class Scheduler:
             t.preemptions += 1; t.state = READY; t.ready_since = now
         elif kind == "blocked":
             t.state = BLOCKED; t.blocked_reason = out[1]; t.blocked_since = now
-            self._metric("block", t, reason=out[1])
+            b = out[2] if len(out) > 2 else None
+            self._metric("block", t, reason=out[1], **({"retry_after": b.retry_after} if b and b.retry_after else {}))
             if t._early_delivery is not None: self._unblock(t, t._early_delivery)
+            elif b is not None and (b.retry_after or b.ready_when): self._arm(t, b)
         elif kind == "error":
             t.state = FAILED; t.error = out[1]; t.log.append(out[2])
             self._metric("fail", t, error=out[1][:300])
             self._report(t, f"{t.desc} failed: {out[1][:300]}")
 
+    def _arm(self, t, b):
+        """A timer (not a thread that spins) delivers the task: after retry_after, or once ready_when() is true."""
+        every = float(b.check_every or b.retry_after or 30.0)
+
+        def fire(gen=t.gen):
+            ok = True
+            if b.ready_when is not None:
+                try: ok = bool(b.ready_when())
+                except Exception: ok = True   # a broken check never strands the task
+            with self._cv:
+                if t.state != BLOCKED or t.gen != gen: return
+                if ok: self._unblock(t, {"timer": True}); self._cv.notify_all()
+                else: self._arm(t, b)
+
+        self._stop_timer(t)
+        t._timer = threading.Timer(float(b.retry_after) if b.retry_after and b.ready_when is None else every, fire)
+        t._timer.daemon = True; t._timer.start()
+
+    def _stop_timer(self, t):
+        if t._timer is not None:
+            try: t._timer.cancel()
+            except Exception: pass
+            t._timer = None
+
     def _unblock(self, t, data):
+        self._stop_timer(t)
         now = self.clock()
         self._metric("deliver", t, reason=t.blocked_reason, blocked_s=round(now - (t.blocked_since or now), 3))
         t.delivered = data or True; t._early_delivery = None
@@ -428,21 +543,36 @@ class Scheduler:
 
     def _watchdog(self, now):
         for t in list(self.tasks.values()):
-            if t.state != RUNNING or t.hb_t is None or now - t.hb_t < self.stale_s: continue
+            if t.state != RUNNING or t.hb_t is None or self.stale_s <= 0 or now - t.hb_t < self.stale_s: continue
             tail = list(t.log[-20:])
             if self.log_tail:
                 try: tail.append(str(self.log_tail(t))[-2000:])
                 except Exception: pass
+            t.stall_tail = "\n".join(tail)[-2000:]; t.stall_quiet = now - t.hb_t
+            self._metric("stall", t, quiet_s=round(now - t.hb_t, 3), tail=t.stall_tail)
+            if self.on_stall:
+                try: self.on_stall(t)
+                except Exception: pass
+            if self.stall_wait_exit:   # the slot is released once the stopped run has really ended (_after_stall)
+                t.state = STALLED; t.stalled_exit = True
+                continue
             t.gen += 1   # the stalled run is written off: anything it does from now on raises Stalled and is ignored
             self._free_gpu_slot(t)
-            self._metric("stall", t, quiet_s=round(now - t.hb_t, 3), tail="\n".join(tail)[-2000:])
-            if t.retries < 1:
-                t.retries += 1; t.state = READY; t.ready_since = now
-                self._metric("retry", t, from_checkpoint=dict(t.checkpoint))
-            else:
-                t.state = FAILED; t.error = f"stalled twice (no heartbeat for {now - t.hb_t:.0f}s)"
-                self._metric("fail", t, error=t.error)
-                self._report(t, f"{t.desc} stalled twice; last log:\n" + "\n".join(tail)[-2000:])
+            self._retry_or_fail(t, now)
+
+    def _after_stall(self, t):
+        t.stalled_exit = False; t.gen += 1
+        self._free_gpu_slot(t)
+        self._retry_or_fail(t, self.clock())
+
+    def _retry_or_fail(self, t, now):
+        if t.retries < 1:
+            t.retries += 1; t.state = READY; t.ready_since = now
+            self._metric("retry", t, from_checkpoint=dict(t.checkpoint))
+        else:
+            t.state = FAILED; t.error = f"stalled twice (no heartbeat for {getattr(t, 'stall_quiet', 0):.0f}s)"
+            self._metric("fail", t, error=t.error)
+            self._report(t, f"{t.desc} stalled twice; last log:\n" + getattr(t, "stall_tail", ""))
 
     def _deadlines(self, now):
         for t in self.tasks.values():

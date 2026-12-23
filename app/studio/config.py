@@ -208,6 +208,8 @@ DEFAULTS = {
     # W-010 pipeline scheduler (SCHEDULER_DESIGN.md): priority classes, preemption at stage boundaries through the GPU want
     # board, EDF on soft deadlines. Off until the owner turns it on after a supervised run.
     "scheduler_on": False,
+    "scheduler_aging_min": 10, "scheduler_stale_min": 90,   # P2/P3 rise one class per 10 min waiting; no log line for 90 min = stalled
+    "scheduler_vram_min_gb": 6, "scheduler_vram_wait_s": 120,   # a GPU stage waits up to 2 min for this much free VRAM, then goes on
     "reconstruct_on": True, "koda_reconstruct_on": True, "koda_reconstruct_max": 6, "label_ai_people": True,
     "music_hook_strong": True, "music_sting_secs": 1.2,   # Tariq 2026-12-20: drum/brass hook cue; full-level sting before ducking
     "music_hook_db": -4, "music_bed_db": -6, "music_long": True,   # level in the pauses, dB under the narration; dips ~10 dB under speech
