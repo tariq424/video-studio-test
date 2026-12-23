@@ -18,6 +18,8 @@ from . import media
 from .rungs import SHARED_RUNG_NAMES
 
 SUBJECT = "Flydubai FZ1073 descended toward Tabuk along the published flight path."
+# owner 2026-12-23: a two-beat smoke - every rung with the same prompt per beat, all stitched (duplicates are fine)
+SUBJECT_2 = "A loaded container ship moved slowly through the Suez Canal at sunrise, tugboats beside it."
 SEG_S = 3.0
 SUMMARY_S = 6.0
 SIZE = (1080, 1920)
@@ -115,11 +117,13 @@ def summary_card(rows, out, secs=SUMMARY_S, size=SIZE):
     d.rectangle((0, 0, W, 16), fill=(255, 200, 61))
     d.text((48, 48), "Shared ladder", font=_font(64, True), fill=(255, 255, 255))
     y = 150
-    row_font = _font(30, True)
-    for line in summary_lines(rows):
+    lines = summary_lines(rows)
+    step = max(30, min(88, (H - 200) // max(1, len(lines))))   # two beats of rungs still fit one card
+    row_font = _font(30 if step >= 60 else max(18, step - 8), True)
+    for line in lines:
         color = (150, 220, 160) if " PASS" in line else (255, 170, 150) if " FAIL" in line else (255, 220, 140)
         d.text((40, y), line, font=row_font, fill=color)
-        y += 88
+        y += step
     png = Path(out).with_suffix(".png")
     png.parent.mkdir(parents=True, exist_ok=True)
     im.save(png)
@@ -155,22 +159,22 @@ def assemble(parts, out):
     return out
 
 
-def _ctx(work, cfg):
+def _ctx(work, cfg, subject=SUBJECT):
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     lines = []
     return {
-        "cfg": cfg, "log": lines.append, "vo": SUBJECT, "job": work, "work": work,
+        "cfg": cfg, "log": lines.append, "vo": subject, "job": work, "work": work,
         "mp4": work / "none.mp4", "vert": True, "W": SIZE[0], "H": SIZE[1],
         "a": 0.0, "b": SEG_S, "need": SEG_S, "key": work.name, "images": [], "_lines": lines,
     }
 
 
-def attempt_rung(name, work, cfg=None):
+def attempt_rung(name, work, cfg=None, subject=SUBJECT):
     """Try one shared rung. A clip is a pass. The frame checker is not the smoke."""
     from . import config, qc_repair
     qc_repair.clip_ok = lambda *a, **k: (True, "")
-    ctx = _ctx(work, cfg or config.load())
+    ctx = _ctx(work, cfg or config.load(), subject)
     fn = dict(qc_repair.RUNGS).get(name)
     if fn is None:
         return {"name": name, "ok": False, "why": "not on the shared ladder", "clip": None, "log": []}
@@ -196,14 +200,15 @@ def _kill_tree(pid):
     subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, text=True)
 
 
-def _attempt_subprocess(name, work, result, log):
+def _attempt_subprocess(name, work, result, log, subject=SUBJECT):
     app = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
     env["PYTHONPATH"] = str(app) + os.pathsep + env.get("PYTHONPATH", "")
-    cmd = [_python(), "-m", "studio.rung_smoke", "attempt", name, str(work), str(result)]
+    cmd = [_python(), "-m", "studio.rung_smoke", "attempt", name, str(work), str(result), subject]
     timeout = TIMEOUTS.get(name, 120)
     log(f"  {name}: trying ({timeout}s cap)")
-    proc = subprocess.Popen(cmd, cwd=str(app), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    proc = subprocess.Popen(cmd, cwd=str(app), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))   # owner: no console window flashes
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -222,28 +227,37 @@ def _attempt_subprocess(name, work, result, log):
     return {"name": name, "ok": False, "why": tail or f"attempt exited {proc.returncode}", "clip": None, "log": []}
 
 
-def run(out_dir, log=print):
-    """Walk every shared rung and write ladder.mp4. Refuses to replace an existing video."""
+def run(out_dir, log=print, subjects=None):
+    """Walk every shared rung and write ladder.mp4. Refuses to replace an existing video. subjects: one prompt per beat
+    (default one beat, SUBJECT); every rung is tried with each beat's prompt, all stitched in order."""
     out_dir = Path(out_dir)
     dest = out_dir / "ladder.mp4"
     if dest.exists():
         raise FileExistsError(f"{dest} already exists")
     out_dir.mkdir(parents=True, exist_ok=True)
     names = ladder_names()
+    subjects = list(subjects or [SUBJECT])
+    multi = len(subjects) > 1
+    total = len(names) * len(subjects)
     rows, parts = [], []
     t0 = time.time()
-    for i, name in enumerate(names, 1):
-        work = out_dir / "rungs" / name
-        row = _attempt_subprocess(name, work, work / "result.json", log)
-        row["name"] = name
-        rows.append(row)
-        seg = out_dir / "segments" / f"{i:02d}_{name}.mp4"
-        piece = _segment(row, i, len(names), seg, log)
-        if piece:
-            parts.append(piece)
-        (out_dir / "results.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
-    summary = out_dir / "segments" / "99_summary.mp4"
-    piece = _safe_card("summary", "", len(names), len(names), summary, log, draw=lambda: summary_card(rows, summary))
+    i = 0
+    for b, subject in enumerate(subjects, 1):
+        if multi: log(f"Beat {b}: {subject}")
+        for name in names:
+            i += 1
+            label = f"B{b} {name}" if multi else name
+            work = out_dir / "rungs" / (f"b{b}_{name}" if multi else name)
+            row = _attempt_subprocess(name, work, work / "result.json", log, subject)
+            row["name"] = label; row["rung"] = name; row["beat"] = b; row["subject"] = subject
+            rows.append(row)
+            seg = out_dir / "segments" / (f"{i:03d}_b{b}_{name}.mp4" if multi else f"{i:02d}_{name}.mp4")
+            piece = _segment(row, i, total, seg, log)
+            if piece:
+                parts.append(piece)
+            (out_dir / "results.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
+    summary = out_dir / "segments" / "999_summary.mp4"
+    piece = _safe_card("summary", "", total, total, summary, log, draw=lambda: summary_card(rows, summary))
     if piece:
         parts.append(piece)
     stitch_error = ""
@@ -311,7 +325,7 @@ def _safe_card(name, why, index, total, out, log, draw=None):
 def main(argv):
     if len(argv) >= 5 and argv[1] == "attempt":
         name, work, result = argv[2], Path(argv[3]), Path(argv[4])
-        row = attempt_rung(name, work)
+        row = attempt_rung(name, work, subject=argv[5] if len(argv) >= 6 else SUBJECT)
         result.parent.mkdir(parents=True, exist_ok=True)
         result.write_text(json.dumps(row, indent=1), encoding="utf-8")
         print(json.dumps({"name": name, "ok": row["ok"], "why": row["why"][:160]}))
@@ -319,7 +333,10 @@ def main(argv):
     if len(argv) >= 3 and argv[1] == "run":
         run(argv[2])
         return 0
-    print("usage: python -m studio.rung_smoke run <out-dir>", file=sys.stderr)
+    if len(argv) >= 3 and argv[1] == "run2":   # two beats: every rung with beat 1's prompt, then every rung with beat 2's
+        run(argv[2], subjects=[SUBJECT, SUBJECT_2])
+        return 0
+    print("usage: python -m studio.rung_smoke run|run2 <out-dir>", file=sys.stderr)
     return 2
 
 
