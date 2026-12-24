@@ -58,6 +58,17 @@ def _dims(p):
         return 0, 0, 30.0
 
 
+def _frames(src, fps):
+    """Frame count of a clip (ffprobe nb_frames, else duration x fps); 0 when unreadable."""
+    try:
+        o = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames",
+                            "-of", "csv=p=0", str(src)], capture_output=True, text=True, timeout=60).stdout.strip()
+        if o.isdigit(): return int(o)
+        return int(media.dur(src) * (fps or 30))
+    except Exception:
+        return 0
+
+
 def upscale(cfg, src, work, log, W=W, H=H, job=None):
     """Real-ESRGAN on a still or a clip that is smaller than the frame. -> the upscaled file, or None (fit_frame uses Lanczos)."""
     src, work = Path(src), Path(work)
@@ -66,8 +77,22 @@ def upscale(cfg, src, work, log, W=W, H=H, job=None):
         return None
     still = src.suffix.lower() in (".jpg", ".jpeg", ".png")
     key = str(job or work.parent)
-    if not still and _SPENT.get(key, 0) >= float(cfg.get("grok_esrgan_budget_s", 600)):
+    budget = float(cfg.get("grok_esrgan_budget_s", 600))
+    if not still and _SPENT.get(key, 0) >= budget:
         log(f"  grok: Real-ESRGAN budget used ({_SPENT[key]:.0f}s this video); Lanczos for this clip"); return None
+    if not still:
+        # 24 Dec (job 20261224_023036 b8): a 720x1280 Koda clip that needed 1.5x got x4 Real-ESRGAN on all 300 frames
+        # (2880x5120 PNGs, 13 min of GPU), then ran past the stock rung's 15-min budget and was thrown away. A clip that needs
+        # 2x or less takes Lanczos (seconds); so does one whose estimated run (measured there: ~2.8 s per megapixel-frame)
+        # would not fit in what is left of the video's budget; and the run itself is bounded by what is left.
+        need = max(W / w, H / h)
+        if need <= float(cfg.get("grok_esrgan_min_factor", 2.0)):
+            log(f"  grok: clip needs only {need:.2f}x; Lanczos (Real-ESRGAN is for 2x and more)"); return None
+        n = _frames(src, fps)
+        est = n * (w * h / 1e6) * float(cfg.get("grok_esrgan_s_per_mpx", 2.8))
+        left = budget - _SPENT.get(key, 0)
+        if est > left:
+            log(f"  grok: Real-ESRGAN on {n} frame(s) would take ~{est:.0f}s, {left:.0f}s left this video; Lanczos instead"); return None
     from . import gpu_lock
     model, scale = str(cfg.get("grok_esrgan_model") or "realesrgan-x4plus"), str(cfg.get("grok_esrgan_scale") or 4)
     d = work / "esrgan"; shutil.rmtree(d, ignore_errors=True); (d / "in").mkdir(parents=True); (d / "out").mkdir()
@@ -80,8 +105,9 @@ def upscale(cfg, src, work, log, W=W, H=H, job=None):
         if not gpu_lock.acquire("grok upscale", timeout=float(cfg.get("grok_esrgan_lock_wait_s", 600))):
             log("  grok: the GPU stayed busy; Lanczos instead of Real-ESRGAN"); return None
         try:
+            left = 1800.0 if still else max(60.0, budget - _SPENT.get(key, 0) - (time.time() - t0))
             r = subprocess.run([str(ESRGAN), "-i", str(d / "in"), "-o", str(d / "out"), "-n", model, "-s", scale, "-f", "png"],
-                               cwd=str(ESRGAN.parent), capture_output=True, text=True, timeout=1800)
+                               cwd=str(ESRGAN.parent), capture_output=True, text=True, timeout=left)
         finally:
             gpu_lock.release()
             if not still: _SPENT[key] = _SPENT.get(key, 0) + time.time() - t0
