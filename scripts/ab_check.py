@@ -83,8 +83,12 @@ def table(req=None):
     for p in VOICE_PATHS: row(f"voice: {p}", m["voice"][p], b["voice"][p], m["voice"][p] == b["voice"][p])
     mc, bc = m["cfg"], b["cfg"]
     for k in ("stock_exchange", "koda_pend_on", "own_stock_search", "claude_exchange_dir", "tts_engine", "kokoro_voice",
-              "length_flex", "long_renderer", "qc_on", "flow_on"):
+              "voice_by_subject", "length_flex", "long_renderer", "qc_on", "flow_on"):
         row(f"setting {k}", show(mc.get(k), k), show(bc.get(k), k), mc.get(k) == bc.get(k))
+    # 24 Dec: with voice_by_subject on, an AI picks the narrator per job and rotates against THAT Studio's recent jobs - the
+    # two sides drew different voices (cloned anchor vs Kokoro, 6.5 min apart). A timing A/B needs the voice pinned.
+    pinned = not mc.get("voice_by_subject", True) and not bc.get("voice_by_subject", True)
+    row("narrator voice pinned (no per-job AI pick)", not mc.get("voice_by_subject", True), not bc.get("voice_by_subject", True), pinned)
     others = [k for k in sorted(set(mc) | set(bc)) if mc.get(k) != bc.get(k) and k not in MAY_DIFFER
               and not k.startswith(MAY_DIFFER_PREFIX) and not any(r[0] == f"setting {k}" for r in rows)]
     for k in others:
