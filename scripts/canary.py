@@ -108,6 +108,9 @@ def main():
     ap.add_argument("cmd", choices=["run", "judge"]); ap.add_argument("job", nargs="?")
     ap.add_argument("--text", default=str(ROOT / "scripts" / "canary_text.txt")); ap.add_argument("--wait-min", type=float, default=90)
     a = ap.parse_args()
+    for s in (sys.stdout, sys.stderr):   # a redirected Windows console is cp1252; the job log carries any character
+        try: s.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError): pass
     if a.cmd == "run":
         body = {"mode": "canary", "transcript": Path(a.text).read_text(encoding="utf-8"), "src_title": "Canary", "auto_approve": True}
         jid = api("/api/jobs", body)["id"]; print("canary job", jid, flush=True)
