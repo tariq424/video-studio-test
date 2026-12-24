@@ -236,20 +236,27 @@ def nvidia_free_gb():
     return v
 
 
-def vram_admit(need_gb, wait_s=120.0, log=print, probe=None, sleep=time.sleep, every=10.0):
+def vram_admit(need_gb, wait_s=120.0, log=print, probe=None, sleep=time.sleep, every=10.0, no_progress_s=20.0):
     """Admission before GPU work takes the lock: wait (bounded, heartbeating) until need_gb of VRAM is free - something that
     does not use the lock (an Ollama model, a WanGP leftover) may still hold it. -> True when admitted; after wait_s the work
-    goes on anyway (never a deadlock: the stage's own out-of-memory fallbacks still apply)."""
+    goes on anyway (never a deadlock: the stage's own out-of-memory fallbacks still apply). A hold that is not shrinking
+    (free VRAM up by less than 0.25 GB over no_progress_s) is a resident model, not work about to finish: waiting longer
+    cannot help, so the work goes on at once instead of idling the whole wait_s (23 Dec: a 2-minute idle per job)."""
     probe = probe or nvidia_free_gb
     free = probe()
     if not need_gb or free is None or free >= need_gb: return True
     log(f"Admission: {free:.1f} GB VRAM free, {need_gb:.0f} GB wanted; waiting up to {wait_s:.0f}s for it to free up")
-    end = time.time() + float(wait_s)
-    while time.time() < end:
-        sleep(every); heartbeat()
+    waited, mark, mark_t = 0.0, free, 0.0
+    while waited < float(wait_s):
+        sleep(every); heartbeat(); waited += every
         free = probe()
         if free is None or free >= need_gb:
             log(f"Admission: {free if free is not None else '?'} GB VRAM free; going on"); return True
+        if free >= mark + 0.25: mark, mark_t = free, waited
+        elif waited - mark_t >= float(no_progress_s):
+            log(f"Admission: VRAM steady at {free:.1f} GB for {waited - mark_t:.0f}s (a resident hold); going on - "
+                f"the stage's own fallbacks handle an out-of-memory")
+            return False
     log(f"Admission: VRAM still short ({free:.1f} GB); going on - the stage's own fallbacks handle an out-of-memory")
     return False
 

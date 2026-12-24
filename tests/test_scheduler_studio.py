@@ -132,6 +132,18 @@ def test_vram_admission_waits_bounded_and_never_deadlocks():
     assert S.vram_admit(6, probe=lambda: None)   # unknown VRAM never blocks
 
 
+def test_vram_admission_does_not_idle_on_a_resident_hold():
+    # 23 Dec: 5.5 GB free of 6 wanted, held by a resident model -> the job idled the full 120 s, then went on anyway
+    logs = []; probes = []
+    def probe(): probes.append(1); return 5.5
+    assert S.vram_admit(6, wait_s=120, log=logs.append, probe=probe, sleep=lambda s: None, every=10, no_progress_s=20) is False
+    assert "steady" in logs[-1] and len(probes) <= 4          # gave up after ~20 s of no change, not 120 s
+    # a hold that IS shrinking keeps the wait going until it frees
+    vals = iter([2.0, 3.0, 4.0, 5.0, 6.5]); logs.clear()
+    assert S.vram_admit(6, wait_s=120, log=logs.append, probe=lambda: next(vals), sleep=lambda s: None, every=10, no_progress_s=20)
+    assert "going on" in logs[-1] and "steady" not in logs[-1]
+
+
 # ---------------------------------------------------------------- Studio on the kernel
 STAGES = ["script", "voice", "conveyor", "assemble"]
 
