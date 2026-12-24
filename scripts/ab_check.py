@@ -96,6 +96,13 @@ def table(req=None):
             row(f"setting {k}", "(not in main's code)", show(bv, k), None, "new in the branch")
         else: row(f"setting {k}", show(mv, k), show(bv, k), False)
     for k in sorted(MAY_DIFFER): row(f"setting {k}", show(mc.get(k), k), show(bc.get(k), k), None, "expected to differ")
+    # The jobs folder's PARENT holds runtime state the code finds by default: the signed-in browser profiles (flow_profile,
+    # bing, chatgpt, gemini, m365), the music library, the image-service quota state. 23 Dec: a branch jobs folder elsewhere
+    # had none of it (Flow login wall, no hook music) - so the jobs folders may differ, their parent may not.
+    pm, pb = Path(str(mc.get("jobs_dir") or ".")).parent, Path(str(bc.get("jobs_dir") or ".")).parent
+    row("jobs_dir parent (profiles, music, quotas)", str(pm), str(pb), pm == pb)
+    for sub in ("flow_profile", "music", "bing_profile", "chatgpt_profile", "gemini_profile2", "m365_profile"):
+        row(f"  {sub}", (pm / sub).exists(), (pb / sub).exists(), (pm / sub).exists() == (pb / sub).exists())
     if req:
         row("job: script", req["script_name"], req["script_name"], True, f"sha1 {req['sha']} ({req['words']} words)")
         for k in ("mode", "minutes", "short_secs", "length_flex"): row(f"job: {k}", req["body"][k], req["body"][k], True, "same request both sides")
