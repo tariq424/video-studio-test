@@ -93,3 +93,36 @@ def test_beat_without_a_floor_never_locks_the_card(tmp_path, monkeypatch):
     assert rec["rung"] == "stock_failed" and locks == []
     rec = conveyor.beat({}, job, plan, s, v, 5.0, {}, 0, {}, lambda m: None, lambda: False, rungs=["stock"], floor=True)
     assert rec["rung"] == "card" and locks == ["card"]
+
+
+def _qfile(job):
+    return json.loads((job / "build" / "conveyor" / "failed_stock_queue.json").read_text(encoding="utf-8"))
+
+
+def test_the_queue_and_its_pointers_live_on_disk(tmp_path, monkeypatch):
+    """owner 2026-12-25: "queue may live on disk also but pointer must" - items, the rung loop's head, the stock loop's done list."""
+    job, plan = _job(tmp_path, monkeypatch)
+    calls = []; monkeypatch.setattr(conveyor, "beat", _fake(calls, fails={"s0_1", "s0_3"}))
+    conveyor.run({}, job, plan, lambda m: None)
+    q = _qfile(job)
+    assert [it["bid"] for it in q["items"]] == ["s0_1", "s0_3"] and q["items"][0]["tries"][0]["rung"] == "stock"
+    assert q["head"] == 2 and sorted(q["stock_done"]) == ["s0_0", "s0_1", "s0_2", "s0_3"]
+
+
+def test_a_resume_starts_the_rung_loop_at_the_pointer(tmp_path, monkeypatch):
+    """A crash after the stock loop queued s0_1 and s0_3 but before the rung loop walked s0_3: the resume walks s0_3 in the
+    rung loop with its stock trail and never sends it back through stock; s0_1 (before head) is not walked again."""
+    state = {"s0_0": {"rung": "stock", "fit": 3, "look": "specific"}, "s0_1": {"rung": "flow", "fit": 2, "look": "specific"},
+             "s0_2": {"rung": "stock", "fit": 3, "look": "specific"}}
+    job, plan = _job(tmp_path, monkeypatch, state=state)
+    (job / "build" / "conveyor" / "failed_stock_queue.json").write_text(json.dumps({
+        "items": [{"bid": "s0_1", "tries": [{"rung": "stock", "ok": False}], "done": True},
+                  {"bid": "s0_3", "tries": [{"rung": "koda", "ok": False}]}],
+        "head": 1, "stock_done": ["s0_0", "s0_1", "s0_2", "s0_3"]}), encoding="utf-8")
+    monkeypatch.setattr(conveyor, "locked", lambda job, v, st: (st.get(v["id"]) or {}).get("rung") in ("stock", "flow")
+                        and v["id"] != "s0_3")
+    calls = []; monkeypatch.setattr(conveyor, "beat", _fake(calls, fails=set()))
+    st = conveyor.run({}, job, plan, lambda m: None)
+    assert [(c[0], c[1]) for c in calls] == [("B", "s0_3")]
+    assert [t["rung"] for t in st["s0_3"]["tries"]] == ["koda", "flow"]
+    assert _qfile(job)["head"] == 2

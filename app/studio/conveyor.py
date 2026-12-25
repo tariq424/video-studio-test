@@ -1653,6 +1653,50 @@ def _pend(cfg, job, bid, rung, now=None):
 STOCK_RUNGS = ("source", "koda", "stock", "stock_similar", "animated_still")   # Loop A: real footage found and judged, no drawing
 
 
+class FailedStockQueue:
+    """The failed-stock queue between the stock loop and the rung loop, kept on disk (owner 2026-12-25: "queue may live on disk
+    also but pointer must"). conveyor/failed_stock_queue.json = {"items": [{bid, tries, t}], "head": next item the rung loop
+    takes, "stock_done": beats the stock loop has finished}. The rung loop moves head only after a beat is saved, so a crash
+    mid-rung walks that beat again (the walk is idempotent: a locked beat is skipped); a resume picks up items[head:]."""
+
+    def __init__(self, job):
+        import queue as _q
+        self.f = _dir(job) / "failed_stock_queue.json"
+        self.lock = threading.Lock(); self.q = _q.Queue()
+        d = _read(self.f, {}) or {}
+        self.d = {"items": list(d.get("items") or []), "head": int(d.get("head") or 0), "stock_done": list(d.get("stock_done") or [])}
+        self.head = self.d["head"]
+
+    def _save(self):
+        _write(self.f, self.d)
+
+    def pending(self):
+        """Items queued in an earlier run that the rung loop had not finished: they are owed to the rung loop first."""
+        return [it for it in self.d["items"][self.d["head"]:]]
+
+    def push(self, bid, tries, new=True):
+        with self.lock:
+            if new:
+                self.d["items"].append({"bid": bid, "tries": list(tries or []), "t": round(time.time(), 1)}); self._save()
+            self.q.put(bid)
+
+    def stock_finished(self, bid):
+        with self.lock:
+            if bid not in self.d["stock_done"]: self.d["stock_done"].append(bid); self._save()
+
+    def done(self, bid):
+        """The rung loop saved bid: the head pointer passes every leading item that is done."""
+        with self.lock:
+            its = self.d["items"]
+            for it in its[self.d["head"]:]:
+                if it["bid"] == bid: it["done"] = True
+            while self.d["head"] < len(its) and its[self.d["head"]].get("done"): self.d["head"] += 1
+            self._save()
+
+    def end(self):
+        self.q.put(None)
+
+
 def split_chain(ch):
     """2026-12-24 (owner: two loops): a beat's rungs -> (stock part, rung part). The stock part is the chain's leading run of
     real-footage rungs (Loop A); the rest - Flow, makers, STAGE, drawn scenes, the later real rungs - is Loop B's."""
@@ -1970,7 +2014,8 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         # rungs). Loop B - this thread, with the GPU - takes beats off that queue and walks the rest of the ladder, the card
         # the final floor. Neither loop waits on the other's beats; passed stock and rung renders meet in the state file.
         import queue as _q
-        fq = _q.Queue(); a_list = []; prior = {}; ways = {}
+        fsq = FailedStockQueue(job); fq = fsq.q; a_list = []; prior = {}; ways = {}
+        owed = {it["bid"]: it for it in fsq.pending()}   # queued in an earlier run, not yet walked by the rung loop
         for idx in order:
             s, v = todo[idx]
             if locked(job, v, state): continue
@@ -1979,11 +2024,16 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
             pre, rest = split_chain(ch) if not v.get("canary_rung") else ([], ch)
             ways[bid] = (idx, s, v, row, pre, rest)
             rec0 = state.get(bid) or {}
-            if rec0.get("rung") == "stock_failed" or not pre:   # resumed from the queue, or no stock rung leads its chain
-                prior[bid] = list(rec0.get("tries") or []); fq.put(bid)
+            if bid in owed:   # the on-disk pointer: this beat is owed to the rung loop from an earlier run
+                prior[bid] = list(owed[bid].get("tries") or rec0.get("tries") or []); fsq.push(bid, prior[bid], new=False)
+            elif rec0.get("rung") == "stock_failed" or not pre:   # failed stock before (state record), or no stock rung leads
+                prior[bid] = list(rec0.get("tries") or []); fsq.push(bid, prior[bid])
             else:
                 a_list.append(bid)
-        log(f"Conveyor: two loops - {len(a_list)} beat(s) to the stock loop, {fq.qsize()} straight to the rung loop")
+        for bid in owed:   # owed but already locked (or no longer a beat): the pointer passes it
+            if bid not in ways: fsq.done(bid)
+        log(f"Conveyor: two loops - {len(a_list)} beat(s) to the stock loop, {fq.qsize()} straight to the rung loop"
+            + (f" ({len([b for b in owed if b in ways])} owed from the on-disk queue)" if owed else ""))
         a_err = []
         from . import gpu_lock as _gl
         owner = threading.get_ident() if _gl.held_by_me() else None
@@ -1999,11 +2049,12 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
                     rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, rungs=pre, floor=False)
                     put(bid, rec)
                     if rec.get("rung") == "stock_failed":
-                        prior[bid] = list(rec.get("tries") or []); fq.put(bid)
+                        prior[bid] = list(rec.get("tries") or []); fsq.push(bid, prior[bid])
+                    fsq.stock_finished(bid)
             except BaseException as e:
                 a_err.append(e)
             finally:
-                _gl.unlend(); fq.put(None)
+                _gl.unlend(); fsq.end()
 
         ta = threading.Thread(target=contextvars.copy_context().run, args=(loop_a,), daemon=True, name=f"stock-loop-{job.name}")
         ta.start()
@@ -2022,13 +2073,14 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
                     if not left: break
                     fq.put(None); continue
                 idx, s, v, row, pre, rest = ways[bid]
-                if locked(job, v, state): continue
+                if locked(job, v, state): fsq.done(bid); continue
                 pause_between_beats(job, bid)
                 flow_wait(v)
                 running(bid)
                 rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, rungs=rest, floor=True)
                 rec["tries"] = prior.get(bid, []) + list(rec.get("tries") or [])
                 put(bid, rec)
+                fsq.done(bid)
         finally:
             ta.join()
         if a_err: raise a_err[0]
