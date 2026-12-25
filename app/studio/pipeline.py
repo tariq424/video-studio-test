@@ -1,5 +1,5 @@
 """Job queue: one job renders at a time (single GPU). Each stage is resumable."""
-import json, os, threading, time, traceback, re, shutil, datetime, queue
+import json, os, threading, time, traceback, re, shutil, datetime, queue, contextvars
 from pathlib import Path
 from . import config, transcript, writer, render, assemble, media, sources, short, debug, gpu_lock
 from .wangp import WanGP
@@ -8,6 +8,20 @@ STAGES = ["transcript", "script", "short_script", "review", "short_stock", "shor
           "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"]
 LONG = {"script", "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"}
 SHORT = {"short_script", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render"}
+# 2026-12-24 (owner: "build the Short and explainer parallelism"): once both scripts are written, the Short's chain runs in a
+# side thread beside the explainer's (setting parallel_short, on). GPU work takes turns on the GPU lock, Flow on its lock.
+PAR_SHORT = {"short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render"}
+_PAR = {}   # job id -> {"thread": the Short's side thread, "err": [what it raised]}
+
+
+def join_side(jid, log=print):
+    """Wait for a job's Short side thread (every way out of _stages), so it never runs on into a retry or the next job."""
+    p = _PAR.pop(jid, None) or {}
+    th = p.get("thread")
+    if th is not None and th.is_alive():
+        p["abort"] = True   # the job's own loop has left (failed, stopped, paused): the Short stops at its next safe point
+        log("Waiting for the Short (it runs beside the explainer) to reach a stop")
+        th.join()
 CODE_BUGS = (AttributeError, NameError, ImportError, SyntaxError, TypeError)   # technical errors: failed at once (12-22)
 POST_STAGES = [("smoke", "smoke test", 900), ("smoke_repair", "smoke repair (re-splice flagged beats)", 1500),
                ("video_qc", "video QC (Koda)", 180), ("mismatch", "picture vs narration check", 900), ("gemini", "final judge", 900),
@@ -499,6 +513,13 @@ class Job:
                 except PermissionError:
                     if i == 19: raise
                     time.sleep(0.05)
+    def mark_done(self, stage):
+        """Read-append-write of "done" under the state lock: with the Short beside the explainer (PAR_SHORT) one thread's
+        finished stage is never lost to the other's write."""
+        with _state_lock(self.dir):
+            d = self.state.get("done", [])
+            if stage not in d: d.append(stage)
+            self.save(done=d)
     def log(self, msg):
         ts = f"[{datetime.datetime.now():%H:%M:%S}] "   # harness rule 6: EVERY line timestamped (tracebacks included)
         line = "\n".join(ts + ln for ln in (str(msg).splitlines() or [""]))
@@ -1208,7 +1229,9 @@ class Studio:
         dbg = debug.Debugger(j, log)
         try:
             if s.get("kind") == "interview": self._interview(j, s, cfg, log)
-            else: self._stages(j, s, cfg, wg, log, stop, dbg, jid)
+            else:
+                try: self._stages(j, s, cfg, wg, log, stop, dbg, jid)
+                finally: join_side(jid, log)
         except debug.Paused as p:
             info = p.info
             if info.get("kind") == "preempt" and not j.state.get("cancel_req"):
@@ -1240,8 +1263,12 @@ class Studio:
             debug.trace(j.dir, {"ev": "pause", "label": info["label"], "beat": info.get("n"), "where": info.get("where")}, force=True)
             debug.render_md(j.dir)
 
-    def _stages(self, j, s, cfg, wg, log, stop, dbg, jid):
+    def _stages(self, j, s, cfg, wg, log, stop, dbg, jid, only=None):
+        """only: the stages this call runs - the Short's side thread (PAR_SHORT); None = the job's own loop."""
         mode = s.get("mode", "long")
+        side = only is not None
+        if not side: _PAR[jid] = {"thread": None, "err": []}
+        par = _PAR.get(jid) or {"thread": None, "err": []}
         gpu_held = False
         gpu_lock.set_yield(None)
 
@@ -1252,7 +1279,7 @@ class Studio:
                 gpu_held = False
 
         todo = [st for st in stages_for(mode) if st not in j.state.get("done", [])]
-        if todo and todo[0] not in ("short_render", "assemble"):   # a re-render of a finished job needs no rung
+        if todo and todo[0] not in ("short_render", "assemble") and not side:   # a re-render of a finished job needs no rung
             # owner 2026-12-06: every rung checked before the pipeline starts; a failure stops it with the fix (no silent skips)
             from . import precheck
             bad = None
@@ -1266,11 +1293,31 @@ class Studio:
             off = precheck.skips(bad)
             if off:
                 cfg = dict(cfg, **off)
-        if s.get("url"):   # owner 2026-12-03: the whole YouTube source, fetched once in the background for local clips
+        if s.get("url") and not side:   # owner 2026-12-03: the whole YouTube source, fetched once in the background for local clips
             from . import source_visuals
             source_visuals.start_full_download(j.dir, s["url"], log, cfg)
         for st in stages_for(mode):
             if st in j.state.get("done", []): continue
+            if side and st not in only: continue
+            if not side and par["thread"] is not None and st in PAR_SHORT: continue   # the side thread has these
+            if (not side and st in PAR_SHORT and mode == "both" and cfg.get("parallel_short", True) and not s.get("smoke")
+                    and {"script", "short_script", "review"} <= set(j.state.get("done", []))):
+                # the Short's footage, narration, pictures and render need nothing from the explainer and the explainer nothing
+                # from them: from here they run side by side
+                release_gpu()
+                todo_s = {x for x in PAR_SHORT if x not in j.state.get("done", []) and x in stages_for(mode)}
+                par["todo"] = todo_s
+                def _side(todo_s=todo_s):
+                    sstop = lambda: stop() or par.get("abort", False)   # the explainer failed or stopped: the Short stops too
+                    try: self._stages(j, s, dict(cfg), wg, log, sstop, dbg, jid, only=todo_s)
+                    except BaseException as e_: par["err"].append(e_)
+                    finally:
+                        try: gpu_lock.release_all()
+                        except Exception: pass
+                par["thread"] = threading.Thread(target=contextvars.copy_context().run, args=(_side,), daemon=True, name=f"short-side-{jid}")
+                log(f"The Short runs beside the explainer from here ({', '.join(x for x in STAGES if x in todo_s)})")
+                par["thread"].start()
+                continue
             if st in ("short_stock", "broll") and s.get("url"):
                 from . import source_visuals
                 source_visuals.wait_full_download(j.dir, log, float(cfg.get("source_download_wait_min", 10)))
@@ -1280,9 +1327,14 @@ class Studio:
                 gpu_held = False
             if gpu_held and st not in GPU_STAGES:
                 release_gpu()
+            if gpu_held and par["thread"] is not None and par.get("want", set()) - {threading.get_ident()}:
+                # the Short and the explainer side by side: a thread holds the GPU across its GPU stages, so at every stage
+                # boundary it hands the GPU over when this job's other video is waiting for it (they take turns, stage by stage)
+                release_gpu(); time.sleep(1.0)
 
             if stop():
                 release_gpu()
+                if side: return   # the job's own loop stops the job
                 j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); finish_partial(j, cfg, log); return
 
             if st in GPU_STAGES:
@@ -1314,7 +1366,11 @@ class Studio:
                         from . import scheduler as _sch
                         _pr = {"prio": _sch.job_class(j.state)}
                         _sch.vram_admit(float(cfg.get("scheduler_vram_min_gb", 6)), float(cfg.get("scheduler_vram_wait_s", 120)), log)
-                    if gpu_lock.acquire(desc=f"job:{jid}:{st}", timeout=wait_s if light else None, on_wait=None if light else _waiting, **_pr):
+                    _me = threading.get_ident()
+                    if not light: par.setdefault("want", set()).add(_me)
+                    try: _got = gpu_lock.acquire(desc=f"job:{jid}:{st}", timeout=wait_s if light else None, on_wait=None if light else _waiting, **_pr)
+                    finally: par.get("want", set()).discard(_me)
+                    if _got:
                         gpu_held = True
                     else:
                         b = gpu_lock.busy_elsewhere() or {}
@@ -1338,7 +1394,7 @@ class Studio:
                                 if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
                                 log(f"Conveyor revisit stopped ({type(e_).__name__}: {str(e_)[:200]}); those beats keep their cards")
 
-            if _sched_on(cfg): self._preempt_point(j, jid, st, gpu_held, log)
+            if _sched_on(cfg) and not side: self._preempt_point(j, jid, st, gpu_held, log)
             dbg.manual(st)
             j.save(prog={"out": output_of(st), "stage": st, "n": 0, "of": 0})
             if st == "assemble":   # every picture is in: say where the rung time went and which rungs were switched off
@@ -1437,11 +1493,13 @@ class Studio:
                     short.do_stock(j.dir, sp, cfg, log, stop); _plan_long_stock(j, mode, cfg, log, stop)
                     if "short_voice" not in j.state.get("done", []):
                         log("Footage done while the GPU was busy; the narration waits for the GPU")
-                        gpu_lock.acquire(desc=f"job:{jid}:short_voice",
-                                         on_wait=lambda m: log(f"Waiting: GPU busy ({(m or {}).get('desc') or 'another job'}) before the narration"))
+                        _me = threading.get_ident(); par.setdefault("want", set()).add(_me)
+                        try: gpu_lock.acquire(desc=f"job:{jid}:short_voice",
+                                              on_wait=lambda m: log(f"Waiting: GPU busy ({(m or {}).get('desc') or 'another job'}) before the narration"))
+                        finally: par.get("want", set()).discard(_me)
                         gpu_held = True
                         _need_tts(wg, cfg); short.do_voice(j.dir, sp, cfg, wg, log, stop)
-                        d = j.state.get("done", []); d.append("short_voice"); j.save(done=d)
+                        j.mark_done("short_voice")
                 elif st == "short_stock":
                     from . import tts
                     kok = tts.is_local(cfg)
@@ -1455,7 +1513,7 @@ class Studio:
                         log("Footage and narration run in parallel")
                         try: short.do_voice(j.dir, sp, cfg, wg, log, stop)
                         finally: th.join()   # never leave footage running into a retry
-                        d = j.state.get("done", []); d.append("short_voice"); j.save(done=d)
+                        j.mark_done("short_voice")
                         if errs: raise errs[0]
                     else: short.do_stock(j.dir, sp, cfg, log, stop); _plan_long_stock(j, mode, cfg, log, stop)
                 elif st == "short_voice": _need_tts(wg, cfg); short.do_voice(j.dir, sp, cfg, wg, log, stop)
@@ -1630,9 +1688,22 @@ class Studio:
                         except Exception as e: log(f"  explainer thumbnail failed ({str(e)[:200]})")
             if stop():
                 release_gpu()
+                if side: return   # the job's own loop stops the job
                 j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); finish_partial(j, cfg, log); return
-            d = j.state.get("done", []); d.append(st); j.save(done=d)
+            j.mark_done(st)
             if st in ("script", "short_script"): _send_music(j, cfg, log, ("long",) if st == "script" else ("short",))
+        if side:
+            release_gpu(); return
+        if par["thread"] is not None:
+            release_gpu()
+            if par["thread"].is_alive():
+                log("Explainer done; waiting for the Short (it runs beside it)")
+                par["thread"].join()
+            if par["err"]: raise par["err"][0]
+            if not par.get("todo", set()) <= set(j.state.get("done", [])):
+                if stop():
+                    j.save(status="stopped"); log("Stopped"); self.cancel.discard(jid); finish_partial(j, cfg, log)
+                return   # the Short paused (visual review) or stopped: the job waits with it
         _npost = len(POST_STAGES); j.save(post_stages={})
         smoke = {}
         with PostStage(j, "smoke", log, stop, cfg, 1, _npost) as ps_:   # owner 2026-12-05: every beat scanned against beat_smoke.CATALOG

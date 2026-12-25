@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "scripts" / "flow_batch_driver.py"
 
 
+_FLOW = threading.Lock()   # one Flow message at a time in this process (one signed-in Flow browser profile)
+
+
 def _off_file(cfg):
     return Path(cfg.get("jobs_dir") or r"F:\videos_test\jobs").parent / "flow_batch_off.json"
 
@@ -103,7 +106,12 @@ def run(cfg, job, beats, log, stop=lambda: False, sub="flow_batch", project=None
     for i, chunk in enumerate(chunks):
         if stop(): raise RuntimeError("cancelled")
         if len(chunks) > 1: log(f"Flow batch: message {i + 1} of {len(chunks)} ({len(chunk)} beat(s))")
-        pics, code = _one(cfg, job, chunk, log, stop, sub, wd, project, n, k0 + i)
+        if not _FLOW.acquire(blocking=False):   # 2026-12-24: the Short and the explainer run side by side; one signed-in Flow browser
+            log("Flow batch: the Flow browser is busy with this job's other video; waiting for it")
+            while not _FLOW.acquire(timeout=5):
+                if stop(): raise RuntimeError("cancelled")
+        try: pics, code = _one(cfg, job, chunk, log, stop, sub, wd, project, n, k0 + i)
+        finally: _FLOW.release()
         got.update(pics)
         n += len(chunk)
         if code == 3 or not enabled(cfg)[0]: break   # Flow refused / flagged: no further message
