@@ -768,6 +768,13 @@ def editorial_review(llm, plan, meta, transcript, cfg, log, stop=None):
     """
     if stop and stop():
         raise RuntimeError("stopped")
+    cap = plan.get("word_cap")
+    have = sum(_nw(s["vo"]) for s in plan.get("sections") or [] if not s.get("cta"))
+    if cap and not plan.get("smoke") and have >= int(cap):
+        # 2026-12-24: the script already fills its length; every attempt to grow a beat fails (5 wasted rounds). The opinion
+        # and the joke still come from the script's take and the punch-up pass.
+        log(f"  editorial review: skipped - the script is {have} words, already at its {int(cap)}-word length")
+        return plan
     candidate = deepcopy(plan)
     try:
         _editorial_review_candidate(llm, candidate, meta, transcript, cfg, log, stop)

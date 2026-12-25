@@ -43,3 +43,13 @@ class WordCap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FullScript(unittest.TestCase):
+    def test_a_script_already_at_its_length_skips_the_pass(self):
+        plan = {"sections": [{"id": "b0", "vo": BASE}], "word_cap": 20}
+        llm = MagicMock(); logs = []
+        out = writer.editorial_review(llm, plan, {}, "source text", {}, logs.append)
+        self.assertIs(out, plan); self.assertFalse(llm.trace.called)
+        self.assertTrue(any("skipped" in m for m in logs))
+        self.assertNotIn("editorial_warnings", plan)
