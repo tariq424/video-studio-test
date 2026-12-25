@@ -142,3 +142,47 @@ def test_short_clip_is_not_picked_for_a_longer_slot(tmp_path, monkeypatch):
     monkeypatch.setattr(beat_smoke, "_probe", lambda p: (1920, 1080, 3.0))
     assert sr.pick(data, tmp_path, pub, "b1", set(), secs=4.0) is None
     assert sr.pick(data, tmp_path, pub, "b1", set(), secs=2.5)["src"] == "media/c.jpg"
+
+
+def _undo_setup(tmp_path, monkeypatch, after):
+    from studio import edit, review, gpu_lock, beat_smoke, legal_gate, pipeline, short_variety as sv
+    import contextlib
+    pub, data = _pub(tmp_path)
+    for n in ("d.jpg", "e.jpg"): (pub / "media" / n).write_bytes(b"x" * 20)
+    (tmp_path / "output").mkdir(); (tmp_path / "output" / "short_final.mp4").write_bytes(b"v")
+    _Job.store = {"smoke_open": {"short_final.mp4": {"b1": [("same-picture", "x")], "b2": [("same-picture", "y"), ("held-frame", "shot 0: y")]}}}
+    monkeypatch.setattr(pipeline, "Job", _Job)
+    monkeypatch.setattr(beat_smoke, "scan", lambda mp4, d, log=print, only=None, report=True: after)
+    pool = [{"src": f"media/{n}", "root": pub, "type": "image", "tag": "G", "kind": "own", "beat": None, "words": set()}
+            for n in ("d.jpg", "e.jpg")]
+    monkeypatch.setattr(sv, "_pool", lambda j, p: [])
+    monkeypatch.setattr(legal_gate, "_extra_pool", lambda d, j, p: pool)
+    monkeypatch.setattr(legal_gate, "_framed", lambda cfg, p, log: (lambda cb, b, n, moves: cb))
+    monkeypatch.setattr(edit, "kind", lambda j: "short")
+    monkeypatch.setattr(edit, "workspace", lambda j, k=None: Path(j))
+    monkeypatch.setattr(edit, "open_beat", lambda j, b, c, l: {"beats": {b: {"secs": 4.0}}})
+    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l, **kw: f"c_{b}")
+    calls = []
+    monkeypatch.setattr(edit, "apply_batch", lambda j, batch, c, l: calls.append(("apply", [x[0] for x in batch])))
+    monkeypatch.setattr(edit, "undo", lambda j, l: calls.append(("undo",)))
+    monkeypatch.setattr(gpu_lock, "holder", lambda desc="", **k: contextlib.nullcontext())
+    return calls
+
+
+def test_beat_that_only_kept_an_old_bug_is_not_undone(tmp_path, monkeypatch):
+    # 2026-12-24: s2 went {same-picture, held-frame} -> {same-picture}; the undo re-rendered 3 clean beats (508 s)
+    calls = _undo_setup(tmp_path, monkeypatch, {"b2": [("same-picture", "y")]})
+    left = sr.repair(tmp_path, {}, log=lambda *a: None)
+    assert calls == [("apply", ["b1", "b2"])]
+    assert left == {"short_final.mp4": ["b2"]}
+
+
+def test_past_the_budget_a_worse_beat_is_undone_without_a_second_render(tmp_path, monkeypatch):
+    import time as _t
+    calls = _undo_setup(tmp_path, monkeypatch, {"b2": [("flash", "new")]})
+    real = _t.monotonic; t0 = real()
+    seq = iter([t0, t0, t0, t0, t0, t0])   # inside the budget until the splice is done ...
+    monkeypatch.setattr(sr.time, "monotonic", lambda: next(seq, t0 + 10_000))   # ... then far past it
+    left = sr.repair(tmp_path, {"smoke_repair_budget_s": 600}, log=lambda *a: None)
+    assert calls == [("apply", ["b1", "b2"]), ("undo",)]
+    assert set(left["short_final.mp4"]) == {"b1", "b2"}

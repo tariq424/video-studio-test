@@ -266,15 +266,23 @@ def repair(job, cfg, log=print, stop=lambda: False):
                 with gpu_lock.holder(desc=f"smoke-repair:{job.name}:{len(batch)} beat(s)", timeout=wait):
                     edit.apply_batch(job, batch, cfg, log)
                 left = beat_smoke.scan(mp4, json.loads(tj.read_text(encoding="utf-8")), log, only=set(done))
-                if left:
+                was = full if isinstance(full, dict) else flags
+                # 2026-12-24: undo only a beat the splice made WORSE (a bug it did not have). A beat that merely kept one of its
+                # old bugs is better than before; undoing it re-rendered every clean beat of the pass (508 s, budget overrun).
+                worse = {b for b, fs in left.items() if _codes(fs) - _codes((was or {}).get(b))}
+                if left and not worse:
+                    log(f"  smoke repair {name}: {', '.join(sorted(left))} still flagged, but no worse than before the splice; kept")
+                if worse:
                     # Grok 12-16: a repair never leaves a beat worse - undo the pass, re-apply only the beats that came out clean
-                    keep = [x for x in batch if owner[x[0]] not in left]
-                    log(f"  smoke repair {name}: {', '.join(sorted(left))} still flagged after the splice; undoing the pass"
-                        + (f" and re-applying the {len(keep)} clean beat(s)" if keep else ""))
+                    keep = [x for x in batch if owner[x[0]] not in worse]
+                    late = time.monotonic() > deadline   # past the budget: undo only, never a second render pass
+                    log(f"  smoke repair {name}: {', '.join(sorted(worse))} worse after the splice; undoing the pass"
+                        + (f" and re-applying the {len(keep)} clean beat(s)" if keep and not late else
+                           " (budget spent: the clean beats are not re-rendered)" if keep else ""))
                     with gpu_lock.holder(desc=f"smoke-repair-undo:{job.name}", timeout=wait):
                         edit.undo(job, log)
-                        if keep: edit.apply_batch(job, keep, cfg, log)
-                    done = [d for d in done if d not in left]
+                        if keep and not late: edit.apply_batch(job, keep, cfg, log)
+                    done = [d for d in done if d not in worse and not (late and keep)]
                 rest = [x for x in (flags if isinstance(flagged, dict) else flagged) if x not in done]
                 smoke[name] = sorted(set(rest) | set(left))
                 log(f"  smoke repair {name}: {len(done)} beat(s) re-spliced, {len(left)} still flagged after the re-scan")
