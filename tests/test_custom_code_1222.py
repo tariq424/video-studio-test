@@ -72,12 +72,13 @@ def test_failure_is_remembered_no_loop(tmp_path):
     assert out is None and "already failed" in why and writes == [1]
 
 
-def test_refused_code_is_not_rendered(tmp_path):
+def test_an_invented_number_is_dropped_before_it_renders(tmp_path):
+    """12-25: an unsaid figure is removed from the scene (it never reaches the screen); the drawing itself still renders."""
     cfg = {"custom_code_cache": str(tmp_path / "cache")}
     renders = []
-    out, why = cc.make(cfg, "s", VO, tmp_path / "a.mp4", 5, log=lambda *a: None, writer=lambda *a: 'ctx.fillText("99 percent",1,1);',
-                       renderer=_fake_render(renders))
-    assert out is None and "refused" in why and renders == []
+    out, why = cc.make(cfg, "s", VO, tmp_path / "a.mp4", 5, log=lambda *a: None,
+                       writer=lambda *a: 'ctx.fillRect(0,0,W,H); ctx.fillText("99 percent",1,1);', renderer=_fake_render(renders))
+    assert out and len(renders) == 1
 
 
 def test_tests_never_reach_the_model(tmp_path):

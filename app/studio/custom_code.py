@@ -119,29 +119,74 @@ def validate(code, vo, shot=""):
     bad = BANNED.search(bare)
     if bad: return f"uses '{bad.group(1)}' (not allowed in a drawn scene)"
     if "ctx." not in bare: return "draws nothing (no ctx call)"
+    sv = _said(vo, shot)
+    shown = [s for s in texts(code) if _shown(s)]
+    n_words = sum(_nwords(s) for s in shown)
+    if n_words > MAX_WORDS: return f"{n_words} words of text (max {MAX_WORDS}): a picture, not a page of text"   # canary 3
+    for s in shown:
+        why = _unsaid(s, sv)
+        if why: return why
+    return None
+
+
+def _said(vo, shot=""):
+    """-> (numbers, words, stems) the narration says; numbers spelled for the voice count as digits too."""
     said = f"{vo or ''} {shot or ''}"
     try:   # narration spells numbers for the voice ("five percent", "twenty twenty-six"): the scene may draw them as digits
         from .script_sanitizer import _replace_spoken_numbers
         said += " " + _replace_spoken_numbers(said)
     except Exception:
         pass
-    nums = {_norm_num(n) for n in _NUM.findall(said)}
     words = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z'\-]+", said)}
-    stems = {w[:6] for w in words if len(w) >= 6}
-    shown = [s for s in texts(code) if not (_STYLE.fullmatch(s.strip()) or "px" in s)]
-    n_words = sum(len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'%.,\-]*", s)) for s in shown)
-    if n_words > MAX_WORDS: return f"{n_words} words of text (max {MAX_WORDS}): a picture, not a page of text"   # canary 3
-    for s in shown:
-        for n in _NUM.findall(s):
-            if _norm_num(n) not in nums and _norm_num(n) != "0":   # 0: an axis origin, not a claim (canary 3)
-                return f"draws the number {n!r}, which the narration does not say"
-        for w in re.findall(r"[A-Za-z][A-Za-z'\-]{3,}", s):
-            lw = w.lower()
-            if lw in words or lw[:-1] in words or lw[:6] in stems: continue   # numbers exact; a word may change its ending
-            parts = [x for x in lw.split("-") if x]   # canary 3: "JUST-IN-CASE" for the narration's "just in case"
-            if len(parts) > 1 and all(x in words or x[:-1] in words or x[:6] in stems or len(x) < 4 for x in parts): continue
-            return f"draws the word {w!r}, which the narration does not say"
+    return {_norm_num(n) for n in _NUM.findall(said)}, words, {w[:6] for w in words if len(w) >= 6}
+
+
+def _shown(s):
+    return bool(s.strip()) and not (_STYLE.fullmatch(s.strip()) or "px" in s)
+
+
+def _nwords(s):
+    return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'%.,\-]*", s))
+
+
+def _unsaid(s, sv):
+    """-> why this on-screen string may not be drawn (a number or word the narration does not say), else None."""
+    nums, words, stems = sv
+    for n in _NUM.findall(s):
+        if _norm_num(n) not in nums and _norm_num(n) != "0":   # 0: an axis origin, not a claim (canary 3)
+            return f"draws the number {n!r}, which the narration does not say"
+    for w in re.findall(r"[A-Za-z][A-Za-z'\-]{3,}", s):
+        lw = w.lower()
+        if lw in words or lw[:-1] in words or lw[:6] in stems: continue   # numbers exact; a word may change its ending
+        parts = [x for x in lw.split("-") if x]   # canary 3: "JUST-IN-CASE" for the narration's "just in case"
+        if len(parts) > 1 and all(x in words or x[:-1] in words or x[:6] in stems or len(x) < 4 for x in parts): continue
+        return f"draws the word {w!r}, which the narration does not say"
     return None
+
+
+def prune_text(code, vo, shot="", log=None, slot="beat"):
+    """2026-12-25 (canaries: 'TIME', 'IDLE', then 19 words): the model labels its diagram with words the narration does not
+    say, and the whole scene was refused for one label. Now the label goes, the drawing stays: a string literal with an unsaid
+    word or number is blanked, then the longest labels are blanked until the text fits MAX_WORDS. It only ever removes text,
+    so validate's rules still hold; comments are left alone (validate ignores them)."""
+    sv = _said(vo, shot)
+    lits = [m for m in _STR.finditer(code) if _shown(m.group(0)[1:-1])]
+    cut = set()
+    for m in lits:
+        if _unsaid(m.group(0)[1:-1], sv): cut.add(m.start())
+    keep = sorted((m for m in lits if m.start() not in cut), key=lambda m: -_nwords(m.group(0)[1:-1]))
+    total = sum(_nwords(m.group(0)[1:-1]) for m in keep)
+    for m in keep:
+        if total <= MAX_WORDS: break
+        cut.add(m.start()); total -= _nwords(m.group(0)[1:-1])
+    if not cut: return code
+    out, last = [], 0
+    for m in lits:
+        if m.start() in cut:
+            q = m.group(0)[0]; out.append(code[last:m.start()]); out.append(q + q); last = m.end()
+    out.append(code[last:])
+    if log: log(f"  {slot}: code-drawn scene - {len(cut)} label(s) dropped (unsaid words or over {MAX_WORDS} words); the drawing stays")
+    return "".join(out)
 
 
 _OWN_DRAW = re.compile(r"(?m)^\s*(?:function\s+draw\s*\(|(?:const|let|var)\s+draw\s*=)")
@@ -247,6 +292,7 @@ def make(cfg, shot, vo, out_mp4, duration, log=print, slot="beat", writer=None, 
             h = hint
             for n in range(tries):
                 code = rename_names((write(cfg, shot, vo, duration, log, h) if h else write(cfg, shot, vo, duration, log)) or "")
+                code = prune_text(code, vo, shot, log, slot)
                 why = validate(code, vo, shot)
                 if not why: break
                 if n + 1 < tries:
