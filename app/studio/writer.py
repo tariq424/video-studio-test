@@ -800,6 +800,8 @@ def _editorial_review_candidate(llm, plan, meta, transcript, cfg, log, stop=None
     for attempt in range(tries):
         if attempt: log(f"  editorial review: attempt {attempt + 1} of {tries} ({len(accepted)} of {len(budgets)} beats passed so far)")
         grow = (1.15, 3) if plan.get("smoke") else (1.7, 15)   # a 30-second smoke test must stay ~30 s after this pass
+        if plan.get("word_cap") and not plan.get("smoke"):   # 2026-12-24: a Short's beats grew 1.7x + 15 each, 272 -> 628 words for a 120 s Short
+            grow = (max(1.0, min(grow[0], float(plan["word_cap"]) / max(1, sum(budgets.values())))), 3)
         sections = [{"id": s["id"], "vo": s["vo"], "max_words": int(grow[0] * budgets[s["id"]] + grow[1])}
                     for s in plan["sections"] if not s.get("cta") and s["id"] not in accepted]
         if not sections: break

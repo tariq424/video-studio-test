@@ -376,6 +376,7 @@ def write_short(cfg, meta, transcript, secs, mode, long_title, log, stop, srcdir
         if smoke:   # 30-second test: plain summary -> trimmed in code to its main fact (+ opinion) -> one punch-up joke per beat
             trim_smoke(plan, log)
         else:
+            plan["word_cap"] = int(max(wmax, total) * 1.1)   # 2026-12-24: the editorial pass may not grow the Short past its requested length (120 s came out 214 s)
             editorial_review(llm, plan, meta, transcript, cfg, log, stop)
             if plan.get("editorial_warnings"):
                 jargon_check(llm, plan, cfg, log, source_notes=notes)   # the review gave up: explanations still go in (protected)
