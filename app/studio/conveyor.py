@@ -26,7 +26,7 @@ of another shape is fitted whole over a blurred copy of itself, a short one play
 with a slow rigid push (no slowed-down judder). Settings: conveyor_on, conveyor_rung_secs (120), conveyor_rungs,
 conveyor_gallery_max (6), conveyor_pool_wait_secs (300).
 """
-import copy, json, re, threading, time
+import contextvars, copy, json, re, threading, time
 from pathlib import Path
 
 from . import media
@@ -1650,7 +1650,18 @@ def _pend(cfg, job, bid, rung, now=None):
     return None
 
 
-def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), legal=None, allow_pend=True):
+STOCK_RUNGS = ("source", "koda", "stock", "stock_similar", "animated_still")   # Loop A: real footage found and judged, no drawing
+
+
+def split_chain(ch):
+    """2026-12-24 (owner: two loops): a beat's rungs -> (stock part, rung part). The stock part is the chain's leading run of
+    real-footage rungs (Loop A); the rest - Flow, makers, STAGE, drawn scenes, the later real rungs - is Loop B's."""
+    n = 0
+    while n < len(ch) and ch[n] in STOCK_RUNGS: n += 1
+    return list(ch[:n]), list(ch[n:])
+
+
+def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), legal=None, allow_pend=True, rungs=None, floor=True):
     """One beat down the belt. -> state record {rung, why, secs, tries}. legal: the third-party budget (legal_budget) - under it
     the source rung makes only a short muted evidence snippet and the rest of the beat walks on for our own picture."""
     job = Path(job); bid = v["id"]; t_b = time.time()
@@ -1664,7 +1675,9 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     tries = []; snippet = None; rest = float(secs)
     qc_retry_armed = False
     parked = None
-    for rung in ([v["canary_rung"]] if v.get("canary_rung") in RUNGS else _walk_order(cfg, pool_row, job, bid, planned)):   # canary (12-22)
+    walk = ([v["canary_rung"]] if v.get("canary_rung") in RUNGS else
+            list(rungs) if rungs is not None else _walk_order(cfg, pool_row, job, bid, planned))   # canary (12-22); rungs: Loop A / B
+    for rung in walk:
         if stop(): raise RuntimeError("cancelled")
         if parked and rung not in REAL_WHILE_PENDING:   # parked for Koda: no generated / stand-in fallback fires meanwhile
             tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": f"held: waiting for Koda ({parked})", "skipped": True}); continue
@@ -1812,6 +1825,10 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         return {"rung": "pending", "file": None, "why": f"pending Koda ({parked})", "secs": round(time.time() - t_b, 1), "tries": tries,
                 "slot": round(secs, 2), "revisit": "koda", "pend_rung": parked, "look": look_of(pool_row), "fit": None}
     if snippet: legal["used"] -= snippet["secs"]   # the card alone; the snippet is not shown
+    if not floor:   # Loop A: no real footage passed - the beat goes to the failed-stock queue for the rungs (never a card here)
+        log(f"  {bid}: no stock passed in {time.time() - t_b:.0f}s; to the rung queue")
+        return {"rung": "stock_failed", "file": None, "why": "no stock passed", "secs": round(time.time() - t_b, 1), "tries": tries,
+                "slot": round(secs, 2), "look": look_of(pool_row), "fit": None}
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
     log(f"  {bid}: card (no rung passed in {time.time() - t_b:.0f}s)")
     try:   # ABSTRACT-MEDIA-DELIVERY: a floor is never silent - flagged; the beat's Koda media ask (stock_exchange.note) collects it later
@@ -1886,11 +1903,8 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
     # specific beats first (real media, no Flow needed), then the made ones - by then the Flow batch has had its time
     order = sorted(range(len(todo)), key=lambda i: (look_of(pool.get(todo[i][1]["id"])) != "specific", i))
     waited = False
-    for idx in order:
-        s, v = todo[idx]
-        if stop(): raise RuntimeError("cancelled")
-        if locked(job, v, state): continue
-        pause_between_beats(job, v["id"])
+    def flow_wait(v):
+        nonlocal waited
         if (not waited and float(cfg.get("conveyor_flow_wait_secs", 0) or 0) > 0   # owner 2026-12-16: 0 = never wait for Flow
                 and look_of(pool.get(v["id"])) == "made" and st and st.get("flow_ids") and not st["flow_done"].is_set()):
             waited = True; w0 = time.time()
@@ -1917,16 +1931,107 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
                         log(f"  conveyor: another job took the GPU ({b.get('desc') or 'unknown'}); the made beats go on GPU-light")
                         gpu_lock.set_yield(w)
             log(f"  conveyor: Flow batch {'done' if st['flow_done'].is_set() else 'still running'} after {(time.time() - w0) / 60:.1f} min")
-        slot = secs_of.get(v["id"], 6.0)
-        secs = round(slot * 1.08 + OVERLAP, 2)
-        if not locked(job, v, state):   # harness rule 3: the beat is visibly running while it walks
-            state[v["id"]] = {"state": "running", "since": round(time.time(), 1)}; _write(sf, state)
-        state[v["id"]] = beat(cfg, job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, named, legal)
-        _write(sf, state); n_new += 1
-        if save: save(plan)
-        if n_new % 10 == 0:
-            done = sum(1 for _, x in todo if locked(job, x, state))
-            log(f"Conveyor: {done} of {len(todo)} beats locked ({(time.time() - t_all) / 60:.1f} min)")
+
+    slock = threading.Lock()   # the two loops share the state file and the plan
+
+    def put(bid, rec):
+        nonlocal n_new
+        with slock:
+            state[bid] = rec; _write(sf, state); n_new += 1
+            if save:
+                for _i in range(5):   # the other loop may be locking a beat into the plan right now
+                    try: save(plan); break
+                    except RuntimeError: time.sleep(0.05)
+            if n_new % 10 == 0:
+                done = sum(1 for _, x in todo if locked(job, x, state))
+                log(f"Conveyor: {done} of {len(todo)} beats locked ({(time.time() - t_all) / 60:.1f} min)")
+
+    def running(bid):
+        with slock:
+            state[bid] = {**(state.get(bid) or {}), "state": "running", "since": round(time.time(), 1)}; _write(sf, state)
+
+    def secs_for(v):
+        return round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2)
+
+    two = bool(cfg.get("conveyor_two_loops", True)) and legal is None   # an evidence-snippet budget stays one walk
+    if not two:
+        for idx in order:
+            s, v = todo[idx]
+            if stop(): raise RuntimeError("cancelled")
+            if locked(job, v, state): continue
+            pause_between_beats(job, v["id"])
+            flow_wait(v)
+            running(v["id"])
+            put(v["id"], beat(cfg, job, plan, s, v, secs_for(v), pool.get(v["id"]) or {}, idx, prev, log, stop, named, legal))
+    else:
+        # 2026-12-24 (owner: "decouple stock and rungs work and a separate queue for failed stocks"): Loop A finds and judges
+        # real footage for every beat (network + the vision check on the walk's GPU hold, never a drawing); a beat it cannot
+        # serve goes on the failed-stock queue (durable: its state record says stock_failed, a resume sends it straight to the
+        # rungs). Loop B - this thread, with the GPU - takes beats off that queue and walks the rest of the ladder, the card
+        # the final floor. Neither loop waits on the other's beats; passed stock and rung renders meet in the state file.
+        import queue as _q
+        fq = _q.Queue(); a_list = []; prior = {}; ways = {}
+        for idx in order:
+            s, v = todo[idx]
+            if locked(job, v, state): continue
+            bid = v["id"]; row = pool.get(bid) or {}
+            ch = [v["canary_rung"]] if v.get("canary_rung") in RUNGS else _walk_order(cfg, row, job, bid, _planned(job, bid))
+            pre, rest = split_chain(ch) if not v.get("canary_rung") else ([], ch)
+            ways[bid] = (idx, s, v, row, pre, rest)
+            rec0 = state.get(bid) or {}
+            if rec0.get("rung") == "stock_failed" or not pre:   # resumed from the queue, or no stock rung leads its chain
+                prior[bid] = list(rec0.get("tries") or []); fq.put(bid)
+            else:
+                a_list.append(bid)
+        log(f"Conveyor: two loops - {len(a_list)} beat(s) to the stock loop, {fq.qsize()} straight to the rung loop")
+        a_err = []
+        from . import gpu_lock as _gl
+        owner = threading.get_ident() if _gl.held_by_me() else None
+
+        def loop_a():
+            if owner is not None: _gl.lend_to_me(owner)   # the vision check shares the walk's GPU hold (no GPU of its own)
+            try:
+                for bid in a_list:
+                    if stop(): break
+                    idx, s, v, row, pre, rest = ways[bid]
+                    pause_between_beats(job, bid)
+                    running(bid)
+                    rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, rungs=pre, floor=False)
+                    put(bid, rec)
+                    if rec.get("rung") == "stock_failed":
+                        prior[bid] = list(rec.get("tries") or []); fq.put(bid)
+            except BaseException as e:
+                a_err.append(e)
+            finally:
+                _gl.unlend(); fq.put(None)
+
+        ta = threading.Thread(target=contextvars.copy_context().run, args=(loop_a,), daemon=True, name=f"stock-loop-{job.name}")
+        ta.start()
+        try:
+            while True:
+                if stop(): raise RuntimeError("cancelled")
+                try: bid = fq.get(timeout=5)
+                except _q.Empty: continue
+                if bid is None:   # the stock loop is done: whatever is still queued goes now, then the rung loop ends
+                    left = []
+                    while True:
+                        try: x = fq.get_nowait()
+                        except _q.Empty: break
+                        if x is not None: left.append(x)
+                    for x in left: fq.put(x)
+                    if not left: break
+                    fq.put(None); continue
+                idx, s, v, row, pre, rest = ways[bid]
+                if locked(job, v, state): continue
+                pause_between_beats(job, bid)
+                flow_wait(v)
+                running(bid)
+                rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, rungs=rest, floor=True)
+                rec["tries"] = prior.get(bid, []) + list(rec.get("tries") or [])
+                put(bid, rec)
+        finally:
+            ta.join()
+        if a_err: raise a_err[0]
     try:   # Tariq 2026-12-20: parked beats (Koda still working) are collected now - every other beat is already walked
         if come_back(cfg, job, plan, log, stop, save):
             state.update(_read(sf, {}))

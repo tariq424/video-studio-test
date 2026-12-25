@@ -39,7 +39,7 @@ def test_stop_video_takes_effect_between_beats_and_keeps_walked_beats(tmp_path, 
     job, plan = _setup(tmp_path, monkeypatch)
     walked = []
 
-    def fake_beat(cfg, job_, plan_, s, v, secs, row, idx, prev, log, stop, named=(), legal=None):
+    def fake_beat(cfg, job_, plan_, s, v, secs, row, idx, prev, log, stop, named=(), legal=None, **k):
         walked.append(v["id"])
         if len(walked) == 2:   # "Stop video" pressed while beat 2 walks
             st = json.loads((job / "state.json").read_text(encoding="utf-8")); st.update(pause_req=True, cancel_req=True)

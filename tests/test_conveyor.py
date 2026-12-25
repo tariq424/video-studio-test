@@ -375,7 +375,7 @@ def test_specific_beats_walk_first_and_report_coherence(tmp_path, monkeypatch):
     monkeypatch.setattr(conveyor, "legal_budget", lambda *a, **k: None)
     monkeypatch.setattr(scene_lib, "bundle", lambda log=print: None)
     walked = []
-    monkeypatch.setattr(conveyor, "beat", lambda cfg, job, plan, s, v, secs, row, idx, prev, log, stop, named=(), legal=None:
+    monkeypatch.setattr(conveyor, "beat", lambda cfg, job, plan, s, v, secs, row, idx, prev, log, stop, named=(), legal=None, **k:
                         (walked.append(v["id"]), {"rung": "flow", "fit": 3 if v["id"] == "s0_0" else 2, "tries": [], "look": conveyor.look_of(row)})[1])
     lines = []
     conveyor.run({}, job, plan, lines.append)
