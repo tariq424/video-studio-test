@@ -86,6 +86,21 @@ def texts(code):
     return out
 
 
+_OWN_NAMES = re.compile(r"(?<![\w$.])(top|parent|self|open|frames)(?![\w$])")
+
+
+def rename_names(code):
+    """2026-12-25 (canary on 136c3ad: "uses 'top'"): the prompt bans these names even for the model's own variables and it
+    still writes `const top = H * 0.1`. A bare top / parent / self / open / frames (never a property after '.', never inside a
+    string such as textBaseline 'top') becomes _top etc. before validate: it only takes access away - a bare `top` that meant
+    the page's window.top now names nothing - so the one attempt is not thrown away for a variable name."""
+    out, last = [], 0
+    for m in _STR.finditer(code):
+        out.append(_OWN_NAMES.sub(r"_\1", code[last:m.start()])); out.append(m.group(0)); last = m.end()
+    out.append(_OWN_NAMES.sub(r"_\1", code[last:]))
+    return "".join(out)
+
+
 def _norm_num(s):
     return s.replace(",", "").rstrip(".")
 
@@ -225,7 +240,7 @@ def make(cfg, shot, vo, out_mp4, duration, log=print, slot="beat", writer=None, 
         else:
             if writer is None and os.environ.get("PYTEST_CURRENT_TEST"):
                 return None, "tests never reach the model (custom_code)"
-            code = (writer or _write_code)(cfg, shot, vo, duration, log)
+            code = rename_names((writer or _write_code)(cfg, shot, vo, duration, log) or "")
             how = "new code"
             why = validate(code, vo, shot)
             if why:
