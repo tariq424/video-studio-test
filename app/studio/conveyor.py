@@ -1423,7 +1423,7 @@ def _r_recon(c):
 
 def _r_custom_code(c):
     """Tariq 2026-12-22 (via Koda): a small code-drawn scene (Canvas 2D, about 20-40 lines) of the beat's own words and numbers.
-    One model attempt, cached by prompt hash, 30 s render cap; any failure -> the card. Labelled 'code-drawn' on screen."""
+    Up to two model attempts (the second told why the first was refused), cached by prompt hash, 30 s render cap; then the card. Labelled 'code-drawn' on screen."""
     from . import custom_code
     raw = c["tmp"] / "custom_code_raw.mp4"
     out, why = custom_code.make(c["cfg"], c["shot"], c["vo"], raw, min(12.0, c["secs"]), c["log"], slot=c["bid"])
@@ -1433,7 +1433,15 @@ def _r_custom_code(c):
     intent = "a flat, code-drawn diagram (simple shapes, a chart or labels) of this line's point"
     ok, why2 = check(c["cfg"], _mid_frame(out, c["tmp"] / "custom_code.jpg"), c["vo"], intent, c["deadline"], False, c["log"],
                      meta=c.setdefault("meta", {}))
-    if not ok: return None, f"code-drawn scene rejected: {why2}"
+    if not ok and int(c["cfg"].get("custom_code_attempts", 2)) > 1:
+        # 2026-12-25: the picture check refused the drawn scene (a collage, mostly text): one more attempt WITH that reason
+        c["log"](f"    custom_code: picture rejected ({str(why2)[:80]}); asking once more with the reason")
+        out = custom_code.make(dict(c["cfg"], custom_code_attempts=1), c["shot"], c["vo"], raw, min(12.0, c["secs"]), c["log"],
+                               slot=c["bid"], hint=f"the picture check rejected the drawn scene: {why2}. Draw ONE clear diagram that fills the frame, not a collage of labels")[0]
+        if out:
+            ok, why2 = check(c["cfg"], _mid_frame(out, c["tmp"] / "custom_code2.jpg"), c["vo"], intent, c["deadline"], False, c["log"],
+                             meta=c.setdefault("meta", {}))
+    if not ok or not out: return None, f"code-drawn scene rejected: {why2}"
     _, how = adapt_clip(out, c["secs"], c["out"], c["log"])
     c["ai"] = True; c["onscreen_label"] = "code-drawn"
     c["prov"] = {"provider": "custom_code", "licence": "generated", "prompt": str(c["shot"])[:400], "label": "code-drawn"}

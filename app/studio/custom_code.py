@@ -4,8 +4,9 @@ The last picture rung before the headline card, for hard beats where stock and t
 Canvas 2D scene (about 20-40 lines: simple geometry, a chart, a map, a UI) that draws the beat's own words and numbers exactly;
 stage_kit/custom/player.html plays it in headless Chrome (render.mjs) and it becomes the beat's clip.
 
-  - one model attempt per beat, no retry loop; code and render are cached by prompt hash (the same prompt never pays twice);
-    a remembered failure for that hash climbs at once
+  - up to custom_code_attempts (2) model attempts per beat: a refused answer is asked once more WITH the reason (2026-12-25:
+    one attempt failed 4 of 6 canaries, each for a different, fixable reason - collage, an unsaid word, 'top', 'TIME');
+    code and render are cached by prompt hash (the same prompt never pays twice); a remembered failure for that hash climbs at once
   - render capped at custom_code_timeout_s (30 s); a timeout or any failure -> the next rung (the card)
   - never pends, never takes the GPU lock (Canvas 2D in headless Chrome)
   - provenance rung "custom_code", on-screen label "code-drawn"
@@ -161,14 +162,15 @@ def page_js(code, duration):
             f"window.CC = {{ duration: {float(duration):.2f}, fps: {FPS}, draw: function (ctx, t, W, H) {{\n{body}\n}} }};\n")
 
 
-def _write_code(cfg, shot, vo, duration, log):
-    """One model call (no retry loop) -> the function body."""
+def _write_code(cfg, shot, vo, duration, log, hint=""):
+    """One model call -> the function body. hint: why the previous answer was refused (the second attempt)."""
     from .llm import LLM
     from .stage_rung import parse_json
     # canary 3 (12-22): given the photographic shot ("dolly down a server aisle") the model drew a poor 3D aisle that emptied
     # mid-scene; the shot is only background context - the scene is a flat diagram of what the line SAYS
     user = (f"Narration (draw its point as a flat diagram; copy its words and numbers exactly): {vo}\n"
             f"Context only - a photographic shot planned for this line; do NOT try to draw it: {shot}")
+    if hint: user += f"\nYour previous answer was refused: {hint}. Write it again and fix exactly that; keep every other rule."
     with LLM(cfg, log) as llm:
         raw = llm._chat(system(duration), user, 3000)   # canary 3: 1500 tokens cut a 120-line answer mid-line   # _chat, not chat: exactly one attempt (spec: no loop)
     return code_from(raw)
@@ -215,7 +217,7 @@ def _render(js, out_mp4, timeout, log, slot):
     return True, "rendered"
 
 
-def make(cfg, shot, vo, out_mp4, duration, log=print, slot="beat", writer=None, renderer=None):
+def make(cfg, shot, vo, out_mp4, duration, log=print, slot="beat", writer=None, renderer=None, hint=""):
     """-> (mp4 Path | None, why). Never raises. writer(cfg, shot, vo, duration, log) -> code and renderer(js, out, timeout, log,
     slot) -> (ok, why) are injectable (tests); with no writer, tests never reach the model."""
     t0 = time.time()
@@ -227,7 +229,7 @@ def make(cfg, shot, vo, out_mp4, duration, log=print, slot="beat", writer=None, 
         cfg = cfg or {}
         if not cfg.get("custom_code_on", True): return None, "custom_code rung is off"
         duration = round(max(3.0, min(12.0, float(duration or 6.0))), 1)
-        key = key_for(shot, vo, duration)
+        key = key_for(shot if not hint else f"{shot}|retry: {hint}", vo, duration)   # a retry is a new prompt: never the refused cache
         d = cache_dir(cfg)
         mp4, code_f, failed = d / f"{key}.mp4", d / f"{key}.js", d / f"{key}.failed"
         out_mp4 = Path(out_mp4)
@@ -240,9 +242,17 @@ def make(cfg, shot, vo, out_mp4, duration, log=print, slot="beat", writer=None, 
         else:
             if writer is None and os.environ.get("PYTEST_CURRENT_TEST"):
                 return None, "tests never reach the model (custom_code)"
-            code = rename_names((writer or _write_code)(cfg, shot, vo, duration, log) or "")
-            how = "new code"
-            why = validate(code, vo, shot)
+            write = writer or _write_code
+            tries = max(1, int(cfg.get("custom_code_attempts", 2)))
+            h = hint
+            for n in range(tries):
+                code = rename_names((write(cfg, shot, vo, duration, log, h) if h else write(cfg, shot, vo, duration, log)) or "")
+                why = validate(code, vo, shot)
+                if not why: break
+                if n + 1 < tries:
+                    log(f"  {slot}: code refused ({why}); asking once more with the reason")
+                    h = why
+            how = "new code" if not h else "new code, second attempt"
             if why:
                 failed.write_text(f"code refused: {why}", encoding="utf-8"); return None, f"code refused: {why}"
             code_f.write_text(code, encoding="utf-8")   # cached once accepted: a render timeout never pays for the code again

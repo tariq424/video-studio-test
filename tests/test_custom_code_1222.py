@@ -1,4 +1,4 @@
-"""custom_code rung (Tariq-approved spec via Koda, 2026-12-22): last before the card, one attempt, cached, safe, exact words."""
+"""custom_code rung (Tariq-approved spec via Koda, 2026-12-22; two attempts since 12-25): last before the card, cached, safe, exact words."""
 from pathlib import Path
 
 from app.studio import conveyor, custom_code as cc
