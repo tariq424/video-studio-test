@@ -145,6 +145,7 @@ def check(mp4, cfg, job_dir, log=print, vert=True, stop=lambda: False, only=None
             c = rep["coherence"]
             log(f"  story QC coherence: {c['shows_line']} of {c['n']} shot(s) show what is said, {c['right_kind']} the right kind of "
                 f"subject, {c['mood_only']} only the mood (average fit {c['average']}/3)")
+            rep["flagged"] += mood_repairs(rep, cfg, only, log)
     except Exception as e:
         if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
         log(f"  story QC skipped ({type(e).__name__}: {str(e)[:160]})")
@@ -156,6 +157,25 @@ def check(mp4, cfg, job_dir, log=print, vert=True, stop=lambda: False, only=None
         try: rpath.write_text(json.dumps(rep, indent=1, ensure_ascii=False), encoding="utf-8")
         except OSError: pass
     return rep["flagged"]
+
+
+def mood_repairs(rep, cfg, only=None, log=print):
+    """owner 2026-12-25 ("almost no usable videos for more than a week"): a video whose shots mostly show only the mood is not
+    usable, yet it had nothing 'off-story' to repair - Dec 21's explainer went out at fit 0.94/3 (11 of 114 shots showed what
+    was said). Below story_qc_fit_min the worst mood-only shots (fit 0 first, then 1) become repair spans too, at most
+    story_qc_mood_max per video, so the repair round replaces them from the ladder. Never on the verify pass (only)."""
+    c = rep.get("coherence") or {}
+    lim, cap = float(cfg.get("story_qc_fit_min", 2.0)), int(cfg.get("story_qc_mood_max", 12))
+    if only or not c or c.get("n", 0) < 5 or float(c.get("average", 3)) >= lim or cap <= 0: return []
+    took = {(r["a"], r["b"]) for r in rep.get("flagged") or []}
+    weak = [r for r in rep.get("shots") or [] if isinstance(r.get("fit"), int) and r["fit"] <= 1 and (r["a"], r["b"]) not in took]
+    weak.sort(key=lambda r: (r["fit"], r["a"]))
+    out = []
+    for r in weak[:cap]:
+        out.append(dict(r, why=f"only the mood (fit {r['fit']}; video fit {c['average']}/3)", mood=True))
+    if out:
+        log(f"  story QC: video fit {c['average']}/3 is under {lim:g} - the {len(out)} weakest mood-only shot(s) go to repair too")
+    return out
 
 
 def marks(flagged):
