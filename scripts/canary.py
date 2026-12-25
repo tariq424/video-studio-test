@@ -116,7 +116,8 @@ def main():
         jid = api("/api/jobs", body)["id"]; print("canary job", jid, flush=True)
         end = time.time() + a.wait_min * 60; st = {}
         while time.time() < end:
-            st = state_of(jid)
+            try: st = state_of(jid)
+            except OSError as e: print("status poll:", e, flush=True); time.sleep(30); continue   # a slow reply is not a failed canary
             if st.get("status") in TERMINAL: break
             time.sleep(30)
     else:
