@@ -92,9 +92,10 @@ def test_off_switch(tmp_path):
 
 
 def test_last_rung_before_card_in_both_chains():
-    for look in ("made", "specific"):
-        assert conveyor.CHAINS[look][-1] == "custom_code"
-    assert conveyor.chain({}, {"shot": "a chart", "vo": VO})[-1] == "custom_code"
+    for look in ("made", "specific"):   # owner 12-26: fastest first - code-drawn before the slow makers, stylized last
+        ch = conveyor.CHAINS[look]
+        assert ch[-1] == "stylized" and ch.index("stage") < ch.index("custom_code") < ch.index("makers_late")
+    assert "custom_code" in conveyor.chain({}, {"shot": "a chart", "vo": VO})
     assert "custom_code" in conveyor.RUNGS and conveyor.PROV["custom_code"] == "custom_code"
     assert "custom_code" in conveyor.TEXT_RUNGS and "custom_code" in conveyor.UPGRADE_FROM
 

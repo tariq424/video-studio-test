@@ -47,8 +47,9 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # after the picture makers, before Koda's or the keyword stock clip.
 # owner 2026-12-16 (decisions relayed by Grok Bot, confirmed "yes go"): made beats walk source, stock, gallery, makers, stage,
 # flow, stylized - Flow runs in the background only and is used when it is there; specific beats keep Koda stock right after source.
-# Tariq-approved spec relayed by Koda 2026-12-22: custom_code (a code-drawn Canvas scene, custom_code.py) is the last rung
-# before the headline card, so it only runs on hard beats where stock and the templates failed.
+# 2026-12-22 spec (custom_code last before the card) superseded 2026-12-26 by the owner-approved fastest-first order: code-drawn
+# (53 s per landed picture) now comes before the slow makers (ChatGPT ~200 s); stylized is the last rung before the card.
+# (was: code-drawn last, so it only ran on hard beats where stock and the templates failed)
 # owner 2026-12-26: Flow below the makers ("it times out so much"); ImageBot does what Flow does, first when it answers
 # owner 2026-12-26 ("best rung order with fastest render in mind"; 14 jobs measured, s per landed asset): stock 21, landed
 # picture + camera move 6-16, Cloudflare (ai_image) 15, code-drawn 53, STAGE 60, ChatGPT ~200, Unreal 93 by hand. The fast

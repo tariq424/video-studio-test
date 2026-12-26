@@ -19,8 +19,9 @@ def test_style_by_scene():
 
 def test_conveyor_tries_stage_then_stylized_before_the_card():
     made = conveyor.chain({}, {"look": "made", "shot": "a container ship at sea"})   # 2026-12-16: stock right after source
-    assert made[-2:] == ["stylized", "custom_code"] and made.index("stock") < made.index("stage") < made.index("stylized")
-    assert conveyor.chain({}, {"look": "specific", "subject": "x", "shot": "a jetliner"})[-3:] == ["stage", "stylized", "custom_code"]
+    assert made[-1] == "stylized" and made.index("stock") < made.index("stage") < made.index("stylized")   # owner 12-26: stylized last
+    sp = conveyor.chain({}, {"look": "specific", "subject": "x", "shot": "a jetliner"})
+    assert sp[-1] == "stylized" and sp.index("stage") < sp.index("custom_code") < sp.index("stylized")
     hist = conveyor.chain({}, {"look": "made", "shot": "Roman legions crossing the Rhine"})
     assert hist.index("stylized") < hist.index("stage")
 
