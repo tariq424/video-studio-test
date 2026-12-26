@@ -294,3 +294,17 @@ def test_custom_code_line_limit_counts_code_lines_only():
     from studio import custom_code as cc
     body = "\n".join(["// a comment"] * 50 + ["ctx.fillRect(0, 0, W, H);"] * 30)
     assert "lines" not in (cc.validate("window.CC={duration:5,fps:24,draw:function(ctx,t,W,H){\n" + body + "\n}};", "") or "")
+
+
+def test_watchdog_keeps_a_job_whose_render_is_still_writing(tmp_path):
+    """Job 20261226_133645: the final FFmpeg join wrote no log line for ~11 min while Studio's API did not answer; the watchdog
+    flipped the job to failed at 17:10:01 - and the join finished at 17:11:38. A media file still being written under build/
+    is a heartbeat."""
+    today = time.strftime("%Y%m%d")
+    d = _job(tmp_path, f"{today}_000004", {"status": "running", "stage": "assemble"}, 12)
+    out = d / "build" / "_assembly" / "joined.mp4"; out.parent.mkdir(parents=True); out.write_bytes(b"\0" * 4096)   # just written
+    assert job_watchdog.scan(tmp_path, current=(False, None)) == []
+    assert json.loads((d / "state.json").read_text(encoding="utf-8"))["status"] == "running"
+    old = time.time() - 15 * 60; os.utime(out, (old, old))   # the render stopped writing too: now it is orphaned
+    acts = job_watchdog.scan(tmp_path, current=(False, None))
+    assert acts and acts[0][1] == "failed"

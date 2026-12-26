@@ -24,7 +24,32 @@ POLL = 60
 NOT_PROGRESS = ("STALL WARNING", "STALLED (watchdog)")   # warnings about the silence are not a sign of life (canary 2)
 
 
+MEDIA = (".mp4", ".mov", ".webm", ".wav", ".mp3", ".png", ".jpg", ".ts", ".mkv")
+
+
+def _newest_output(job_dir, cap=20000):
+    """Newest mtime of a media file under build/ or output/ (a render or an FFmpeg join still writing). 2026-12-26 (job
+    20261226_133645): the final join logged nothing for ~11 min while Studio's API did not answer; the watchdog failed the job at
+    17:10:01 and the join finished at 17:11:38. -> 0.0 when there is none."""
+    best, n = 0.0, 0
+    for sub in ("build", "output", "short"):
+        for root, dirs, files in os.walk(Path(job_dir) / sub):
+            dirs[:] = [x for x in dirs if x not in ("node_modules", ".cache")]
+            for f in files:
+                n += 1
+                if n > cap: return best
+                if f.lower().endswith(MEDIA):
+                    try: best = max(best, os.stat(os.path.join(root, f)).st_mtime)
+                    except OSError: pass
+    return best
+
+
 def heartbeat(job_dir):
+    """The job's last sign of life: its last real log line, or a media file it is still writing (whichever is newer)."""
+    return max(_log_heartbeat(job_dir), _newest_output(job_dir))
+
+
+def _log_heartbeat(job_dir):
     """Time of the job's last real log line: warnings about its silence (Studio's stall guard writes one every 20 min,
     which kept the watchdog from ever seeing 30 quiet minutes in canary 2) do not count. Falls back to the files' mtime."""
     log = Path(job_dir) / "log.txt"
