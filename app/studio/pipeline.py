@@ -1662,14 +1662,19 @@ class Studio:
                     if any(v["type"] == "still" and not v.get("stock") for x in plan["sections"] for v in x["visuals"]): _want_wangp(wg, cfg, log)
                     render.do_stills(j.dir, plan, cfg, wg, log, stop); j.save_plan(plan)   # illustrations turn stills into motion clips
                 elif st == "premake":   # owner 2026-12-08: the planning stage's last step - every last-second render made now
-                    if not (s.get("presenter", False) or cfg.get("long_renderer", "remotion") == "ffmpeg"):
-                        from . import premake; premake.run_long(j.dir, plan, cfg, log, stop)
+                    # 2026-12-25 (job 20261225_182203): the manifest gate (late Flow upgrade, music, floors) ran AFTER premake and
+                    # changed 7 beats, so the timeline assembly rebuilt no longer matched premake's - 3 of 4 drawn pieces (29 min
+                    # of rendering, with the charts) were thrown away. Every change to the beats now happens BEFORE premake draws.
                     try:
                         from . import plan_manifest as _pm
                         _pm.finish_planning(cfg, j.dir, plan, jid, log, stop, save_plan=j.save_plan)
+                        _pm.gate_assemble(cfg, j.dir, plan, log, save_plan=j.save_plan)   # floors now, so assembly finds none
+                        plan = j.plan()
                     except Exception as e_:
                         if str(e_) == "cancelled" or type(e_).__name__ == "Paused": raise
                         log(f"Asset manifest finalize skipped ({type(e_).__name__}: {str(e_)[:200]})")
+                    if not (s.get("presenter", False) or cfg.get("long_renderer", "remotion") == "ffmpeg"):
+                        from . import premake; premake.run_long(j.dir, plan, cfg, log, stop)
                 elif st == "assemble":
                     from . import plan_manifest as _pm
                     with _pm.splice_only_assembly():

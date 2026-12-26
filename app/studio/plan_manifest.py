@@ -337,8 +337,14 @@ def build_manifest(cfg, job_dir, plan, log=print, *, music=None, jid=""):
             rung = v.get("conveyor_rung") or v.get("director_rung") or (cstate.get(bid) or {}).get("rung") or ""
             ready = _beat_ready(job, v, cstate)
             acc = None
-            if ready and path and cfg.get("broll_acceptance", True) and (cstate.get(bid) or {}).get("rung") != "card":
-                ok_, why_ = accept_media(job / path, (cstate.get(bid) or {}).get("slot"))
+            crung = (cstate.get(bid) or {}).get("rung")
+            # 2026-12-25 (job 20261225_182203): 3 chart beats ("chart over the previous picture" - no clip of their own) and 4 Koda
+            # clips shown unchanged under their licence (8 s, looped by premake to fill the slot) were floored to cards here,
+            # overruling the conveyor. A chart / drawn / card beat has no B-roll to accept; a beat the conveyor locked was fitted
+            # to its slot by the conveyor and premake - only decode and black-frame are checked for it, not its raw length.
+            drawn_beat = bool(v.get("chart") or v.get("g") or v.get("card"))
+            if ready and path and cfg.get("broll_acceptance", True) and crung != "card" and not drawn_beat:
+                ok_, why_ = accept_media(job / path, None if crung else (cstate.get(bid) or {}).get("slot"))
                 acc = why_
                 if not ok_:
                     ready = False
