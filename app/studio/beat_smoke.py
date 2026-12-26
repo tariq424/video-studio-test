@@ -814,6 +814,9 @@ def scan(mp4, data, log=print, only=None, report=True):
         for bg in b.get("bgs") or []:
             src = str(bg.get("src") or "")
             if not src or str(bg.get("tag") or "").upper().startswith(("SOURCE", "YOUR")): continue
+            # 2026-12-25 (job 20261225_182203): the cold open previews shots from the body on purpose - a body shot that is also in
+            # the cold open is not a repeat (smoke repair swapped 3 real Koda clips for reference stills over it)
+            if b.get("id") == "cold_open": continue   # body beats are still compared with each other
             if src in first_of and first_of[src] != b.get("id") and (not only or b.get("id") in only):
                 bad.setdefault(b.get("id"), []).append(("same-picture", f"{Path(src).name} is already on {first_of[src]}"))
             first_of.setdefault(src, b.get("id"))
