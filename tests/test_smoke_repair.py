@@ -180,9 +180,11 @@ def test_beat_that_only_kept_an_old_bug_is_not_undone(tmp_path, monkeypatch):
 def test_past_the_budget_a_worse_beat_is_undone_without_a_second_render(tmp_path, monkeypatch):
     import time as _t
     calls = _undo_setup(tmp_path, monkeypatch, {"b2": [("flash", "new")]})
-    real = _t.monotonic; t0 = real()
-    seq = iter([t0] * 9)   # inside the budget until the splice is done (the 9th read is the 12-25 batch fit) ...
-    monkeypatch.setattr(sr.time, "monotonic", lambda: next(seq, t0 + 10_000))   # ... then far past it
+    from studio import edit
+    t0 = _t.monotonic(); spliced = []
+    apply = edit.apply_batch
+    monkeypatch.setattr(edit, "apply_batch", lambda *a: (spliced.append(1), apply(*a)))
+    monkeypatch.setattr(sr.time, "monotonic", lambda: t0 + (10_000 if spliced else 0))   # inside the budget until the splice, then far past it
     left = sr.repair(tmp_path, {"smoke_repair_budget_s": 600}, log=lambda *a: None)
     assert calls == [("apply", ["b1", "b2"]), ("undo",)]
     assert set(left["short_final.mp4"]) == {"b1", "b2"}

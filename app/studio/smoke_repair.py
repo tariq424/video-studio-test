@@ -241,6 +241,11 @@ def repair(job, cfg, log=print, stop=lambda: False):
             n = 0
             for bid in bids:
                 if stop() or time.monotonic() > deadline: log("  smoke repair: budget spent"); break
+                # 2026-12-25 (job 20261225_214614: 11 replacements picked at ~37 s each, then time for none of them): stop
+                # picking once the batch already fills the render time that is left
+                _per = float(cfg.get("smoke_repair_secs_per_beat", 200))
+                if _per > 0 and batch and len(batch) >= (deadline - time.monotonic()) // _per:
+                    log(f"  smoke repair: the batch fills the time left ({len(batch)} re-render(s)); the rest stay for the beat editor"); break
                 b = next((x for x in data["beats"] if x.get("id") == bid), None)
                 eids = _edit_ids(job, k, b, details.get(bid) or []) if b else []
                 if not eids:

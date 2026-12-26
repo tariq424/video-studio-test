@@ -36,7 +36,7 @@ def test_the_batch_is_cut_to_the_time_left(tmp_path, monkeypatch):
     left = sr.repair(tmp_path, {"smoke_repair_budget_s": 300, "smoke_repair_secs_per_beat": 200}, log=logs.append)
     assert calls == [("apply", ["b1"])]
     assert "b2" in left["short_final.mp4"]
-    assert any("left for the beat editor" in str(m) for m in logs)
+    assert any("beat editor" in str(m) and "time left" in str(m) for m in logs)
 
 
 def test_with_time_for_all_the_whole_batch_renders(tmp_path, monkeypatch):
@@ -45,3 +45,16 @@ def test_with_time_for_all_the_whole_batch_renders(tmp_path, monkeypatch):
     calls = _undo_setup(tmp_path, monkeypatch, {})
     sr.repair(tmp_path, {"smoke_repair_budget_s": 1500, "smoke_repair_secs_per_beat": 200}, log=lambda *a: None)
     assert calls == [("apply", ["b1", "b2"])]
+
+
+def test_picking_stops_when_the_batch_fills_the_time_left(tmp_path, monkeypatch):
+    # job 20261225_214614: 11 replacements were picked (~37 s each) on 600 s, then none fit; with 300 s at 200 s a beat
+    # only b1 is picked - b2's picture is never prepared
+    from tests.test_smoke_repair import _undo_setup
+    from studio import smoke_repair as sr, review
+    calls = _undo_setup(tmp_path, monkeypatch, {})
+    picked = []
+    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l, **kw: picked.append(b) or f"c_{b}")
+    sr.repair(tmp_path, {"smoke_repair_budget_s": 300, "smoke_repair_secs_per_beat": 200}, log=lambda *a: None)
+    assert calls == [("apply", ["b1"])]
+    assert picked == ["b1"]

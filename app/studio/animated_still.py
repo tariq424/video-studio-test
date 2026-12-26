@@ -116,6 +116,10 @@ def _zoompan(motion, fr):
     return f"1+0.12*({e})", cx, cy
 
 
+# source pixels (on the 3840x2160 frame) each move travels from start to end - see _zoompan
+_TRAVEL = {"pan": 349, "crane": 196, "push_in": 206, "pull_back": 206, "dolly": 233}
+
+
 def render(image, secs, out, motion):
     """ffmpeg zoompan on one input frame -> silent MP4 (1280x720, 30 fps)."""
     exe = media._bin("ffmpeg")
@@ -123,9 +127,19 @@ def render(image, secs, out, motion):
         raise RuntimeError("ffmpeg not on PATH")
     fr = max(1, int(round(float(secs) * 30)))
     motion = motion if motion in _MOTIONS else "push_in"
-    z, x, y = _zoompan(motion, fr)
     scale = "scale=3840:2160:force_original_aspect_ratio=increase,crop=3840:2160"
-    zp = f"zoompan=z='{z}':x='{x}':y='{y}':d={fr}:s=1280x720:fps=30"
+    if fr >= 12:
+        # 2026-12-25 (job 20261225_214614: 21 of 25 beats were animated stills, every one flagged by the smoke scan as stutter
+        # 13-97%): zoompan moves in whole source pixels, so a slow move steps on some frames and holds on others. It renders
+        # at a few fps - ~2.5 source px of travel per frame - and is blended up to 30 fps, so every output frame moves.
+        travel = _TRAVEL.get(motion, 206)
+        fps_r = max(2, min(15, int(travel / (2.5 * float(secs)))))
+        f_r = -(-fr * fps_r // 30) + 1
+        z, x, y = _zoompan(motion, f_r)
+        zp = f"zoompan=z='{z}':x='{x}':y='{y}':d={f_r}:s=1280x720:fps={fps_r},framerate=fps=30"
+    else:
+        z, x, y = _zoompan(motion, fr)
+        zp = f"zoompan=z='{z}':x='{x}':y='{y}':d={fr}:s=1280x720:fps=30"
     vf = f"{scale},{zp},scale=out_range=tv,format=yuv420p"
     media.ff("-i", str(image), "-vf", vf, "-frames:v", str(fr), "-c:v", "libx264", "-pix_fmt", "yuv420p",
              "-movflags", "+faststart", str(out), timeout=max(60, fr // 2))
