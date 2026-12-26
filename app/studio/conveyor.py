@@ -2050,19 +2050,43 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         from . import gpu_lock as _gl
         owner = threading.get_ident() if _gl.held_by_me() else None
 
+        def stock_try(bid, allow_pend=True):
+            """One stock attempt for bid -> 'done' (locked or queued for the rungs) or 'wait' (Koda still working on it)."""
+            idx, s, v, row, pre, rest = ways[bid]
+            running(bid)
+            rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, allow_pend=allow_pend,
+                       rungs=pre, floor=False)
+            if rec.get("rung") == "pending" and allow_pend:
+                prior[bid] = list(rec.get("tries") or []); return "wait"
+            put(bid, rec)
+            if rec.get("rung") == "stock_failed":
+                prior[bid] = list(rec.get("tries") or []); fsq.push(bid, prior[bid])
+            fsq.stock_finished(bid)
+            return "done"
+
         def loop_a():
+            # owner 2026-12-25: "the loop should run multiple times before adding to the failed queue" - a beat whose Koda ask is
+            # still open is not failed on the first look: it is deferred and looked at again every stock_loop_retry_s, while the
+            # rung loop keeps working its own queue; past stock_loop_wait_s it goes to the failed-stock queue (never a card here).
             if owner is not None: _gl.lend_to_me(owner)   # the vision check shares the walk's GPU hold (no GPU of its own)
             try:
+                deferred = {}
                 for bid in a_list:
                     if stop(): break
-                    idx, s, v, row, pre, rest = ways[bid]
                     pause_between_beats(job, bid)
-                    running(bid)
-                    rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, rungs=pre, floor=False)
-                    put(bid, rec)
-                    if rec.get("rung") == "stock_failed":
-                        prior[bid] = list(rec.get("tries") or []); fsq.push(bid, prior[bid])
-                    fsq.stock_finished(bid)
+                    if stock_try(bid) == "wait": deferred[bid] = time.time()
+                if deferred:
+                    log(f"Conveyor stock loop: {len(deferred)} beat(s) wait for Koda ({', '.join(list(deferred)[:8])}); looked at "
+                        f"again every {int(cfg.get('stock_loop_retry_s', 30))} s, at most {int(cfg.get('stock_loop_wait_s', 600)) // 60} min")
+                rounds = 0
+                while deferred and not stop():
+                    time.sleep(float(cfg.get("stock_loop_retry_s", 30))); rounds += 1
+                    for bid in list(deferred):
+                        if stop(): break
+                        late = time.time() - deferred[bid] >= float(cfg.get("stock_loop_wait_s", 600))
+                        if stock_try(bid, allow_pend=not late) == "done":
+                            deferred.pop(bid)
+                            if late: log(f"  {bid}: no Koda clip after {int(cfg.get('stock_loop_wait_s', 600)) // 60} min - to the rung loop")
             except BaseException as e:
                 a_err.append(e)
             finally:

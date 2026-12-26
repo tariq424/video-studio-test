@@ -140,3 +140,32 @@ def test_two_loops_run_when_a_legal_budget_is_set_and_source_stays_in_the_stock_
     assert any("two loops" in m for m in logs)
     b = [c for c in calls if c[0] == "B"]
     assert [c[1] for c in b] == ["s0_2"] and "source" not in b[0][2]
+
+
+def _pending_fake(calls, deliver_after, never):
+    """Loop A: beats in deliver_after are 'pending' (Koda working) for N looks, then stock lands; beats in never stay pending
+    until the loop stops allowing a pend, then fail."""
+    lk = threading.Lock(); seen = {}
+    def beat(cfg, job, plan, s, v, secs, row, idx, prev, log, stop, named=(), legal=None, allow_pend=True, rungs=None, floor=True):
+        bid = v["id"]; loop = "A" if floor is False else "B"
+        with lk:
+            calls.append((loop, bid, allow_pend)); seen[bid] = seen.get(bid, 0) + (loop == "A")
+        if loop == "B": return {"rung": "flow", "tries": [{"rung": "flow", "ok": True}], "look": "specific", "fit": 2}
+        if bid in never:
+            return ({"rung": "pending", "tries": [{"rung": "koda", "ok": False}]} if allow_pend
+                    else {"rung": "stock_failed", "tries": [{"rung": "koda", "ok": False}], "look": "specific"})
+        if seen[bid] <= deliver_after.get(bid, 0): return {"rung": "pending", "tries": [{"rung": "koda", "ok": False}]}
+        return {"rung": "koda", "tries": [{"rung": "koda", "ok": True}], "look": "specific", "fit": 3}
+    return beat
+
+
+def test_the_stock_loop_looks_again_before_it_fails_a_beat(tmp_path, monkeypatch):
+    """owner 12-25: 'the loop should run multiple times before adding to the failed queue'."""
+    job, plan = _job(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(conveyor, "beat", _pending_fake(calls, deliver_after={"s0_1": 2}, never={"s0_3"}))
+    st = conveyor.run({"stock_loop_retry_s": 0.05, "stock_loop_wait_s": 0.4}, job, plan, lambda m: None)
+    assert st["s0_1"]["rung"] == "koda"                                   # Koda delivered on the third look: no rungs
+    assert not any(c[0] == "B" and c[1] == "s0_1" for c in calls)
+    assert sum(1 for c in calls if c[1] == "s0_3" and c[0] == "A") >= 3   # looked at several times
+    assert ("A", "s0_3", False) in calls and st["s0_3"]["rung"] == "flow"  # then given up on, and the rung loop made it
