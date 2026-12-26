@@ -65,7 +65,8 @@ DEFAULTS = {
     "imagebot_clip_timeout": 600,     # one clip (Grok said 5-10 min); no resolution is asked for, ours upscales
     "imagebot_clip_budget_min": 30,   # the whole background pass
     "imagebot_webhook_on": True,      # owner 2026-12-26: one Grok Bot webhook batch per job (imagebot_rung.send_batch); key/URL only on this PC
-    "imagebot_batch_clips": 4,        # 6 s ImageBot clips asked for in the batch (made beats, no named people); 74 s in the real test
+    "imagebot_batch_max": 8,          # owner 12-26 "spread the pain": ImageBot pictures per job (made beats, spread out); others take the rest
+    "imagebot_batch_clips": 3,        # 6 s ImageBot clips asked for in the batch (made beats, no named people); 74 s in the real test
     "imagebot_webhook_slow_s": 300,   # nothing landed after this: logged as slow/down for the job (nothing ever waits)
     "imagebot_timeout": 180,          # hard limit per picture; a beat never waits longer (an "Allow once" click may be pending)             # Grok clips per explainer; Grok stills after that
     "stage_parallel": 2,               # owner 2026-12-16: STAGE renders at once (2-3); no GPU-lock wait, tree killed at the deadline

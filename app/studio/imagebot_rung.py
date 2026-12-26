@@ -147,16 +147,27 @@ def send_batch(cfg, job, items, log, post=None):
     from . import limits
     cap = limits.cap(cfg, "imagebot_max")
     asked = set((_BATCH.get(str(job)) or {}).get("ids") or ())   # asked earlier this run (planning): never twice
+    # owner 12-26: "spread the pain ... grok is not the only one": at most imagebot_batch_max pictures per job, made beats
+    # first (specific ones go to real footage), spread evenly through the video; the rest stay with the other makers
+    room = int(cfg.get("imagebot_batch_max", 8)) - len(asked)
+    if cap is not None: room = min(room, cap - len(asked))
+    fresh = [it for it in items if not usable(it.get("shot")) and it["id"] not in asked and not batch_picture(cfg, job, it["id"])]
+    made_ = [it for it in fresh if it.get("clip")] or fresh
+    if room <= 0:
+        log(f"ImageBot batch: this job's share ({len(asked)}) is already asked for; the other makers take the rest"); return 0
+    if len(made_) > room:
+        step = len(made_) / room
+        made_ = [made_[int(i * step)] for i in range(room)]
+    items = made_
     todo, clips = [], 0
     for it in items:
-        if cap is not None and len(todo) - clips >= cap: break
         if usable(it.get("shot")) or batch_picture(cfg, job, it["id"]) or it["id"] in asked: continue
         text = prompt_for(it["shot"], False, it.get("people") or ())
         try:
             from . import people as _p; text = _p.policy_safe(text)
         except Exception: pass
         todo.append({"prompt": text, "filename": str(it["id"]), "aspect_ratio": "16:9"})
-        if (it.get("clip") and not it.get("people") and clips < int(cfg.get("imagebot_batch_clips", 4))
+        if (it.get("clip") and not it.get("people") and clips < int(cfg.get("imagebot_batch_clips", 3))
                 and not batch_clip(cfg, job, it["id"])):
             clips += 1   # owner 12-26: ImageBot's 6 s clips too (real test: 74 s); a landed clip beats the beat's still
             todo.append({"prompt": clip_prompt(it["shot"], False), "filename": f"{it['id']}_clip", "type": "video",

@@ -155,3 +155,14 @@ def test_pool_items_skip_source_beats_and_flag_made_clips():
     pool = {"s1": {"look": "made", "shot": "a foggy harbour at dawn"}, "s2": {"look": "specific", "subject": "the Gantry crane", "shot": "a crane"}}
     out = conveyor._imagebot_items(items, pool, src={"s3"})
     assert [(o["id"], o["shot"], o["clip"]) for o in out] == [("s1", "a foggy harbour at dawn", True), ("s2", "a crane", False)]
+
+
+def test_share_is_capped_and_spread_over_made_beats(tmp_path):
+    cfg, sent, log = {**_cfg(tmp_path), "imagebot_batch_max": 3, "imagebot_batch_clips": 0}, [], []
+    items = [{"id": f"b{i}", "shot": SHOT + f" view {i}", "clip": i % 4 != 0} for i in range(12)]   # b0, b4, b8 specific
+    ib.send_batch(cfg, tmp_path / "j", items, log.append, post=lambda u, k, b: (sent.append(b), (200, "{}"))[1])
+    ids = [i["filename"] for i in sent[0]["items"]]
+    assert len(ids) == 3 and not {"b0", "b4", "b8"} & set(ids)   # made beats only
+    assert ids[0] == "b1" and ids[-1] in ("b7", "b9", "b10", "b11")   # spread across the video, not the first three
+    ib.send_batch(cfg, tmp_path / "j", items, log.append, post=lambda u, k, b: (sent.append(b), (200, "{}"))[1])
+    assert len(sent) == 1 and any("share" in l for l in log)   # the conveyor top-up asks for nothing more
