@@ -40,6 +40,35 @@ _LOCK = threading.Lock()   # one request at a time: the bridge drives a single a
 FIT = "imagebot_fit.jpg"
 
 
+PORT = 9333
+_ALIVE = {"t": 0.0, "up": None}   # last probe of Grok Bot's debug port (shared by the stills and the clip pass)
+
+
+def alive(cfg=None, log=None, now=None):
+    """Is Grok Bot answering on its debug port? Probed once, then again every imagebot_probe_s (120 s), so a run marks
+    ImageBot offline at once and picks it up again when the app is relaunched. -> (up, why).
+    2026-12-26 (owner: "ImageBot has not received a request all week"): Grok Bot restarted itself after an update WITHOUT
+    --remote-debugging-port=9333; every job since tried it 4 times, failed on the closed port and switched it off."""
+    import os, urllib.request
+    cfg = cfg or {}
+    if os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_probe_in_tests"):
+        return True, ""   # the rung's own tests stub request(); only the probe tests reach a port
+    now = time.time() if now is None else now
+    port = int(os.environ.get("GROK_CDP_PORT") or cfg.get("imagebot_port") or PORT)
+    if _ALIVE["up"] is None or now - _ALIVE["t"] >= float(cfg.get("imagebot_probe_s", 120)):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
+                up = r.status == 200
+        except Exception:
+            up = False
+        if log and up != _ALIVE["up"]:
+            log(f"  ImageBot: {'online' if up else 'OFFLINE'} - Grok Bot {'answers' if up else 'does not answer'} on its debug "
+                f"port {port}" + ("" if up else "; ImageBot is skipped until it does (relaunch Grok Bot with "
+                                               f"--remote-debugging-port={port}, e.g. from its shortcut)"))
+        _ALIVE.update(t=now, up=up)
+    return _ALIVE["up"], ("" if _ALIVE["up"] else f"ImageBot offline: Grok Bot is not answering on its debug port {port}")
+
+
 def made(job):
     """ImageBot pictures this job already has (explainer, Short and edits together: one allowance per video)."""
     return len([p for sub in ("build", "short", "edit") for p in (Path(job) / sub).rglob(FIT) if p.stat().st_size > 5000])
@@ -192,6 +221,9 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
     if bad:
         log(f"  {bid}: imagebot: skipped ({bad}); next rung")
         return None, bad
+    up, why_off = alive(cfg, log)
+    if not up:
+        return None, why_off
     seed = Path(seed) if seed and Path(seed).is_file() else None
     from . import people
     text = people.policy_safe(prompt_for(shot, H > W, _named_people(cfg, sec, shot, job, bid), seeded=bool(seed)))
@@ -258,6 +290,8 @@ def make_clip(cfg, job, bid, shot, log, W=1920, H=1080, seed=None, people=(), st
     """-> (clip on the W x H frame, why) or (None, why). Blocks for minutes: only from the background pass."""
     bad = usable(shot)
     if bad: return None, bad
+    up, why_off = alive(cfg, log)
+    if not up: return None, why_off
     work = Path(job).joinpath(*CLIP_DIR) / "work" / str(bid); work.mkdir(parents=True, exist_ok=True)
     seed = Path(seed) if seed and Path(seed).is_file() else None
     text = clip_prompt(shot, H > W, people)

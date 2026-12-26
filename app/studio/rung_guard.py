@@ -58,7 +58,7 @@ QUALITY_STREAK = {"blender": 2, "threejs": 2, "studio3d": 2, "unreal": 2}
 FAIL_STREAK = {"threejs": 2, "meta_chain": 2, "chatgpt_chain": 2, "studio3d": 2}
 # job 20261210_010852: three.js said "no 3D scene fits" for two beats about a named person (the right call) and a timeout made
 # it a 3rd failure in a row -> off for the job. A rung declining a beat it can't show is a decision, not a breakdown.
-DECLINED = re.compile(r"^no (3D )?(scene|fit)|NO FIT|not a fit", re.I)
+DECLINED = re.compile(r"^no (3D )?(scene|fit)|NO FIT|not a fit|^ImageBot offline", re.I)   # 12-26: an offline skip costs 0 s and must not switch ImageBot off for the job (a relaunch is picked up)
 RETRY_IF_UNDER = 120.0
 TIMED_OUT = re.compile(r"timed? ?out|timeout|passed the \d+ ?s cap", re.I)
 
