@@ -5,7 +5,9 @@ from . import config, transcript, writer, render, assemble, media, sources, shor
 from .wangp import WanGP
 
 STAGES = ["transcript", "script", "short_script", "review", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render",
-          "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"]
+          "charts", "voice", "captions", "conveyor", "presenter", "motion", "stills", "premake", "broll", "assemble"]
+# owner 2026-12-25: "premake should finish its work before handoff to broll" - every asset (conveyor pictures, then premake's
+# camera moves, cold open and cards) is made before broll, which only checks that all of it is on disk before assemble.
 LONG = {"script", "charts", "voice", "captions", "conveyor", "broll", "presenter", "motion", "stills", "premake", "assemble"}
 SHORT = {"short_script", "short_stock", "short_voice", "short_fallback", "short_review", "short_premake", "short_render"}
 # 2026-12-24 (owner: "build the Short and explainer parallelism"): once both scripts are written, the Short's chain runs in a
@@ -429,6 +431,41 @@ def _director_short(j, cfg):
     """The Short's beats are walked by the Director (director.short_fallback) - the path that can run GPU-light."""
     try: return bool(j.short_plan().get("director_version") or cfg.get("own_source"))
     except Exception: return False
+
+
+def _legacy_broll(j, plan, cfg, wg, log, stop, dbg):
+    """The B-roll fetch for a job the conveyor did not make (conveyor_failed / conveyor off). 2026-12-25: it runs BEFORE
+    presenter / motion / stills / premake (the first stage after the conveyor), so premake finds every picture on disk and
+    the broll stage itself is only the final file check."""
+    try:   # the walk never drives the image services' browser while the side thread does
+        from . import prefetch
+        prefetch.wait(j.dir, log, int(cfg.get("prefetch_wait_secs", 900)))
+    except Exception: pass
+    if plan.get("director_version") or cfg.get("own_source"):
+        from . import director
+        director.long_assets(j.dir, plan, cfg, wg, log, stop, save=j.save_plan)
+        j.save_plan(plan)
+    elif not cfg.get("long_broll", True) or cfg.get("stock_on_demand", True):   # owner 2026-12-07: no up-front stock search for any job; stock is a walk rung only
+        from . import source_visuals
+        source_visuals.apply_long(j.dir, plan, cfg, log); j.save_plan(plan)
+    elif cfg.get("long_broll", True):
+        from . import footage
+        def safe():   # between slots: Abort ends now; Stop video / Pause now stop here (Resume continues)
+            if stop(): raise RuntimeError("cancelled")
+            dbg.manual("broll")
+        footage.long_broll(j.dir, plan, cfg, log, stop, safe); j.save_plan(plan)
+    j.save(legacy_broll_done=True)
+
+
+def _premake_check(j, log):
+    """broll's gate (owner 2026-12-25): premake's manifest lists every timeline file; any missing one is said out loud."""
+    try:
+        man = json.loads((j.dir / "build" / "plan_assets.json").read_text(encoding="utf-8"))
+    except Exception:
+        log("B-roll: no premake manifest (build/plan_assets.json) - premake has not run"); return
+    miss = man.get("missing") or []
+    log("B-roll: premake's " + (f"{len(man.get('timeline_media') or [])} timeline file(s) all on disk" if not miss
+                                else f"timeline is missing {len(miss)} file(s): {', '.join(map(str, miss[:6]))}"))
 
 
 def _conveyed(j, cfg):
@@ -1561,6 +1598,9 @@ class Studio:
                 for q in qs[:8]: log("  ? " + q[:200])
             else:
                 plan = j.plan()
+                if st in ("presenter", "motion", "stills", "premake") and not _conveyed(j, cfg) \
+                        and not j.state.get("legacy_broll_done") and "broll" not in j.state.get("done", []):
+                    _legacy_broll(j, plan, cfg, wg, log, stop, dbg); plan = j.plan()   # pictures first, then premake (12-25)
                 if st == "charts":
                     _asset_preflight(cfg, j, log, mode)
                     render.do_charts(j.dir, plan, cfg, log)
@@ -1607,24 +1647,12 @@ class Studio:
                 elif st == "broll" and _conveyed(j, cfg):   # owner 2026-12-12: "The B-roll stage should take 0 minutes (just a file check)"
                     from . import conveyor
                     conveyor.check_files(j.dir, plan, log)
+                    _premake_check(j, log)
+                elif st == "broll" and j.state.get("legacy_broll_done"):
+                    log("B-roll: pictures were fetched before premake (the conveyor did not run); file check only")
+                    _premake_check(j, log)
                 elif st == "broll":
-                    try:   # the walk never drives the image services' browser while the side thread does
-                        from . import prefetch
-                        prefetch.wait(j.dir, log, int(cfg.get("prefetch_wait_secs", 900)))
-                    except Exception: pass
-                    if plan.get("director_version") or cfg.get("own_source"):
-                        from . import director
-                        director.long_assets(j.dir, plan, cfg, wg, log, stop, save=j.save_plan)
-                        j.save_plan(plan)
-                    elif not cfg.get("long_broll", True) or cfg.get("stock_on_demand", True):   # owner 2026-12-07: no up-front stock search for any job; stock is a walk rung only
-                        from . import source_visuals
-                        source_visuals.apply_long(j.dir, plan, cfg, log); j.save_plan(plan)
-                    elif cfg.get("long_broll", True):
-                        from . import footage
-                        def safe():   # between slots: Abort ends now; Stop video / Pause now stop here (Resume continues)
-                            if stop(): raise RuntimeError("cancelled")
-                            dbg.manual("broll")
-                        footage.long_broll(j.dir, plan, cfg, log, stop, safe); j.save_plan(plan)
+                    _legacy_broll(j, plan, cfg, wg, log, stop, dbg)
                 elif st in ("motion", "stills") and _conveyed(j, cfg):
                     log(f"{st.capitalize()}: nothing to make - the conveyor locked every picture beat as a finished clip")
                 elif st == "motion":
