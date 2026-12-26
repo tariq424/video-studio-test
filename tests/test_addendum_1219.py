@@ -6,7 +6,7 @@ from app.studio import rung_guard, conveyor, config, plan_manifest as pm
 
 def test_meta_chain_never_retried(monkeypatch):
     assert "meta_chain" in rung_guard.NO_RETRY
-    assert "koda_image" not in conveyor.MAKERS_ORDER and "meta_chain" in conveyor.MAKERS_ORDER
+    assert "koda_image" not in conveyor.MAKERS_ORDER and "meta_chain" in conveyor.MAKERS_LATE_ORDER   # 12-26: a slow maker
     assert config.DEFAULTS.get("koda_generate_on") is False
 
 

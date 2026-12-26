@@ -757,8 +757,13 @@ def repair(mp4, cfg, job_dir, log=print, stop=lambda: False, vert=False, narrati
                    "key": f"{mp4.stem[:20]}_{i}", "work": work, "images": [], "vo": narration_text if narration_text is not None else narration(job_dir, mp4, a, b, vert)}
             row = {"span": [round(a, 2), round(b, 2)], "faults": faults, "narration": ctx["vo"][:300], "attempts": [], "fixed_by": None}
             _log(log, f"  QC repair span {a:.1f}-{b:.1f}s ({', '.join(faults)}): " + (f'"{ctx["vo"][:80]}"' if ctx["vo"] else "no narration found"))
+            from . import rung_guard
+            guard = rung_guard.for_job(job_dir)
             for name, fn in [r for r in RUNGS if not rungs or r[0] in rungs]:
                 if stop(): raise RuntimeError("cancelled")
+                off = guard.blocked(name)
+                if off:   # 12-26 (job 082111: ChatGPT failed the same way on 6 spans, ~5 min each, 25 min of a 30 min budget)
+                    row["attempts"].append({"rung": name, "ok": False, "note": f"skipped: {off}", "secs": 0.0}); continue
                 t0 = time.time()
                 try: clip, img, why = fn(ctx)
                 except Exception as e:
@@ -766,6 +771,9 @@ def repair(mp4, cfg, job_dir, log=print, stop=lambda: False, vert=False, narrati
                     clip, img, why = None, None, f"error: {type(e).__name__}: {str(e)[:160]}"
                 row["attempts"].append({"rung": name, "ok": bool(clip), "note": why, "secs": round(time.time() - t0, 1)})
                 _log(log, f"    {name}: {'OK - ' if clip else 'no - '}{why}")
+                if not str(why or "").startswith("no narration"):   # a span with nothing to draw says nothing about the rung
+                    line = guard.record(name, bool(clip), why, time.time() - t0)
+                    if line: _log(log, line)
                 if clip:
                     cd = media.dur(clip)
                     row.update(fixed_by=name, how=why, clip=str(clip), clip_secs=round(cd, 2),
