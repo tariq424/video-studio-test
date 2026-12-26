@@ -51,6 +51,14 @@ def find_landed_image(job, bid, cfg=None, log=None):
     if _landed_candidate(flow):
         return flow, "flow"
 
+    try:   # owner 2026-12-26: this job's ImageBot webhook batch (imagebot_rung.send_batch), whenever it has landed
+        from . import imagebot_rung
+        ib = imagebot_rung.batch_picture(cfg, job, bid)
+        if ib and _landed_candidate(ib):
+            return ib, "imagebot"
+    except Exception:
+        pass
+
     work = job / "build" / "conveyor" / "work" / bid
     if work.is_dir():
         for root in (work / "makers", work):

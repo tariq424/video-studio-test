@@ -1284,7 +1284,7 @@ def _r_makers(c):
     skip = tuple(c["cfg"].get("conveyor_makers_skip") or MAKERS_SKIP)
     trail = c.setdefault("meta", {}).setdefault("sub", [])
     from . import imagebot_rung
-    ready = imagebot_rung.ready_clip(c["job"], c["bid"])   # made in the background pass (imagebot_rung.clip_pass); never waited for
+    ready = imagebot_rung.ready_clip(c["job"], c["bid"], c["cfg"], c["log"])   # made in the background pass / the webhook batch (imagebot_rung.clip_pass); never waited for
     if ready:
         ok, why0 = check(c["cfg"], _mid_frame(ready, c["tmp"] / "imagebot_clip.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],
                          meta=c.setdefault("meta", {}), avoid=_avoid(c))
@@ -1380,7 +1380,9 @@ def _run_animated_still(c, pic, source, *, late=False):
 
 def _r_animated_still(c):
     """Eased zoompan on one landed still — never generates a picture."""
-    from . import animated_still as ast
+    from . import animated_still as ast, imagebot_rung
+    if imagebot_rung.batch_clip(c["cfg"], c["job"], c["bid"]) or imagebot_rung.ready_clip(c["job"], c["bid"]):
+        return None, "ImageBot clip is here; the makers rung takes it (a moving clip beats a still)"
     pic, source = ast.find_landed_image(c["job"], c["bid"], c["cfg"], c["log"])
     if not pic:
         return None, "no landed still on disk for this beat"
@@ -1960,6 +1962,16 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         cands = [c for c in cands if not c["people"]]
         imagebot_rung.start_clips(cfg, job, cands, log, stop)
     except Exception as e: log(f"  conveyor: ImageBot clips not started ({str(e)[:100]})")
+    try:   # owner 2026-12-26: one ImageBot webhook batch for every open beat; a picture is used whenever it lands (never waited on)
+        from . import imagebot_rung
+        flow = (st or {}).get("flow_ids") or set()
+        items = [{"id": v["id"], "shot": (pool.get(v["id"]) or {}).get("shot") or shot_of(v, vo_of(plan, s, v)),
+                  "people": ["named person"] if (NAME.search(str((pool.get(v["id"]) or {}).get("shot") or ""))
+                                                 or any(n.lower() in vo_of(plan, s, v).lower() for n in named)) else []}
+                 for s, v in todo if not locked(job, v, state) and v["id"] not in flow]
+        for it in items: it["clip"] = look_of(pool.get(it["id"])) == "made"
+        imagebot_rung.send_batch(cfg, job, items, log)
+    except Exception as e: log(f"  conveyor: ImageBot batch not sent ({str(e)[:100]})")
     # specific beats first (real media, no Flow needed), then the made ones - by then the Flow batch has had its time
     order = sorted(range(len(todo)), key=lambda i: (look_of(pool.get(todo[i][1]["id"])) != "specific", i))
     waited = False

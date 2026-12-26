@@ -131,7 +131,7 @@ def test_makers_still_defers_to_animated_still(tmp_path, monkeypatch):
     monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
     monkeypatch.setattr(conveyor, "_mid_frame", lambda p, out: out)
     from studio import imagebot_rung
-    monkeypatch.setattr(imagebot_rung, "ready_clip", lambda job, bid: None)
+    monkeypatch.setattr(imagebot_rung, "ready_clip", lambda job, bid, *a: None)
     monkeypatch.setattr(conveyor, "move_picture", lambda *c, **k: pytest.fail("makers must not scene-move a still"))
     out, how = conveyor._r_makers(_ctx(tmp_path))
     assert out is None and "animated_still takes it" in how and still.is_file()
