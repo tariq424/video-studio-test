@@ -858,10 +858,12 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
         job = lp.parent.parent
         led = _read(job)
         if not led.get("sent"): continue
+        # 12-26 (job 20261226_133645): only a finished job - an "error" / stopped one may be resumed, and a splice under the
+        # GPU lock then holds up the resumed assemble
         try:
-            if json.loads((job / "state.json").read_text(encoding="utf-8")).get("status") in ("running", "queued"): continue
+            if json.loads((job / "state.json").read_text(encoding="utf-8")).get("status") not in ("finished", "done"): continue
         except (OSError, ValueError):
-            pass
+            continue
         for rid, e in led["requests"].items():
             # a generated still is for the build's makers step only: one that comes after the build is not spliced over a
             # picture that already passed its check

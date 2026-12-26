@@ -301,3 +301,21 @@ def test_a_known_persons_clip_is_never_changed_and_is_not_re_judged(tmp_path, mo
     monkeypatch.setattr(media, "ok", lambda p, *a: True)
     ok, why = sx.verify(entry, {"schema": sx.RESULT, "status": "delivered", "target_path": str(src), "licence": "Public domain"})
     assert ok, why   # harness rule 5 (12-22): a delivered clip is used as delivered - no face re-judge of ours
+
+
+def test_a_failed_job_that_may_be_resumed_is_never_spliced(tmp_path, exch, monkeypatch):
+    """2026-12-26 job 20261226_133645: the watchdog marked it "error" at assemble; Studio, idle, spliced 3 late Koda clips
+    into it under the GPU lock while the job was resumed, and the resumed assemble waited on that lock for 35 min. Only a
+    finished job is spliced."""
+    cfg, rp, _ = exch
+    job, reqs = _sent_job(tmp_path, cfg, ("s1_4",))
+    from studio import media
+    monkeypatch.setattr(media, "ok", lambda p, *a, **k: Path(p).is_file())
+    spliced = []
+    monkeypatch.setattr(sx, "apply_job", lambda c, j, items, log=print: spliced.append(j) or len(items))
+    _deliver(rp, reqs[f"{job.name}_s1_4"])
+    for st in ("error", "stopped", "paused"):
+        (job / "state.json").write_text(json.dumps({"status": st}), encoding="utf-8")
+        assert sx.poll(cfg, job.parent, log=lambda m: None) == 0 and not spliced, st
+    (job / "state.json").write_text(json.dumps({"status": "finished"}), encoding="utf-8")
+    assert sx.poll(cfg, job.parent, log=lambda m: None) == 1 and spliced
