@@ -519,6 +519,18 @@ def _items(job, plan):
     return [(v["id"], vo_of(plan, s, v), shot_of(v, vo_of(plan, s, v))) for s, v in beats(plan)]
 
 
+def _imagebot_items(items, pool, src=()):
+    """[(bid, vo, shot)] + the pool -> ImageBot batch items; a source beat uses the source video, never a made picture."""
+    out = []
+    for bid, vo, shot in items:
+        if bid in src: continue
+        row = pool.get(bid) or {}
+        sh = row.get("shot") or shot
+        out.append({"id": bid, "shot": sh, "clip": look_of(row) == "made",
+                    "people": ["named person"] if NAME.search(str(sh or "")) else []})
+    return out
+
+
 def start(cfg, job, plan, log=print, stop=lambda: False):
     """Start the bulk pool beside the narration (idempotent). Never raises."""
     if not on(cfg): return None
@@ -551,6 +563,10 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
                 fids = {b["id"] for b in _flow_beats(c, items, pool, src)} if _fbm.enabled(c)[0] else set()
                 threading.Thread(target=stock_exchange.send_plan, args=(c, job, log, fids), daemon=True).start()   # Koda: ONE batch
             except Exception as e: log(f"  conveyor pool: Koda batch not sent ({str(e)[:80]})")
+            try:   # owner 2026-12-26: the ImageBot webhook batch as soon as the shots are written (~the whole narration ahead
+                from . import imagebot_rung   # of the conveyor); a beat Flow or stock serves first simply never uses its picture
+                imagebot_rung.send_batch(c, job, _imagebot_items(items, pool, src), log)
+            except Exception as e: log(f"  conveyor pool: ImageBot batch not sent ({str(e)[:80]})")
             bible, project, labels = {}, None, {}
             try:   # owner 2026-12-13: one look per video - the recurring people / places / objects first (one Flow message)
                 from . import flow_batch, asset_bible
@@ -1968,7 +1984,7 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         items = [{"id": v["id"], "shot": (pool.get(v["id"]) or {}).get("shot") or shot_of(v, vo_of(plan, s, v)),
                   "people": ["named person"] if (NAME.search(str((pool.get(v["id"]) or {}).get("shot") or ""))
                                                  or any(n.lower() in vo_of(plan, s, v).lower() for n in named)) else []}
-                 for s, v in todo if not locked(job, v, state) and v["id"] not in flow]
+                 for s, v in todo if not locked(job, v, state)]
         for it in items: it["clip"] = look_of(pool.get(it["id"])) == "made"
         imagebot_rung.send_batch(cfg, job, items, log)
     except Exception as e: log(f"  conveyor: ImageBot batch not sent ({str(e)[:100]})")

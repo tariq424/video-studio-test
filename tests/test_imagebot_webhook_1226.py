@@ -130,3 +130,28 @@ def test_landed_clip_wins_over_the_still(tmp_path, monkeypatch):
     monkeypatch.setattr(grok_rung, "_finish", lambda cfg, src, dst, *a, **k: (Path(dst).write_bytes(Path(src).read_bytes()), True)[1])
     p = ib.ready_clip(job, "b1", cfg)
     assert p == ib.clip_path(job, "b1") and p.stat().st_size == 50000
+
+
+def test_planning_batch_then_conveyor_never_asks_twice(tmp_path):
+    cfg, sent, log = _cfg(tmp_path), [], []
+    job = tmp_path / "jobs" / "twice"
+    post = lambda u, k, b: (sent.append(b), (200, "{}"))[1]
+    ib.send_batch(cfg, job, [{"id": "b1", "shot": SHOT}], log.append, post=post)
+    ib.send_batch(cfg, job, [{"id": "b1", "shot": SHOT}, {"id": "b2", "shot": SHOT + " b"}], log.append, post=post)
+    assert [[i["filename"] for i in b["items"]] for b in sent] == [["b1"], ["b2"]]
+    ib.send_batch(cfg, job, [{"id": "b1", "shot": SHOT}], log.append, post=post)
+    assert len(sent) == 2 and any("nothing new to ask for" in l for l in log)
+
+
+def test_empty_list_is_logged(tmp_path):
+    log = []
+    assert ib.send_batch(_cfg(tmp_path), tmp_path / "j", [], log.append, post=lambda *a: (200, "")) == 0
+    assert log == ["ImageBot batch: no beats to ask for"]
+
+
+def test_pool_items_skip_source_beats_and_flag_made_clips():
+    from studio import conveyor
+    items = [("s1", "vo", "a harbour"), ("s2", "vo", "a crane"), ("s3", "vo", "court")]
+    pool = {"s1": {"look": "made", "shot": "a foggy harbour at dawn"}, "s2": {"look": "specific", "subject": "the Gantry crane", "shot": "a crane"}}
+    out = conveyor._imagebot_items(items, pool, src={"s3"})
+    assert [(o["id"], o["shot"], o["clip"]) for o in out] == [("s1", "a foggy harbour at dawn", True), ("s2", "a crane", False)]

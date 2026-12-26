@@ -136,7 +136,9 @@ def send_batch(cfg, job, items, log, post=None):
     pictures. -> number asked for (0 when off, unset, refused or nothing to ask)."""
     import os
     cfg = cfg or {}
-    if not cfg.get("imagebot_enabled", True) or not items: return 0
+    if not cfg.get("imagebot_enabled", True): return 0
+    if not items:
+        log("ImageBot batch: no beats to ask for"); return 0
     if post is None and os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_allow_in_tests"):
         return 0   # tests never reach Grok Bot
     url, key = webhook(cfg)
@@ -144,10 +146,11 @@ def send_batch(cfg, job, items, log, post=None):
         log(f"ImageBot batch: not sent ({key})"); return 0
     from . import limits
     cap = limits.cap(cfg, "imagebot_max")
+    asked = set((_BATCH.get(str(job)) or {}).get("ids") or ())   # asked earlier this run (planning): never twice
     todo, clips = [], 0
     for it in items:
         if cap is not None and len(todo) - clips >= cap: break
-        if usable(it.get("shot")) or batch_picture(cfg, job, it["id"]): continue
+        if usable(it.get("shot")) or batch_picture(cfg, job, it["id"]) or it["id"] in asked: continue
         text = prompt_for(it["shot"], False, it.get("people") or ())
         try:
             from . import people as _p; text = _p.policy_safe(text)
@@ -159,7 +162,8 @@ def send_batch(cfg, job, items, log, post=None):
             todo.append({"prompt": clip_prompt(it["shot"], False), "filename": f"{it['id']}_clip", "type": "video",
                          "duration": 6, "aspect_ratio": "16:9"})
     if not todo:
-        log("ImageBot batch: nothing to ask for"); return 0
+        log("ImageBot batch: nothing new to ask for" + (f" ({len(asked)} beat(s) asked earlier this run)" if asked else ""))
+        return 0
     body = {"items": todo, "subfolder": batch_dir(cfg, job).name}
     try:
         code, said = (post or _post)(url, key, body)
@@ -169,7 +173,10 @@ def send_batch(cfg, job, items, log, post=None):
         log(f"ImageBot batch: Grok Bot's webhook refused or did not answer ({code}: {str(said)[:160]}); no ImageBot "
             f"pictures this job, the other rungs carry on")
         return 0
-    _BATCH[str(job)] = {"t": time.time(), "n": len(todo), "dir": str(batch_dir(cfg, job)), "slow": False}
+    prev = _BATCH.get(str(job)) or {}
+    _BATCH[str(job)] = {"t": prev.get("t") or time.time(), "n": int(prev.get("n") or 0) + len(todo),
+                        "dir": str(batch_dir(cfg, job)), "slow": False,
+                        "ids": asked | {i["filename"] for i in todo if i.get("type") != "video"}}
     log(f"ImageBot batch: asked for {len(todo) - clips} picture(s) and {clips} clip(s) in one webhook call; they land in {batch_dir(cfg, job)} and "
         f"are used by any beat whose turn comes after its picture is here (nothing waits)")
     return len(todo)
