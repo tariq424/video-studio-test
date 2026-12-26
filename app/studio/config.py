@@ -152,6 +152,8 @@ DEFAULTS = {
     "stock_exchange": True,   # owner 2026-12-10: beats stock could not fill go to Muse in one batch per job (claude-exchange)
     "claude_exchange_dir": "F:/code/claude-exchange",
     "ai_renditions_of_people": True,   # owner 2026-12-10: AI pictures of real/known people are fine (\"i like this rendition\") within YouTube rules: policy_safe prompt, GENERATED tag, altered-content disclosure; supersedes 12-04/12-07 "never lookalikes"
+    "own_stock_specific": True,   # owner 2026-12-26: specific beats (named people, news events, history, current affairs) search
+                                  # real/archival footage (Commons, Openverse, Internet Archive, Pexels) after Koda; made beats don't
     "own_stock_search": False,   # Tariq 2026-12-21: ALL stock requests go to Koda (our API picks rarely matched the narration); rung order unchanged.
     # was True:   # owner 2026-12-12 ("what about stock videos?"): the plan searches the free APIs again (seconds a beat); was False 2026-12-10 -   # owner 2026-12-10: "i don't see why we do our own stock search at all" - Koda finds stock
     # owner 2026-12-12 ("completely overhaul the pipeline's architecture"): the conveyor belt - every picture beat fetched in bulk

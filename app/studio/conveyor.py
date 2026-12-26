@@ -49,14 +49,15 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # flow, stylized - Flow runs in the background only and is used when it is there; specific beats keep Koda stock right after source.
 # Tariq-approved spec relayed by Koda 2026-12-22: custom_code (a code-drawn Canvas scene, custom_code.py) is the last rung
 # before the headline card, so it only runs on hard beats where stock and the templates failed.
+# owner 2026-12-26: Flow below the makers ("it times out so much"); ImageBot does what Flow does, first when it answers
 CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized",
                    "custom_code"],
-          "specific": ["source", "koda", "stock", "animated_still", "gallery", "flow", "makers", "animated_still_late", "stage", "stylized",
+          "specific": ["source", "koda", "stock", "animated_still", "gallery", "makers", "flow", "animated_still_late", "stage", "stylized",
                        "custom_code"]}
 # owner 2026-12-16: inside makers - Cloudflare, ImageBot, Koda's generated still, Grok, the ChatGPT chain, Meta; the rest after
 # owner addendum 2026-12-19: media Koda makes herself is not a pipeline rung (the pipeline only asks her for media; what she
 # does behind that ask is hers). meta_chain stays: Meta AI account allowance, independent of Koda.
-MAKERS_ORDER = ("cloud", "imagebot", "grok", "chatgpt_chain", "meta_chain")
+MAKERS_ORDER = ("imagebot", "cloud", "grok", "chatgpt_chain", "meta_chain")   # owner 2026-12-26: ImageBot first when Grok Bot answers
 NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)",
               "animated_still_late": "animated still after makers (eased zoom on landed picture)", "custom_code": "code-drawn scene"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
@@ -314,7 +315,9 @@ its narration and the shot the writer first wanted. Reply {{"beats": [{{
  "look": "specific" when the picture must show a particular real thing a viewer would recognise or check: a known person the
    line names or is about (Donald Trump, Xi Jinping, the guest), a named place, city or landmark (Mount Fuji, the Pentagon), a
    named product, app, company or vehicle (a jetliner, the Concat editor's timeline), a specifically described person (a man in
-   glasses and a dark suit), a real event's scene (JFK speaking at a forum). "made" for everything else: ideas, claims, moods,
+   glasses and a dark suit), a real event's scene (JFK speaking at a forum), a historical scene, era or past event (a 1950s port, dockworkers in 1956, the
+   first container ship), a news event or current affairs (a summit, a protest, a disaster, an election night) - real or
+   archival footage, even grainy old film, beats a made picture there. "made" for everything else: ideas, claims, moods,
    situations, ordinary unnamed people - a made picture shows those better than a keyword search. Most lines that name a
    person, place or product ARE specific; expect roughly a third to a half of a news video's beats to be specific,
  "subject": for "specific": the thing the picture must show, 2-6 words ("Mount Fuji", "Xi Jinping at a podium", "a jetliner in
@@ -488,8 +491,12 @@ def wide_search(qs, vo, log, want=8, k=4):
 def _stock_cands(cfg, job, items, pool, source_ids, log, stop):
     """Stock candidates searched in the pool for every beat over all its queries (spec 12-19 item 1: stock first wherever
     moving footage fits; specific beats searched first). The stock prefetch budget still bounds it."""
-    if not cfg.get("own_stock_search", False):   # Tariq 2026-12-21: all stock comes from Koda - no API search in the pool
+    only_specific = not cfg.get("own_stock_search", False)
+    if only_specific and not cfg.get("own_stock_specific", True):   # Tariq 2026-12-21: all stock comes from Koda
         log("  conveyor pool: no stock search of our own (all stock requests go to Koda)"); return
+    if only_specific:   # owner 2026-12-26: people, news, history and current affairs search real/archival footage too
+        items = [it for it in items if look_of(pool.get(it[0])) == "specific"]
+        log(f"  conveyor pool: own stock search for the {len(items)} specific beat(s) (people, events, history); Koda still first")
     cf = _dir(job) / "stock_cands.json"; have = _read(cf, {})
     n = 0
     WIDE_STOCK["commons"] = bool(cfg.get("commons_on", True))
@@ -1178,7 +1185,8 @@ def _r_stock(c):
             return out, why
         c.setdefault("meta", {}).setdefault("sub", []).append(f"koda: {str(why)[:80]}")
         if "rejected" in str(why): c["log"](f"    {why}")   # Grok 12-16: a judged Muse/Koda clip shows in the log, not only in meta
-    if not c["cfg"].get("own_stock_search", False):   # Tariq 2026-12-21: all stock comes from Koda; no keyword search of our own
+    if not (c["cfg"].get("own_stock_search", False) or (c["cfg"].get("own_stock_specific", True) and look_of(c.get("pool")) == "specific")):
+        # Tariq 2026-12-21: all stock comes from Koda; owner 2026-12-26: specific beats (people, events, history) also search ours
         return None, ("Koda's clip is not here yet (stock comes from Koda only)" if c.get("koda_tried") else "no Koda clip")
     k = str(c["job"]); n = int(c["cfg"].get("stock_breaker_misses", 12) or 0)
     if n and _STOCK_MISSES.get(k, 0) >= n:

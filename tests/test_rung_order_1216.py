@@ -32,7 +32,9 @@ def test_made_chain_order():
     assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized",
                                      "custom_code"]   # 2026-12-22: the code-drawn scene, last before the card
     assert conveyor.CHAINS["specific"][:2] == ["source", "koda"]
-    assert conveyor.MAKERS_ORDER == ("cloud", "imagebot", "grok", "chatgpt_chain", "meta_chain")   # addendum 12-19: Koda-made is not a rung
+    assert conveyor.MAKERS_ORDER == ("imagebot", "cloud", "grok", "chatgpt_chain", "meta_chain")   # owner 12-26: ImageBot first
+    sp = conveyor.CHAINS["specific"]
+    assert sp.index("makers") < sp.index("flow")   # owner 12-26: Flow below the makers (it times out so much)
     assert "koda_image" not in conveyor.MAKERS_ORDER
     assert "meta_chain" not in conveyor.MAKERS_SKIP
 
@@ -74,7 +76,7 @@ def test_flow_miss_walks_on_to_the_makers_cloud_first(tmp_path, monkeypatch):
     info = {}
     clip, name, why = rungs.picture_walk({}, "a ship", tmp_path / "w", tmp_path, 1920, 1080, 5, lambda *a: None,
                                          order=conveyor.MAKERS_ORDER, extra={"koda_image": fake("koda_image")}, info=info)
-    assert tried == ["cloud"] and name == "cloud" and info["still"].name == "cloud.jpg"
+    assert tried == ["imagebot", "cloud"] and name == "cloud" and info["still"].name == "cloud.jpg"   # 12-26: ImageBot is knocked first
 
 
 def test_makers_order_is_followed(tmp_path, monkeypatch):
