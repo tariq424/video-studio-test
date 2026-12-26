@@ -44,9 +44,9 @@ def test_answering_port_is_online_and_a_relaunch_is_picked_up(monkeypatch):
         srv.shutdown()
 
 
-def test_the_rung_guard_never_switches_imagebot_off_for_being_offline():
+def test_offline_imagebot_is_closed_for_this_job_and_knocked_again_next_job(tmp_path):
+    """Owner 12-26 rule: a knock that finds the door closed skips the rung for the rest of the job; the next job knocks again."""
     from studio import rung_guard
-    g = rung_guard.Guard()
-    for _ in range(10):
-        assert g.record("imagebot", False, "ImageBot offline: Grok Bot is not answering on its debug port 9333", 0.0) is None
-    assert not g.blocked("imagebot")
+    g = rung_guard.for_job(tmp_path / "jobs" / "a")
+    assert "RUNG CLOSED" in g.record("imagebot", False, "ImageBot offline: Grok Bot is not answering on its debug port 9333", 0.0)
+    assert g.blocked("imagebot") and not rung_guard.for_job(tmp_path / "jobs" / "b").blocked("imagebot")

@@ -58,7 +58,15 @@ QUALITY_STREAK = {"blender": 2, "threejs": 2, "studio3d": 2, "unreal": 2}
 FAIL_STREAK = {"threejs": 2, "meta_chain": 2, "chatgpt_chain": 2, "studio3d": 2}
 # job 20261210_010852: three.js said "no 3D scene fits" for two beats about a named person (the right call) and a timeout made
 # it a 3rd failure in a row -> off for the job. A rung declining a beat it can't show is a decision, not a breakdown.
-DECLINED = re.compile(r"^no (3D )?(scene|fit)|NO FIT|not a fit|^ImageBot offline|^ImageBot batch picture is not here|^ImageBot clip is here", re.I)   # 12-26: an offline skip costs 0 s and must not switch ImageBot off for the job (a relaunch is picked up)
+DECLINED = re.compile(r"^no (3D )?(scene|fit)|NO FIT|not a fit|^ImageBot batch picture is not here|^ImageBot clip is here", re.I)
+# owner 2026-12-26: "no rungs ... should be turned off, unless a knock on its door shows closed. then we ignore it for the rest of
+# the job. maybe mark it for postmortem later in downtime." A closed door (unreachable, offline, not signed in / set up, no key,
+# quota spent, switched off) is known on the FIRST knock: the rung is off for this job at once and goes on the postmortem list
+# (<jobs root>/rung_postmortem.jsonl); the next job knocks again.
+CLOSED = re.compile(r"not reachable|unreachable|\boffline\b|not answering|debug port|not signed in|sign(ed)? ?in (first|again|required)|"
+                    r"log ?in (required|expired)|unauthori[sz]ed|\b40[13]\b|quota|out of credits|no credits|not set up|"
+                    r"not configured|no api key|api key (missing|invalid)|not installed|\bstills off\b|rung is off|"
+                    r"\(\w+_on\)|ECONNREFUSED|connection refused", re.I)   # 12-26: an offline skip costs 0 s and must not switch ImageBot off for the job (a relaunch is picked up)
 RETRY_IF_UNDER = 120.0
 TIMED_OUT = re.compile(r"timed? ?out|timeout|passed the \d+ ?s cap", re.I)
 
@@ -86,6 +94,7 @@ class Guard:
         self.streak_secs = Counter()    # seconds those failures took
         self.off = {}
         self.qstreak = Counter()        # quality-gate rejections in a row (never mixed with breakdowns)
+        self.closed = {}                # rung -> why its door was closed this job (the postmortem list)
 
     def blocked(self, name):
         with self.lock:
@@ -109,6 +118,12 @@ class Guard:
                 return None
             if DECLINED.search(str(why or "")):
                 return None   # counted neither way: the streak of real failures stays where it was
+            if CLOSED.search(str(why or "")) and name not in NEVER_OFF and name not in self.off:
+                self.off[name] = f"off for this job (door closed: {str(why)[:100]})"
+                self.closed[name] = str(why)[:240]
+                _postmortem(getattr(self, "job_dir", ""), name, why)
+                return (f"  RUNG CLOSED: {name} -> {str(why)[:100]}; skipped for the rest of this job (knocked again next job; "
+                        f"on the postmortem list)")
             if QUALITY.search(str(why or "")):
                 self.qstreak[name] += 1
                 if name in NEVER_OFF or name in self.off or self.qstreak[name] < QUALITY_STREAK.get(name, QUALITY_STREAK_N):
@@ -151,6 +166,21 @@ class Guard:
         with self.lock:
             rows = sorted(self.spent.items(), key=lambda kv: -kv[1])
             return ", ".join(f"{n} {s / 60:.1f} min ({self.fired[n]} fired)" for n, s in rows if s >= 1)
+
+
+def _postmortem(job_dir, name, why):
+    """One line per closed door: <jobs root>/rung_postmortem.jsonl (looked at in downtime). Never raises."""
+    import json, os
+    from pathlib import Path
+    try:
+        if not job_dir: return
+        jd = Path(job_dir)
+        root = jd.parent.parent if jd.parent.name.startswith("jobs") else jd
+        if os.environ.get("PYTEST_CURRENT_TEST") and "videos_test" in str(root).lower(): return   # tests never touch the real list
+        with open(root / "rung_postmortem.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "job": jd.name, "rung": name, "why": str(why)[:300]}) + "\n")
+    except Exception:
+        pass
 
 
 _GUARDS = {}

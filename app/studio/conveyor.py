@@ -50,15 +50,16 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # Tariq-approved spec relayed by Koda 2026-12-22: custom_code (a code-drawn Canvas scene, custom_code.py) is the last rung
 # before the headline card, so it only runs on hard beats where stock and the templates failed.
 # owner 2026-12-26: Flow below the makers ("it times out so much"); ImageBot does what Flow does, first when it answers
-CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized",
-                   "custom_code"],
-          "specific": ["source", "koda", "stock", "animated_still", "gallery", "makers", "flow", "animated_still_late", "stage", "stylized",
-                       "custom_code"]}
-# owner 2026-12-16: inside makers - Cloudflare, ImageBot, Koda's generated still, Grok, the ChatGPT chain, Meta; the rest after
-# owner addendum 2026-12-19: media Koda makes herself is not a pipeline rung (the pipeline only asks her for media; what she
-# does behind that ask is hers). meta_chain stays: Meta AI account allowance, independent of Koda.
-MAKERS_ORDER = ("imagebot", "cloud", "grok", "chatgpt_chain", "meta_chain")   # owner 2026-12-26: ImageBot first when Grok Bot answers
-NAMES_MORE = {"makers": "picture makers (shared ladder)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)",
+# owner 2026-12-26 ("best rung order with fastest render in mind"; 14 jobs measured, s per landed asset): stock 21, landed
+# picture + camera move 6-16, Cloudflare (ai_image) 15, code-drawn 53, STAGE 60, ChatGPT ~200, Unreal 93 by hand. The fast
+# makers (a landed ImageBot picture/clip, Cloudflare) come first; the slow ones (makers_late) only after STAGE and code-drawn.
+CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "custom_code",
+                   "makers_late", "flow", "stylized"],
+          "specific": ["source", "koda", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage",
+                       "custom_code", "makers_late", "flow", "stylized"]}
+MAKERS_ORDER = ("imagebot", "ai_image")   # fast: a landed webhook picture, Cloudflare 15 s ("cloud" reads an empty provider list here)
+MAKERS_LATE_ORDER = ("chatgpt_chain", "grok", "meta_chain", "unreal")   # slow (ChatGPT ~200 s); after STAGE and code-drawn
+NAMES_MORE = {"makers": "picture makers (shared ladder)", "makers_late": "slow picture makers (ChatGPT, Grok, Meta, Unreal)", "stage": "STAGE atlas scene", "stylized": "stylized picture (sketch / woodcut)",
               "animated_still_late": "animated still after makers (eased zoom on landed picture)", "custom_code": "code-drawn scene"}
 NAMES = {"source": "source clip", "koda": "Koda stock", "gallery": "scene library (3D template)", "flow": "Flow picture",
          "stock": "stock clip", "cloud": "Cloudflare still", "stock_similar": "similar stock (adapted)", "card": "headline card",
@@ -1293,6 +1294,17 @@ def _real_media(c):
 MAKERS_SKIP = ("wangp", "local_i2v_own_frame", "marble", "video", "physics_react", "blender")   # Meta back in (owner 2026-12-16)
 
 
+def _r_makers_late(c):
+    """The slow makers, after STAGE and code-drawn: the same walk with MAKERS_LATE_ORDER; a still it lands is moved at once."""
+    late = dict(c, cfg=dict(c["cfg"], conveyor_makers_order=list(c["cfg"].get("conveyor_makers_late_order") or MAKERS_LATE_ORDER)),
+                late_makers=True)
+    out, why = _r_makers(late)
+    c.update({k: v for k, v in late.items() if k in ("ai", "skip_revisit", "meta")})
+    if out is None and "animated_still takes it" in str(why):
+        return _r_animated_still_late(c)
+    return out, why
+
+
 def _r_makers(c):
     """The shared picture ladder (rungs.picture_walk: Grok, Bing / ChatGPT image chains, Unreal, Cloudflare, a static picture ...),
     each maker isolated and locked out when it fails repeatedly; its clip is checked like any other."""
@@ -1300,7 +1312,7 @@ def _r_makers(c):
     skip = tuple(c["cfg"].get("conveyor_makers_skip") or MAKERS_SKIP)
     trail = c.setdefault("meta", {}).setdefault("sub", [])
     from . import imagebot_rung
-    ready = imagebot_rung.ready_clip(c["job"], c["bid"], c["cfg"], c["log"])   # made in the background pass / the webhook batch (imagebot_rung.clip_pass); never waited for
+    ready = None if c.get("late_makers") else imagebot_rung.ready_clip(c["job"], c["bid"], c["cfg"], c["log"])   # background pass / webhook batch (imagebot_rung.clip_pass); never waited for
     if ready:
         ok, why0 = check(c["cfg"], _mid_frame(ready, c["tmp"] / "imagebot_clip.jpg"), c["vo"], c["shot"], c["deadline"], True, c["log"],
                          meta=c.setdefault("meta", {}), avoid=_avoid(c))
@@ -1312,6 +1324,8 @@ def _r_makers(c):
         c["log"](f"  {c['bid']}: the ImageBot clip was rejected ({str(why0)[:100]}); the makers walk on")
     info = {}
     order = tuple(c["cfg"].get("conveyor_makers_order") or MAKERS_ORDER)
+    # 12-26: each makers rung tries ONLY its own list (fast now, slow in makers_late after STAGE / code-drawn), never "the rest"
+    skip = tuple(skip) + tuple(n for n in rungs.PICTURE_RUNGS if n not in order and n not in skip)
     clip, name, why = rungs.picture_walk(c["cfg"], c["shot"], c["tmp"] / "makers", c["job"], W, H, c["secs"], c["log"], skip=skip,
                                          key=f"conv_{c['bid']}", trail=trail, order=order,
                                          extra={"koda_image": lambda ctx: _koda_image(c, ctx)}, info=info)
@@ -1475,10 +1489,10 @@ def _r_custom_code(c):
 
 
 RUNGS = {"source": _r_source, "koda": _r_koda, "recon": _r_recon, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
-         "stock_similar": _r_stock_similar, "makers": _r_makers, "stage": _r_stage, "stylized": _r_stylized,
+         "stock_similar": _r_stock_similar, "makers": _r_makers, "makers_late": _r_makers_late, "stage": _r_stage, "stylized": _r_stylized,
          "animated_still": _r_animated_still, "animated_still_late": _r_animated_still_late, "custom_code": _r_custom_code}
 NAMES.update(NAMES_MORE)
-PROV.update({"makers": "picture_walk", "stage": "stage_atlas", "stylized": "stylized", "custom_code": "custom_code"})
+PROV.update({"makers": "picture_walk", "makers_late": "picture_walk", "stage": "stage_atlas", "stylized": "stylized", "custom_code": "custom_code"})
 CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs"}   # rungs with their own cap (the shared ladder walks several makers)
 
 

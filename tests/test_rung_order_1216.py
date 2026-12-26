@@ -29,10 +29,14 @@ def test_count_caps_are_off_by_default_and_koda_generation_keeps_twelve():
 
 
 def test_made_chain_order():
-    assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "flow", "stylized",
-                                     "custom_code"]   # 2026-12-22: the code-drawn scene, last before the card
+    # owner 12-26: fastest first - fast makers, then STAGE and code-drawn, then the slow makers, then Flow
+    assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage",
+                                     "custom_code", "makers_late", "flow", "stylized"]
     assert conveyor.CHAINS["specific"][:2] == ["source", "koda"]
-    assert conveyor.MAKERS_ORDER == ("imagebot", "cloud", "grok", "chatgpt_chain", "meta_chain")   # owner 12-26: ImageBot first
+    assert conveyor.MAKERS_ORDER == ("imagebot", "ai_image")   # owner 12-26: the fast makers (Cloudflare via ai_image, 15 s)
+    assert conveyor.MAKERS_LATE_ORDER[0] == "chatgpt_chain"
+    for ch in conveyor.CHAINS.values():
+        assert ch.index("makers") < ch.index("stage") < ch.index("custom_code") < ch.index("makers_late") < ch.index("flow")
     sp = conveyor.CHAINS["specific"]
     assert sp.index("makers") < sp.index("flow")   # owner 12-26: Flow below the makers (it times out so much)
     assert "koda_image" not in conveyor.MAKERS_ORDER
@@ -69,14 +73,14 @@ def test_flow_miss_walks_on_to_the_makers_cloud_first(tmp_path, monkeypatch):
                 img.write_bytes(b"i"); return p, img, "made"
             return None, None, "nothing"
         return fn
-    handlers = {n: fake(n) for n in rungs.PICTURE_RUNGS}; handlers["cloud"] = fake("cloud", ok=True)
+    handlers = {n: fake(n) for n in rungs.PICTURE_RUNGS}; handlers["ai_image"] = fake("ai_image", ok=True)
     monkeypatch.setattr(qc_repair, "RUNGS", handlers)
     from studio import rung_guard
     monkeypatch.setattr(rung_guard, "run", lambda g, name, fn, ok, why, log, pre: (fn(), None))
     info = {}
     clip, name, why = rungs.picture_walk({}, "a ship", tmp_path / "w", tmp_path, 1920, 1080, 5, lambda *a: None,
                                          order=conveyor.MAKERS_ORDER, extra={"koda_image": fake("koda_image")}, info=info)
-    assert tried == ["imagebot", "cloud"] and name == "cloud" and info["still"].name == "cloud.jpg"   # 12-26: ImageBot is knocked first
+    assert tried == ["imagebot", "ai_image"] and name == "ai_image" and info["still"].name == "ai_image.jpg"   # 12-26: ImageBot, then Cloudflare
 
 
 def test_makers_order_is_followed(tmp_path, monkeypatch):
@@ -238,3 +242,20 @@ def test_late_flow_upgrade_only_below_flow(monkeypatch, tmp_path):
     st = json.loads((job / "build" / "conveyor" / "state.json").read_text(encoding="utf-8"))
     assert st["b1"]["upgraded_from"] == "stylized" and st["b3"]["rung"] == "card"
     assert conveyor.flow_upgrade({"flow_late_upgrade": False}, job, plan) == 0
+
+
+def test_fast_makers_never_fall_through_to_the_slow_ones(tmp_path, monkeypatch):
+    """12-26: the fast makers rung tries ImageBot and Cloudflare only; ChatGPT waits for makers_late (after STAGE / code-drawn)."""
+    from studio import rungs as r
+    seen = {}
+    def walk(*a, **k):
+        seen["skip"], seen["order"] = k["skip"], k["order"]
+        return None, None, "nothing"
+    monkeypatch.setattr(r, "picture_walk", walk)
+    monkeypatch.setattr(conveyor, "check", lambda *a, **k: (True, "ok"))
+    from studio import imagebot_rung
+    monkeypatch.setattr(imagebot_rung, "ready_clip", lambda job, bid, *a: None)
+    conveyor._r_makers(_ctx(tmp_path))
+    assert seen["order"] == conveyor.MAKERS_ORDER and "chatgpt_chain" in seen["skip"] and "ai_image" not in seen["skip"]
+    conveyor._r_makers_late(_ctx(tmp_path))
+    assert seen["order"][0] == "chatgpt_chain" and "ai_image" in seen["skip"] and "chatgpt_chain" not in seen["skip"]
