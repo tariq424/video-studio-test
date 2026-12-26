@@ -185,3 +185,26 @@ def marks(flagged):
         if out and f["a"] <= out[-1][1] + 0.3: out[-1] = (out[-1][0], max(out[-1][1], f["b"]), out[-1][2])
         else: out.append((f["a"], f["b"], ["off_story"]))
     return out
+
+
+def rounds(mp4, cfg, job_dir, log, stop, vert, fix, repair, keep_open, n_repairs=2):
+    """Story QC after assembly: ONE pass over every shot, then each repair is verified by checking ONLY the spans it replaced
+    (owner 2026-12-26: the conveyor already checked each beat at generation; 12-25 a second full pass after a single repair
+    cost 14 of the frame QC's 27 minutes). Spans still off-story after n_repairs repairs go to the beat editor (keep_open).
+    repair(marks) replaces spans; stop() is the frame-QC budget. -> the shots still off-story ([] when clean)."""
+    only, bad = None, []
+    for rnd in range(n_repairs + 1):
+        if stop(): log("  story QC: frame-QC budget spent; what is left goes to the beat editor"); break
+        bad = check(mp4, cfg, job_dir, log, vert=vert, stop=stop, only=only)
+        if not bad:
+            if only: log(f"  story QC: the {len(only)} repaired span(s) check out")
+            break
+        if not fix: log(f"  story QC: {len(bad)} off-story shot(s) reported (qc_mode is report; not replaced)"); break
+        if rnd == n_repairs:
+            left = ", ".join(f"{b['a']:.1f}-{b['b']:.1f}s" for b in bad)
+            log(f"  story QC: still off-story after {n_repairs} repair rounds: {left}; left for review in the editor")
+            keep_open([{"a": b["a"], "b": b["b"], "why": b.get("why", "")} for b in bad]); break
+        mk = marks(bad)
+        repair(mk)
+        only = [(a, b) for a, b, _ in mk]   # the next pass looks only at what this repair put in
+    return bad

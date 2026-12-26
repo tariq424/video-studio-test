@@ -1807,25 +1807,12 @@ class Studio:
                             qc_repair.repair(mp4, cfg, j.dir, log, _qcs.stop, vert=vert)
                         if cfg.get("story_qc_on", True):   # owner 2026-11-07: every shot checked against what is being said
                             from . import storyqc, qc_repair
-                            # rounds 1-2 look at every shot (the vision model can miss a flag once); after the last repair a
-                            # third pass checks ONLY the repaired spans, so nothing a repair put in goes out unverified (Nov 7)
-                            rounds, only = (2 if fix else 1), None
-                            # owner 2026-12-21 (chip job: frame QC 5171 s on an 1800 s budget): story QC and its repairs got the
-                            # job's stop, not this stage's - the budget never ended them. They get _qcs.stop; a spent budget ends the rounds.
-                            for rnd in range(rounds + (1 if fix else 0)):
-                                if _qcs.stop(): log("  story QC: frame-QC budget spent; what is left goes to the beat editor"); break
-                                bad = storyqc.check(mp4, cfg, j.dir, log, vert=vert, stop=_qcs.stop, only=only)
-                                if not bad:
-                                    if only: log(f"  story QC: the {len(only)} repaired span(s) check out")
-                                    break
-                                if not fix: log(f"  story QC: {len(bad)} off-story shot(s) reported (qc_mode is report; not replaced)"); break
-                                if rnd == rounds:
-                                    left = ", ".join(f"{b['a']:.1f}-{b['b']:.1f}s" for b in bad)
-                                    log(f"  story QC: still off-story after {rounds} repair rounds: {left}; left for review in the editor")
-                                    j.save(story_qc_open=[{"a": b["a"], "b": b["b"], "why": b.get("why", "")} for b in bad]); break
-                                mk = storyqc.marks(bad)
-                                qc_repair.repair(mp4, cfg, j.dir, log, _qcs.stop, vert=vert, marks=mk)
-                                if rnd == rounds - 1: only = [(a, b) for a, b, _ in mk]
+                            # owner 2026-12-26 ("frame check should be done upon asset generation"): the conveyor checked every
+                            # beat when it locked it; one full pass here, then ONLY the repaired spans (12-25: a full re-pass of 34
+                            # shots after one repair cost 14 min of the 27). storyqc.rounds.
+                            storyqc.rounds(mp4, cfg, j.dir, log, _qcs.stop, vert, fix,
+                                           lambda mk: qc_repair.repair(mp4, cfg, j.dir, log, _qcs.stop, vert=vert, marks=mk),
+                                           lambda open_: j.save(story_qc_open=open_))
                         qc.qc_final(mp4, cfg, j.dir / "qc", log, every=10.0 if vert else 30.0)
                 else: log("Quality check skipped (the local vision model isn't running)")
             except Exception as e:
