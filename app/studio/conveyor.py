@@ -2612,29 +2612,35 @@ def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):
     if not cfg.get("flow_late_upgrade", True): return 0
     job = Path(job); sf = _dir(job) / "state.json"; state = _read(sf, {})
     fdir = job / "build" / "conveyor_flow"
+    from . import imagebot_rung   # owner 12-26 ("allow more time for imagebot"): a late ImageBot picture upgrades the same way
+    late_ib = lambda bid: imagebot_rung.batch_picture(cfg, job, bid) or imagebot_rung.batch_clip(cfg, job, bid)
     want = [(i, s, v) for i, (s, v) in enumerate(beats(plan))
-            if (state.get(v["id"]) or {}).get("rung") in UPGRADE_FROM and (fdir / f"{v['id']}.jpg").is_file()]
+            if (state.get(v["id"]) or {}).get("rung") in UPGRADE_FROM
+            and ((fdir / f"{v['id']}.jpg").is_file() or late_ib(v["id"]))]
     if not want: return 0
     from . import story_facts
     cfg = story_facts.with_facts(cfg, job, log)
     pool = _read(_dir(job) / "pool.json", {}); secs_of = slot_secs(cfg, job, plan, log)
-    log(f"Conveyor: {len(want)} late Flow shot(s) arrived for beats that ended on {'/'.join(UPGRADE_FROM)} - trying them")
+    log(f"Conveyor: {len(want)} late Flow / ImageBot picture(s) arrived for beats that ended on {'/'.join(UPGRADE_FROM)} - trying them")
     up, prev = 0, {}
     for idx, s, v in want:
         if stop(): raise RuntimeError("cancelled")
         old = state[v["id"]]; keep = json.loads(json.dumps(v))
         secs = round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2)
         try:
-            rec = beat(dict(cfg, conveyor_rungs=["flow"]), job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop)
+            rungs_ = ["flow"] if (fdir / f"{v['id']}.jpg").is_file() else (["makers"] if imagebot_rung.batch_clip(cfg, job, v["id"])
+                                                                          else ["animated_still"])
+            rec = beat(dict(cfg, conveyor_rungs=rungs_, conveyor_makers_order=["imagebot"]), job, plan, s, v, secs,
+                       pool.get(v["id"]) or {}, idx, prev, log, stop)
         except Exception as e:
             if str(e) == "cancelled": raise
             rec = {"rung": "error", "why": f"{type(e).__name__}: {str(e)[:120]}"}
-        if rec.get("rung") in ("flow", "animated_still"):
+        if rec.get("rung") in ("flow", "animated_still", "makers"):
             rec.update(upgraded_from=old.get("rung")); rec.pop("revisit", None); state[v["id"]] = rec; up += 1
             log(f"  {v['id']}: upgraded {old.get('rung')} -> {rec.get('rung')}")
         else:
             v.clear(); v.update(keep)
-            log(f"  {v['id']}: late Flow shot not used ({str(rec.get('why'))[:100]}); keeps its {old.get('rung')}")
+            log(f"  {v['id']}: late picture not used ({str(rec.get('why'))[:100]}); keeps its {old.get('rung')}")
         _write(sf, state)
     if up and save: save(plan)
     return up

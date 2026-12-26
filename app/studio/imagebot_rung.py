@@ -200,7 +200,7 @@ def batch_status(cfg, job, log=None, now=None):
     d = Path(b["dir"])
     landed = len([p for p in d.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".mp4")]) if d.is_dir() else 0
     now = time.time() if now is None else now
-    if log and not landed and not b["slow"] and now - b["t"] > float((cfg or {}).get("imagebot_webhook_slow_s", 300)):
+    if log and not landed and not b["slow"] and now - b["t"] > float((cfg or {}).get("imagebot_webhook_slow_s", 1200)):
         b["slow"] = True
         log(f"ImageBot batch: nothing has landed {now - b['t']:.0f}s after asking - Grok Bot is slow or down this job; "
             f"the other rungs carry on (a late picture is still used if its beat has not been made)")

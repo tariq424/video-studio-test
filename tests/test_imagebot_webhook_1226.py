@@ -101,7 +101,7 @@ def test_rung_uses_batch_picture_and_skips_when_not_here(tmp_path, monkeypatch):
 def test_slow_batch_is_logged_once(tmp_path):
     cfg = _cfg(tmp_path); job = tmp_path / "jobs" / "slow"; log = []
     ib.send_batch(cfg, job, [{"id": "b1", "shot": SHOT}], log.append, post=lambda *a: (200, "{}"))
-    t = time.time() + 400
+    t = time.time() + 1300   # default imagebot_webhook_slow_s 1200 (owner 12-26: allow ImageBot more time)
     assert ib.batch_status(cfg, job, log.append, now=t) == (0, 1)
     ib.batch_status(cfg, job, log.append, now=t + 5)
     assert sum("slow or down" in l for l in log) == 1
@@ -166,3 +166,27 @@ def test_share_is_capped_and_spread_over_made_beats(tmp_path):
     assert ids[0] == "b1" and ids[-1] in ("b7", "b9", "b10", "b11")   # spread across the video, not the first three
     ib.send_batch(cfg, tmp_path / "j", items, log.append, post=lambda u, k, b: (sent.append(b), (200, "{}"))[1])
     assert len(sent) == 1 and any("share" in l for l in log)   # the conveyor top-up asks for nothing more
+
+
+def test_late_imagebot_picture_upgrades_a_beat_that_fell_to_a_weak_rung(tmp_path, monkeypatch):
+    """Owner 12-26: "just go down to other loops and revisit. eventually you will hit paydirt" - a beat that locked a card or a
+    stylized picture before its ImageBot picture landed is revisited at the end of planning and takes it."""
+    from studio import conveyor, plan_manifest
+    import json as _j
+    cfg = _cfg(tmp_path); job = tmp_path / "jobs" / "20261226_9"; (job / "build" / "conveyor").mkdir(parents=True)
+    plan = {"sections": [{"id": "s1", "visuals": [{"id": "b1"}, {"id": "b2"}]}]}
+    (job / "build" / "conveyor" / "state.json").write_text(_j.dumps({"b1": {"rung": "card"}, "b2": {"rung": "card"}}), encoding="utf-8")
+    _pic(ib.batch_dir(cfg, job) / "b1.jpg")   # landed late for b1 only
+    seen = []
+    monkeypatch.setattr(plan_manifest, "assemble_only", lambda: False)
+    monkeypatch.setattr(conveyor, "slot_secs", lambda *a, **k: {})
+    from studio import story_facts
+    monkeypatch.setattr(story_facts, "with_facts", lambda c, *a: c)
+    def beat(c, job, plan, s, v, secs, row, idx, prev, log, stop):
+        seen.append((v["id"], c["conveyor_rungs"])); return {"rung": "animated_still", "file": "x"}
+    monkeypatch.setattr(conveyor, "beat", beat)
+    log = []
+    assert conveyor.flow_upgrade(cfg, job, plan, log.append) == 1
+    assert seen == [("b1", ["animated_still"])]
+    st = _j.loads((job / "build" / "conveyor" / "state.json").read_text(encoding="utf-8"))
+    assert st["b1"]["upgraded_from"] == "card" and st["b2"]["rung"] == "card"
