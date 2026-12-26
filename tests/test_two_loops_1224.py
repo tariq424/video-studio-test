@@ -21,7 +21,9 @@ def _job(tmp_path, monkeypatch, n=4, state=None):
     monkeypatch.setattr(footage, "unload_vet_model", lambda cfg: None)
     monkeypatch.setattr(conveyor, "start", lambda *a, **k: None)
     monkeypatch.setattr(conveyor, "slot_secs", lambda *a, **k: {v["id"]: 5.0 for v in vis})
-    monkeypatch.setattr(conveyor, "legal_budget", lambda *a, **k: None)
+    # 12-25: production always has a legal budget (unless the footage is the owner's) - faking it to None hid that the two
+    # loops never ran in a real job. The helper now gives a real one.
+    monkeypatch.setattr(conveyor, "legal_budget", lambda *a, **k: {"cap": 30.0, "used": 0.0, "clip_max": 4.0})
     monkeypatch.setattr(conveyor, "_walk_order", lambda cfg, row, job, bid, planned: ["source", "koda", "stock", "gallery", "flow", "stage"])
     monkeypatch.setattr(scene_lib, "bundle", lambda log=print: None)
     return job, plan
@@ -126,3 +128,15 @@ def test_a_resume_starts_the_rung_loop_at_the_pointer(tmp_path, monkeypatch):
     assert [(c[0], c[1]) for c in calls] == [("B", "s0_3")]
     assert [t["rung"] for t in st["s0_3"]["tries"]] == ["koda", "flow"]
     assert _qfile(job)["head"] == 2
+
+
+def test_two_loops_run_when_a_legal_budget_is_set_and_source_stays_in_the_stock_loop(tmp_path, monkeypatch):
+    """12-25: every real job has a legal budget; the two loops must run anyway, and only Loop A may spend it (source)."""
+    job, plan = _job(tmp_path, monkeypatch)
+    monkeypatch.setattr(conveyor, "_walk_order", lambda cfg, row, job, bid, planned: ["source", "stock", "gallery", "source", "flow"])
+    calls = []; monkeypatch.setattr(conveyor, "beat", _fake(calls, fails={"s0_2"}))
+    logs = []
+    conveyor.run({}, job, plan, logs.append)
+    assert any("two loops" in m for m in logs)
+    b = [c for c in calls if c[0] == "B"]
+    assert [c[1] for c in b] == ["s0_2"] and "source" not in b[0][2]

@@ -2005,7 +2005,10 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
     def secs_for(v):
         return round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2)
 
-    two = bool(cfg.get("conveyor_two_loops", True)) and legal is None   # an evidence-snippet budget stays one walk
+    # 2026-12-25: "and legal is None" kept the two loops off in EVERY real job (legal_budget is set unless the footage is the
+    # owner's own) - tests faked it away. Only the source rung spends the evidence budget, and it runs only in Loop A, so one
+    # thread touches it; Loop B's chain never carries source.
+    two = bool(cfg.get("conveyor_two_loops", True))
     if not two:
         for idx in order:
             s, v = todo[idx]
@@ -2030,6 +2033,7 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
             bid = v["id"]; row = pool.get(bid) or {}
             ch = [v["canary_rung"]] if v.get("canary_rung") in RUNGS else _walk_order(cfg, row, job, bid, _planned(job, bid))
             pre, rest = split_chain(ch) if not v.get("canary_rung") else ([], ch)
+            rest = [r for r in rest if r != "source"]   # the evidence budget (legal) is spent by Loop A alone
             ways[bid] = (idx, s, v, row, pre, rest)
             rec0 = state.get(bid) or {}
             if bid in owed:   # the on-disk pointer: this beat is owed to the rung loop from an earlier run
