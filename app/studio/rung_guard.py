@@ -63,7 +63,7 @@ DECLINED = re.compile(r"^no (3D )?(scene|fit)|NO FIT|not a fit|^ImageBot batch p
 # the job. maybe mark it for postmortem later in downtime." A closed door (unreachable, offline, not signed in / set up, no key,
 # quota spent, switched off) is known on the FIRST knock: the rung is off for this job at once and goes on the postmortem list
 # (<jobs root>/rung_postmortem.jsonl); the next job knocks again.
-CLOSED = re.compile(r"not reachable|unreachable|\boffline\b|not answering|debug port|not signed in|sign(ed)? ?in (first|again|required)|"
+CLOSED = re.compile(r"not reachable|unreachable|\boffline\b|not answering|debug port|not signed in|login wall|sign-?in needed|sign(ed)? ?in (first|again|required)|"
                     r"log ?in (required|expired)|unauthori[sz]ed|\b40[13]\b|quota|out of credits|no credits|not set up|"
                     r"not configured|no api key|api key (missing|invalid)|not installed|\bstills off\b|rung is off|"
                     r"\(\w+_on\)|ECONNREFUSED|connection refused", re.I)   # 12-26: an offline skip costs 0 s and must not switch ImageBot off for the job (a relaunch is picked up)

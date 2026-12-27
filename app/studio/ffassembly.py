@@ -594,6 +594,10 @@ def _slice_sig(data, a, b):
     import hashlib
     t0, t1 = a / FPS - 2, (b + 1) / FPS + 2
     part = [x for x in data.get("beats") or [] if float(x["start"]) < t1 and float(x["start"]) + float(x["dur"]) > t0]
+    # 12-26 (job 20261226_133645): a clip switched to Chrome's decoder DURING premake's drawing changed every slice of its
+    # section; the decoder is how a clip is read, not what the slice shows
+    part = [dict(x, bgs=[{k: v for k, v in bg.items() if k != "decoder"} for bg in x["bgs"]]) if isinstance(x.get("bgs"), list) else x
+            for x in part]
     key = json.dumps({"a": a, "b": b, "w": W, "h": H, "beats": part}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 

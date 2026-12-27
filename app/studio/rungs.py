@@ -7,6 +7,17 @@ SHARED_RUNG_NAMES = (
 # imagebot: owner 2026-12-15, Grok Bot's ImageBot still right after grok (imagebot_rung.py)
 TERMINAL_FLOOR = ("illustration", "silhouette", "card")
 
+# 12-26 (job 20261226_133645: repair walked grok's login wall and the Copilot -> Meta chain, ~4.5 min a span, before Bing at
+# ~40 s): the browser chains and slow makers go after every quick rung; the floor stays last. Stable within each tier.
+SLOW_RUNGS = ("grok", "meta_chain", "chatgpt_chain", "unreal", "video", "cloud", "marble", "local_i2v_own_frame", "wangp")
+FLOOR_RUNGS = ("motion", "stylized", "animated_still", "illustration", "silhouette", "card")
+
+
+def fastest_first(names):
+    """Quick rungs, then the slow browser chains / makers, then the floor; each tier in its given order."""
+    tier = lambda n: 2 if n in FLOOR_RUNGS else 1 if n in SLOW_RUNGS else 0
+    return sorted(names, key=tier)
+
 
 def physics_after_stage(names):
     """physics_react (Rapier) comes before Blender/STAGE wherever a walk puts it (owner 2026-12-04 eve: .js and Rapier first,

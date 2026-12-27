@@ -674,6 +674,13 @@ RUNGS = build_registry({
 })
 
 
+def ordered(entries):
+    """(name, fn) entries fastest first (rungs.fastest_first): repairs share a 30-min frame-QC budget."""
+    from .rungs import fastest_first
+    pos = {n: i for i, n in enumerate(fastest_first([n for n, _ in entries]))}
+    return sorted(entries, key=lambda r: pos[r[0]])
+
+
 # ------------------------------------------------------------------ splice
 def fit(clip, L, W, H, fps, out):
     """Cut to exactly L seconds at the video's size and rate. A clip shorter than its span is looped Ken Burns motion from its
@@ -759,7 +766,7 @@ def repair(mp4, cfg, job_dir, log=print, stop=lambda: False, vert=False, narrati
             _log(log, f"  QC repair span {a:.1f}-{b:.1f}s ({', '.join(faults)}): " + (f'"{ctx["vo"][:80]}"' if ctx["vo"] else "no narration found"))
             from . import rung_guard
             guard = rung_guard.for_job(job_dir)
-            for name, fn in [r for r in RUNGS if not rungs or r[0] in rungs]:
+            for name, fn in ordered([r for r in RUNGS if not rungs or r[0] in rungs]):
                 if stop(): raise RuntimeError("cancelled")
                 off = guard.blocked(name)
                 if off:   # 12-26 (job 082111: ChatGPT failed the same way on 6 spans, ~5 min each, 25 min of a 30 min budget)
@@ -822,7 +829,7 @@ def ladder_clip(cfg, text, visual, secs, kind, work, job_dir, src=None, log=prin
            "W": W, "H": H, "a": -1e9, "b": -1e9, "need": float(secs), "key": f"fact_{work.name}_{kind}", "work": work, "images": [], "vo": vo}
     rec = {"text": text, "visual": visual, "secs": round(secs, 2), "attempts": [], "fixed_by": None}
     try:
-        for name, fn in [r for r in RUNGS if r[0] in rungs]:
+        for name, fn in ordered([r for r in RUNGS if r[0] in rungs]):
             t0 = time.time()
             try: clip, img, why = fn(ctx)
             except Exception as e:
