@@ -713,6 +713,16 @@ def splice(mp4, reps, W, H, fps, out):
     return Path(out)
 
 
+def dress(job_dir, vert, clip, a, total, W, H, out, log=print):
+    """The finished video's captions, emoji, tag and progress bar redrawn on a repair clip (ffassembly.dress_span)."""
+    tl = Path(job_dir) / ("short" if vert else "build") / "public" / "teaser.json"
+    try: data = json.loads(tl.read_text(encoding="utf-8"))
+    except Exception: return clip
+    from . import ffassembly
+    ffassembly.size(W, H)
+    return ffassembly.dress_span(clip, data, a, total, out, Path(out).parent / "dress", log)
+
+
 AI_RUNGS = {"ai_image", "chatgpt_chain", "marble", "stylized"}
 
 
@@ -786,7 +796,8 @@ def repair(mp4, cfg, job_dir, log=print, stop=lambda: False, vert=False, narrati
                     row.update(fixed_by=name, how=why, clip=str(clip), clip_secs=round(cd, 2),
                                held_still_secs=round(max(0.0, (b - a) - cd), 2))
                     if cd < (b - a) - 0.05: _log(log, f"    clip is {cd:.1f}s for a {b - a:.1f}s span: last frame held for the rest")
-                    reps.append((a, b, fit(clip, b - a, W, H, fps, work / f"fit_{i}.mp4"))); break
+                    fitted = fit(clip, b - a, W, H, fps, work / f"fit_{i}.mp4")
+                    reps.append((a, b, dress(job_dir, vert, fitted, a, total, W, H, work / f"dressed_{i}.mp4", log))); break
             if ctx.get("research"): row["research"] = ctx["research"]
             if not row["fixed_by"]: _log(log, f"  QC repair span {a:.1f}-{b:.1f}s: NOT repaired (every rung failed); left as is")
             rep["spans"].append(row)

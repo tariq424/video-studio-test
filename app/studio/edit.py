@@ -637,7 +637,34 @@ def beats(job, want=None):
                     b["source"] = f"{b['source']}; {lab}" if b.get("source") else lab
     except Exception:
         pass
+    try: repaired(job, r, want)
+    except Exception: pass
     return r
+
+
+def repaired(job, r, want=None):
+    """owner 2026-12-29 (s1_0: the panel said "chart" while a terminal clip played): a span the QC repair replaced after
+    assembly says so in the beat's info - what plays now, which rung put it there and how - ahead of the planned source."""
+    vert = (r or {}).get("kind") == "short" or want == "short"
+    tl = Path(job) / ("short" if vert else "build") / "public" / "teaser.json"
+    try: data = json.loads(tl.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return 0
+    reps = {}
+    for bt in data.get("beats") or []:
+        for g in bt.get("bgs") or []:
+            q = g.get("qc_repair") or {}
+            if q.get("span"): reps[tuple(q["span"])] = q
+    n = 0
+    for b in (r or {}).get("beats") or []:
+        a0 = float(b.get("start") or 0); a1 = a0 + float(b.get("dur") or 0)
+        hit = [q for (x0, x1), q in reps.items() if min(a1, x1) - max(a0, x0) > 0.5]
+        if not hit: continue
+        q = hit[0]
+        note = f"REPLACED after assembly by QC repair - {q.get('rung')}: {q.get('how') or ''}".strip()
+        b["source"] = note + (f"; was: {b['source']}" if b.get("source") else "")
+        b["prompt"], b["prompt_by"] = str(q.get("how") or ""), f"QC repair ({q.get('rung')})"
+        n += 1
+    return n
 
 
 def _beats_raw(job, want=None):

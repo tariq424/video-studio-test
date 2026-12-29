@@ -52,7 +52,9 @@ Reply with JSON only:
   "outcome": "what happened in the end, one sentence",
   "never": ["short phrases for EVENTS or objects a picture must NEVER show because they did not happen, e.g. 'plane crash',
             'wreckage', 'fire', 'a knife' when no weapon was confirmed, and 'a woman pilot' when both pilots are men.
-            Never style rules (faces, uniforms, angles) and never opinions or unconfirmed claims"]}}"""
+            Never a place, building, product or object the story TALKS ABOUT (a data center, a server rack, a factory, a
+            phone): pictures that illustrate what the narration discusses are wanted. Never style rules (faces, uniforms,
+            angles) and never opinions or unconfirmed claims"]}}"""
 
 _CACHE = {}
 
@@ -141,6 +143,8 @@ def load(cfg, job, log=print):
                 log(f"  story facts: web check unavailable ({str(e)[:80]}); from the script and source only")
                 j = llm.chat_json("You are a careful fact checker. Reply with JSON only.", ask, max_tokens=1200)
         facts = _clean(j)
+        facts["never"] = never_events(facts.get("never"), script)
+        facts = real_looks(cfg, facts, log)
     except Exception as e:
         log(f"  story facts: not made ({str(e)[:100]}); pictures use their own line only")
         return {}
@@ -151,6 +155,83 @@ def load(cfg, job, log=print):
     except OSError:
         pass
     log(f"  story facts: {line_of(facts)[:300]}")
+    return facts
+
+
+EVENT = re.compile(r"\b(sign\w*|summit|meeting|crash\w*|wreck\w*|fire|burn\w*|explo\w*|attack\w*|death|dead|killed|"
+                   r"arrest\w*|protest\w*|riot\w*|war|weapon|gun|knife|blood|injur\w*|collaps\w*|flood\w*|woman|women|man|"
+                   r"men|child\w*|handshake|ceremony|launch\w*|announc\w*|depiction|being)\b", re.I)
+_STOP = {"a", "an", "the", "any", "of", "or", "and", "its", "their", "with", "for", "in", "on", "at", "site", "sites",
+         "facility", "facilities", "construction", "scene", "shot", "image", "picture"}
+
+
+def never_events(items, script):
+    """owner 2026-12-29 (job 20261229_013352, "did it have to come down to CARD?"): the sheet listed "Stargate data center
+    facilities", "a data center construction site" and "a DeepSeek R1 server rack" under Never show - the very subjects of
+    a video about the Stargate data center deal - and 8 good pictures (Flow's among them) were thrown away for showing a data
+    center. 'Never' is for events that did not happen and wrong people; an item with no such word whose subject the narration
+    talks about is dropped."""
+    out, low = [], str(script or "").lower()
+    for it in items or []:
+        if EVENT.search(it): out.append(it); continue
+        words = [w for w in re.findall(r"[a-z0-9$-]+", it.lower()) if w not in _STOP and len(w) > 2]
+        if words and any(w in low for w in words): continue   # the story is about it: illustrating it is fine
+        out.append(it)
+    return out
+
+
+LOOK_ASK = ("This is a photo of {name}. Describe only how this person looks, for a picture maker: hair (say 'bald' or "
+            "'shaved head' if so, else colour and length), facial hair, glasses, skin tone, approximate age, build. One short "
+            "sentence. Reply with JSON only: {{\"looks\": \"...\"}}")
+
+
+def _wiki_photo(name, dest):
+    """-> path of the Wikipedia lead photo of a named person, or None. Never under pytest (tests never reach the web)."""
+    import os
+    if os.environ.get("PYTEST_CURRENT_TEST"): return None
+    try:
+        import requests
+        j = requests.get(f"https://en.wikipedia.org/api/rest_v1/page/summary/{name.replace(' ', '_')}", timeout=15,
+                         headers={"User-Agent": "VideoStudio/1.0 (fact sheet)"}).json()
+        if j.get("type") == "disambiguation": return None
+        url = (j.get("originalimage") or j.get("thumbnail") or {}).get("source")
+        if not url: return None
+        r = requests.get(url, timeout=30, headers={"User-Agent": "VideoStudio/1.0 (fact sheet)"})
+        if r.status_code != 200 or len(r.content) < 2000: return None
+        Path(dest).write_bytes(r.content); return Path(dest)
+    except Exception:
+        return None
+
+
+def real_looks(cfg, facts, log=print, photo=None, vision=None):
+    """owner 2026-12-29: "if it was Mo Gawdat, he is bald - this man has a full head of hair". The sheet's appearance came from
+    the script AI's memory ("short dark hair"). A named person's look now comes from a real photo (their Wikipedia lead
+    image) described by the vision model; the clothing part of the old line is kept. No photo -> the hair claim is removed."""
+    photo = photo or _wiki_photo
+    if vision is None:
+        from . import footage
+        vision = lambda img, prompt: footage._vision(cfg, img, prompt)
+    import tempfile
+    for c in facts.get("cast") or []:
+        ap = str(c.get("appearance") or "")
+        m = re.match(r"\s*([A-Z][\w.'-]+(?:\s+[A-Z][\w.'-]+){1,3})\s+(?:is|:)", ap)
+        if not m: continue
+        name = m.group(1)
+        dress = "; ".join(x.strip() for x in re.findall(r"(?:typically |often |usually )?(?:wears|wearing)[^.;]*", ap))
+        looks = ""
+        img = photo(name, Path(tempfile.gettempdir()) / f"look_{re.sub(r'\W+', '_', name)}.jpg")
+        if img:
+            try:
+                raw = str(vision(img, LOOK_ASK.format(name=name)) or "")
+                mm = re.search(r'"looks"\s*:\s*"([^"]+)"', raw)
+                looks = (mm.group(1) if mm else raw.strip().strip("`{}"))[:160]
+            except Exception:
+                looks = ""
+        if looks:
+            c["appearance"] = f"{name}: {looks}" + (f"; {dress}" if dress else "")
+            log(f"  story facts: {name} looks (from a real photo): {looks}")
+        else:   # no photo: never pass on a guessed hair colour
+            c["appearance"] = re.sub(r",?\s*(?:with\s+)?[^,;.]*\bhair\b[^,;.]*", "", ap).strip()
     return facts
 
 
@@ -206,7 +287,12 @@ def with_facts(cfg, job, log=print):
     """cfg with "story_facts" set (the line), for the walks to hand down to every rung."""
     if (cfg or {}).get("story_facts"): return cfg
     f = load(cfg, job, log)
-    s = line_of(f)
+    try:   # owner 12-10 (AI renditions of real people allowed) + 12-29 ("he is bald"): the batch and the rungs get the real looks
+        from . import people
+        look = bool(people.renditions_ok(cfg))
+    except Exception:
+        look = False
+    s = line_of(f, appearance=look)
     return dict(cfg, story_facts=s, story_facts_obj=f) if s else cfg
 
 

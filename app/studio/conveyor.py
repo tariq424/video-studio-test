@@ -26,7 +26,7 @@ of another shape is fitted whole over a blurred copy of itself, a short one play
 with a slow rigid push (no slowed-down judder). Settings: conveyor_on, conveyor_rung_secs (120), conveyor_rungs,
 conveyor_gallery_max (6), conveyor_pool_wait_secs (300).
 """
-import contextvars, copy, json, re, threading, time
+import contextvars, copy, json, re, shutil, threading, time
 from pathlib import Path
 
 from . import media
@@ -229,7 +229,10 @@ def thin(cfg, plan, log=print):
         want = max(1, round(len(str(s.get("vo") or "").split()) / 2.6 / per) - (len(vis) - len(pics)))
         s["thinned"] = True
         if len(pics) <= want: continue
-        keep = {pics[int((k + 0.5) * len(pics) / want)] for k in range(want)}
+        # owner 12-29 (job 20261229_013352 s7: "dusty fitness bands" played over "Ramona AI screened 100,000 job offers"): the
+        # first picture always stays - it is the one planned nearest the section's opening lines; the rest spread evenly
+        rest = pics[1:]
+        keep = {pics[0]} | {rest[int((k + 0.5) * len(rest) / (want - 1))] for k in range(want - 1)} if want > 1 and rest else {pics[0]}
         s["visuals_thinned"] = [vis[i]["id"] for i in pics if i not in keep]
         # Grok 12-16 (job 141425 s3): a kept picture keeps ITS OWN place in the narration - it runs from the start of its own line
         # to the start of the next kept one (explainer.slot_bounds), and is judged against that whole span
@@ -1341,7 +1344,9 @@ def _r_makers(c):
             return None, f"{name} still rejected: {why3}"
         c["ai"] = True
         c["skip_revisit"] = True
-        return None, "makers landed a still; animated_still takes it"
+        try: (Path(c["tmp"]) / "maker_name.txt").write_text(str(name or ""), encoding="utf-8")   # 12-29: credit names the maker
+        except OSError: pass
+        return None, f"makers landed a still ({name}); animated_still takes it"
     if not ok: return None, f"{name} picture rejected: {why2}"
     c["ai"] = True
     _, how = adapt_clip(clip, c["secs"], c["out"], c["log"])
@@ -1767,6 +1772,7 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
     cap = float(cfg.get("conveyor_rung_secs", RUNG_CAP))
     tries = []; snippet = None; rest = float(secs)
     qc_retry_armed = False
+    edge_keep = None   # a drawn picture refused only for words at the frame edge - used instead of a card
     parked = None
     walk = ([v["canary_rung"]] if v.get("canary_rung") in RUNGS else
             list(rungs) if rungs is not None else _walk_order(cfg, pool_row, job, bid, planned))   # canary (12-22); rungs: Loop A / B
@@ -1842,7 +1848,14 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         if res and res != "source" and rung != "source" and not koda_asset and cfg.get("frame_check_on", True):
             bad = frame_problem(res, rung, tmp)
             if bad:
-                tries[-1].update(ok=False, why=f"{bad} - next rung"); log(f"  {bid}: {rung}: {bad}; next rung"); res = None
+                tries[-1].update(ok=False, why=f"{bad} - next rung"); log(f"  {bid}: {rung}: {bad}; next rung")
+                if bad.startswith("words") and edge_keep is None:   # owner 12-29 (s0_6): kept - it beats a card
+                    try:
+                        keep = Path(tmp) / f"{rung}_edge_keep{Path(str(res)).suffix or '.mp4'}"; shutil.copy2(res, keep)
+                        edge_keep = (rung, keep, f"{why} (words near the frame edge; kept over a card)", dict(c))
+                    except Exception:
+                        pass
+                res = None
         if res and snippet and res != "source":
             try:
                 res = join(snippet["path"], res, tmp / f"{rung}_joined.mp4"); c["snippet"] = snippet
@@ -1922,6 +1935,16 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         log(f"  {bid}: no stock passed in {time.time() - t_b:.0f}s; to the rung queue")
         return {"rung": "stock_failed", "file": None, "why": "no stock passed", "secs": round(time.time() - t_b, 1), "tries": tries,
                 "slot": round(secs, 2), "look": look_of(pool_row), "fit": None}
+    if edge_keep is not None:   # owner 12-29 (job 20261229_013352 s0_6): a code-drawn scene and a woodcut both fired and the
+        # beat still ended on a card - their only flaw was words near the frame edge
+        rung, res, why, c = edge_keep
+        rel = _lock(c, rung, res, why)
+        log(f"  {bid}: {rung}: used over a card ({why})")
+        rec = {"rung": rung, "file": rel, "why": str(why)[:300], "origin": origin_of(rung, why), "secs": round(time.time() - t_b, 1),
+               "tries": tries, "slot": round(secs, 2), "look": look_of(pool_row), "fit": c.get("meta", {}).get("score")}
+        rec["provenance"] = provenance_of(c, rung, why)
+        _trace_provenance(job, bid, rec["provenance"], log)
+        return rec
     _lock({"job": job, "v": v, "bid": bid, "log": log}, "card", None, "no rung passed")
     log(f"  {bid}: card (no rung passed in {time.time() - t_b:.0f}s)")
     try:   # ABSTRACT-MEDIA-DELIVERY: a floor is never silent - flagged; the beat's Koda media ask (stock_exchange.note) collects it later

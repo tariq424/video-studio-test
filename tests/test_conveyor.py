@@ -316,7 +316,8 @@ def test_thin_keeps_about_one_picture_per_22_seconds():
     plan = {"sections": [_sec(10, 286, chart=True)]}            # 286 words ~ 110 s -> 5 beats, one is the chart
     assert conveyor.thin({}, plan) == 6
     vis = plan["sections"][0]["visuals"]
-    assert [v["id"] for v in vis] == ["s0_1", "s0_c", "s0_3", "s0_6", "s0_8"] and len(plan["sections"][0]["visuals_thinned"]) == 6
+    # owner 12-29: the first planned picture always stays (it sits on the opening lines)
+    assert [v["id"] for v in vis] == ["s0_0", "s0_c", "s0_2", "s0_5", "s0_8"] and len(plan["sections"][0]["visuals_thinned"]) == 6
     assert conveyor.thin({}, plan) == 0                         # once per section: the pool and the belt agree
     walked = {"sections": [_sec(10, 286)]}; walked["sections"][0]["visuals"][0]["director_rung"] = "conveyor"
     assert conveyor.thin({}, walked) == 0                       # a section the belt already worked on stays as it is

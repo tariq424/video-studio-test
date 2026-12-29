@@ -543,6 +543,45 @@ def end_fade(data, total, last):
     return f";[{last}]null[v]"
 
 
+def dress_span(clip, data, a, total, out, wd, log=print):
+    """owner 2026-12-29 ("what happened to emoji text?"): a repair clip spliced over [a, a+len] of the finished video covered
+    its burned captions, emoji icons, top tag and progress bar (job 20261229_013352 at 1:55, 6:17, 10:13). The clip gets them
+    back here, timed as in the full video (the same ASS captions, the same icon PNGs). -> out (the clip itself on failure)."""
+    wd = Path(wd); wd.mkdir(parents=True, exist_ok=True)
+    L = media.dur(clip)
+    try:
+        ass = wd / "captions_dress.ass"; n = captions_ass(data, ass)
+        ins, flt = ["-i", str(clip)], []
+        flt.append(f"[0:v]setpts=PTS+{a:.3f}/TB" + (f",ass='{_ffpath(ass)}'" if n else "") + ",setpts=PTS-STARTPTS,format=yuv420p[c0]")
+        last, k = "c0", 1
+        for bt in data.get("beats") or []:
+            for ic in bt.get("icons") or []:
+                x0 = float(bt["start"]) + float(ic["at"]) - a; x1 = x0 + float(ic.get("dur", 1.5))
+                if x1 <= 0 or x0 >= L: continue
+                fs, right, top = icon_place(ic)
+                png = _emoji_png(ic.get("e") or "", wd, fs)
+                if not png: continue
+                ins += ["-loop", "1", "-t", f"{L + 1:.3f}", "-i", str(png)]
+                flt.append(f"[{last}][{k}:v]overlay=x=W-w-{right}:y={top}:enable='between(t,{x0:.3f},{x1:.3f})'[o{k}]")
+                last, k = f"o{k}", k + 1
+        tag = str(data.get("tag") or "").strip()
+        if tag:
+            hide = next((float(b["start"]) for b in data.get("beats") or []
+                         if any((g.get("g") or {}).get("kind") == "cta" for g in b.get("graphics") or [])), 1e9)
+            ins += ["-loop", "1", "-t", f"{L + 1:.3f}", "-i", str(_tag_png(tag, wd))]
+            flt.append(f"[{last}][{k}:v]overlay=x=(W-w)/2:y=60:enable='lt(t+{a:.3f},{hide:.3f})'[o{k}]"); last, k = f"o{k}", k + 1
+        if data.get("progress") is not False and total:
+            ins += ["-f", "lavfi", "-i", f"color=c=0xFFC83D:s={W}x10:r={FPS}"]
+            flt.append(f"[{last}][{k}:v]overlay=x='-w+w*(t+{a:.3f})/{total:.3f}':y=0:shortest=1[o{k}]"); last, k = f"o{k}", k + 1
+        media.ff(*ins, "-filter_complex", ";".join(flt), "-map", f"[{last}]", "-an", "-t", f"{L:.3f}", "-c:v", "libx264",
+                 "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", str(out), timeout=1800)
+        if media.ok(out, 0.1) and abs(media.dur(out) - L) < 0.2: return Path(out)
+        log("  repair clip: captions not redrawn (bad output); spliced without them")
+    except Exception as e:
+        log(f"  repair clip: captions not redrawn ({' '.join(str(e).split())[:160]}); spliced without them")
+    return Path(clip)
+
+
 def icon_place(ic):
     """-> (font px, right gap px, top px) of an icon's PNG on the W x H frame, matching Teaser.tsx Icon."""
     tall = H > W; fs = 84 if tall else 80

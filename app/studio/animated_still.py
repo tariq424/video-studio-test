@@ -42,6 +42,23 @@ def _landed_candidate(p):
     return True
 
 
+MAKERS = ("cloudflare", "imagebot", "chatgpt", "gemini", "bing", "grok", "meta", "ideogram", "flux", "copilot", "flow", "koda")
+
+
+def maker_of(p):
+    """owner 2026-12-29 ("if it was AI generated, we should tell the source ... which rung? google flow, three.js, cloudflare"):
+    a still landed by the makers names the maker that drew it - from its file or folder name - never just "makers"."""
+    for d in (Path(p).parent, Path(p).parent.parent):   # the makers walk writes who drew it (conveyor._r_makers)
+        try:
+            n = (d / "maker_name.txt").read_text(encoding="utf-8").strip()
+            if n: return f"makers ({'Cloudflare FLUX' if n.lower() in ('cloudflare', 'flux') else n})"
+        except OSError: pass
+    low = str(p).replace("\\", "/").lower().rsplit("/makers/", 1)[-1]
+    for m in MAKERS:
+        if m in low: return f"makers ({'Cloudflare FLUX' if m in ('cloudflare', 'flux') else m.capitalize()})"
+    return "makers"
+
+
 def find_landed_image(job, bid, cfg=None, log=None):
     """One static image already on disk for this beat. -> (path, source_rung) or (None, None)."""
     job = Path(job)
@@ -66,7 +83,7 @@ def find_landed_image(job, bid, cfg=None, log=None):
                 continue
             for p in sorted(root.iterdir()):
                 if _landed_candidate(p):
-                    return p, "makers"
+                    return p, maker_of(p)
 
     kodagen = job / "assets" / f"{bid}_kodagen.jpg"
     if _landed_candidate(kodagen):
