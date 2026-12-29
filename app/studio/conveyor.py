@@ -247,7 +247,8 @@ def thin(cfg, plan, log=print):
                 d = vis[i].get("director")
                 if not isinstance(d, dict): d = vis[i]["director"] = {}
                 d["vo_line"] = d.get("vo") or ""   # the line it was first planned for (kept for the smoke check)
-                w0 = int(round(a * N)); w1 = max(w0 + 1, int(round(b * N)))   # the same rounding as explainer.slot_bounds
+                ra, rb = vis[i]["span"]   # the stored (rounded) span, as explainer.slot_bounds reads it
+                w0 = int(round(ra * N)); w1 = max(w0 + 1, int(round(rb * N)))   # the same rounding as explainer.slot_bounds
                 d["vo"] = " ".join(words[w0:w1])
         # Grok spec 12-16: a folded beat's parent (the nearest kept picture) - its Koda delivery is offered there
         s["visuals_folded"] = {vis[i]["id"]: vis[min(keep, key=lambda k: (abs(k - i), k))]["id"] for i in pics if i not in keep}
