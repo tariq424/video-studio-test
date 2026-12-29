@@ -131,7 +131,7 @@ def batch_clip(cfg, job, bid):
     return None
 
 
-def send_batch(cfg, job, items, log, post=None):
+def send_batch(cfg, job, items, log, post=None, single=False):
     """items [{"id", "shot", "people"?}]: ONE webhook call asking for a picture per beat. Never raises, never waits for the
     pictures. -> number asked for (0 when off, unset, refused or nothing to ask)."""
     import os
@@ -149,13 +149,17 @@ def send_batch(cfg, job, items, log, post=None):
     asked = set((_BATCH.get(str(job)) or {}).get("ids") or ())   # asked earlier this run (planning): never twice
     # owner 12-26: "spread the pain ... grok is not the only one": at most imagebot_batch_max pictures per job, made beats
     # first (specific ones go to real footage), spread evenly through the video; the rest stay with the other makers
-    room = int(cfg.get("imagebot_batch_max", 8)) - len(asked)
-    if cap is not None: room = min(room, cap - len(asked))
+    # owner 12-29: cap lifted (imagebot_batch_max None) - every made beat goes in the planning batch; a beat outside it that
+    # reaches the rung while the debug port is closed asks for its own picture (make -> single=True), which skips the share
+    share = limits.cap(cfg, "imagebot_batch_max")
+    room = None if share is None else share - len(asked)
+    if cap is not None: room = cap - len(asked) if room is None else min(room, cap - len(asked))
     fresh = [it for it in items if not usable(it.get("shot")) and it["id"] not in asked and not batch_picture(cfg, job, it["id"])]
-    made_ = [it for it in fresh if it.get("clip")] or fresh
-    if room <= 0:
+    made_ = fresh if single else ([it for it in fresh if it.get("clip")] or fresh)
+    if single and cap is None: room = None
+    if room is not None and room <= 0:
         log(f"ImageBot batch: this job's share ({len(asked)}) is already asked for; the other makers take the rest"); return 0
-    if len(made_) > room:
+    if room is not None and len(made_) > room:
         step = len(made_) / room
         made_ = [made_[int(i * step)] for i in range(room)]
     items = made_
@@ -188,8 +192,12 @@ def send_batch(cfg, job, items, log, post=None):
     _BATCH[str(job)] = {"t": prev.get("t") or time.time(), "n": int(prev.get("n") or 0) + len(todo),
                         "dir": str(batch_dir(cfg, job)), "slow": False,
                         "ids": asked | {i["filename"] for i in todo if i.get("type") != "video"}}
-    log(f"ImageBot batch: asked for {len(todo) - clips} picture(s) and {clips} clip(s) in one webhook call; they land in {batch_dir(cfg, job)} and "
-        f"are used by any beat whose turn comes after its picture is here (nothing waits)")
+    if single:
+        log(f"ImageBot webhook: asked for {', '.join(i['filename'] for i in todo)} on its own (debug port closed); it lands in "
+            f"{batch_dir(cfg, job)} and can still replace the beat's picture (nothing waits)")
+    else:
+        log(f"ImageBot batch: asked for {len(todo) - clips} picture(s) and {clips} clip(s) in one webhook call; they land in {batch_dir(cfg, job)} and "
+            f"are used by any beat whose turn comes after its picture is here (nothing waits)")
     return len(todo)
 
 
@@ -377,6 +385,14 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
         up, why_off = alive(cfg, log)
         if not up:
             if webhook(cfg)[0]:
+                # owner 12-29: "if port 9333 fails then fall back on webhook" - a beat not yet asked for asks on its own now;
+                # its picture lands later and replaces a weak lock (conveyor.flow_upgrade) or is found by the camera-move rung
+                asked = (_BATCH.get(str(job)) or {}).get("ids") or ()
+                if bid not in asked:
+                    try: ppl = _named_people(cfg, sec, shot, job, bid)
+                    except Exception: ppl = []
+                    if send_batch(cfg, job, [{"id": bid, "shot": shot, "people": ppl}], log, single=True):
+                        return None, "ImageBot batch picture is not here yet - asked for it over the webhook (debug port closed)"
                 return None, "ImageBot batch picture is not here yet"   # never waited for; the next rung
             return None, why_off
         raw = None
