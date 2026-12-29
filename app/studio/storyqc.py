@@ -37,10 +37,35 @@ def _timeline(job_dir, vert):
     except Exception: return None
 
 
-def _vo(beat, plan_vo):
-    w = beat.get("words") or []
-    txt = " ".join(str(x[0]) for x in w if isinstance(x, (list, tuple)) and x)
+def _vo(beat, plan_vo, a=None, b=None):
+    """The narration under the shot. 2026-12-29 (job 20261229_013352): every shot was judged against the first 400 characters
+    of its whole section (~240 words); a picture 60 s into the section was graded against a line said a minute earlier. With
+    a and b (seconds into the beat) only the words spoken in that window count (plus a little before, for the lead-in)."""
+    w = [x for x in beat.get("words") or [] if isinstance(x, (list, tuple)) and x]
+    if a is not None and b is not None:
+        timed = [x for x in w if len(x) >= 2 and isinstance(x[1], (int, float))]
+        win = [str(x[0]) for x in timed if a - 1.0 <= float(x[1]) < b]
+        if win: return " ".join(win)
+    txt = " ".join(str(x[0]) for x in w)
     return txt or plan_vo.get(beat.get("id"), "")
+
+
+DRAWN = ("charts/",)   # 2026-12-29: charts, lit cards, title / end cards are drawn FROM the narration - not pictures to grade
+
+
+def drawn(src, tag=""):
+    """A drawn piece (chart, card, title or end card). The vision prompt is told to ignore graphic cards, so it answered '{}'
+    on them and the judge scored a chart that spells out the line ("Stargate $500B vs DeepSeek $30M") fit 0; the mood repair
+    then swapped it for stock B-roll. They are left out of the grading and the repair, like the source's own clips."""
+    s = str(src or "").replace("\\", "/").lower()
+    return s.startswith(DRAWN) or "/charts/" in s or str(tag or "").upper().startswith("CARD")
+
+
+def _empty(shows):
+    """A vision answer with nothing in it ('json {}', '{"shows": []}') - no description, not an empty picture."""
+    import re
+    t = re.sub(r"(?i)\bjson\b|later in the shot:|shows|[\s{}\[\]\"':/,]", "", str(shows or ""))
+    return not t
 
 
 def shots(tl, plan_vo=None):
@@ -50,13 +75,13 @@ def shots(tl, plan_vo=None):
     for bt in (tl or {}).get("beats") or []:
         bgs = bt.get("bgs") or []; s0, d = float(bt.get("start", 0)), float(bt.get("dur", 0))
         if bt.get("cta") or not bgs or d <= 0: continue
-        vo = _vo(bt, plan_vo or {})
         for i, g in enumerate(bgs):
             tag = str(g.get("tag") or "")
-            if tag.upper().startswith(("SOURCE", "YOUR", "OWN")) or g.get("own"): continue
+            if tag.upper().startswith(("SOURCE", "YOUR", "OWN")) or g.get("own") or drawn(g.get("src"), tag): continue
             a = s0 + float(g.get("from") or 0)
             b = s0 + (float(bgs[i + 1].get("from") or 0) if i + 1 < len(bgs) else d)
             if b - a < 0.8: continue
+            vo = _vo(bt, plan_vo or {}, a - s0, b - s0)
             t = round(a + min(2.5, (b - a) / 2), 2)
             # Nov 7: one frame missed a VOTE + US flag clip (its first seconds read as "abstract blue design"), so a shot
             # long enough also gets a frame two thirds in; a shot is off-story when either frame is
@@ -120,6 +145,9 @@ def check(mp4, cfg, job_dir, log=print, vert=True, stop=lambda: False, only=None
                 if not seen and failed: row["why"] = failed; rep["shots"].append(row); continue
                 if not seen and not failed and not any((work / f"{mp4.stem[:24]}_{k:03}_{m}.jpg").exists() for m in range(len(s.get("ts") or [1]))):
                     row["why"] = "no frame"; rep["shots"].append(row); continue
+                seen = [x for x in seen if not _empty(x)]
+                if not seen:   # the model answered '{}': unchecked, never 'an empty frame' graded fit 0
+                    row["why"] = "vision model gave no description"; rep["shots"].append(row); continue
                 row["shows"] = " / Later in the shot: ".join(seen)[:600]
                 if not row["shows"]: row["contradicts"], row["why"] = False, "nothing identifiable in the frame"
                 else:
