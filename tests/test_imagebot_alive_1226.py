@@ -22,7 +22,7 @@ def _reset():
 
 
 def test_offline_is_skipped_at_once_with_the_reason(tmp_path, monkeypatch):
-    port = _free_port(); cfg = {"imagebot_port": port, "imagebot_probe_in_tests": True}
+    port = _free_port(); cfg = {"imagebot_port": port, "imagebot_probe_in_tests": True, "imagebot_port_on": True}
     monkeypatch.setattr(ib, "request", lambda *a, **k: pytest.fail("the CLI must not be called while Grok Bot is offline"))
     logs = []
     out, why = ib.make(cfg, tmp_path, "b1", "A container ship at dawn in a busy port", tmp_path / "w", logs.append)
@@ -31,7 +31,7 @@ def test_offline_is_skipped_at_once_with_the_reason(tmp_path, monkeypatch):
 
 
 def test_answering_port_is_online_and_a_relaunch_is_picked_up(monkeypatch):
-    port = _free_port(); cfg = {"imagebot_port": port, "imagebot_probe_in_tests": True, "imagebot_probe_s": 120}
+    port = _free_port(); cfg = {"imagebot_port": port, "imagebot_probe_in_tests": True, "imagebot_probe_s": 120, "imagebot_port_on": True}
     logs = []
     assert ib.alive(cfg, logs.append, now=1000.0)[0] is False
     srv = http.server.HTTPServer(("127.0.0.1", port), _H)

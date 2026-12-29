@@ -1828,6 +1828,11 @@ class Studio:
             except Exception as e: log(f"Your inserts not put back ({str(e)[:200]})")
         _ps = j.state.get("post_stages") or {}
         _left = [f"{v.get('label', k)} {v['status']}" for k, v in _ps.items() if v.get("status") not in ("done",)]
+        try:   # owner 12-29: requested / landed / used ImageBot webhook stills and clips in the job report
+            from . import imagebot_hook
+            _ib = imagebot_hook.report(cfg, j.dir, log)
+            if _ib.get("calls") or _ib.get("failed"): j.save(imagebot_webhook={k: _ib[k] for k in ("stills", "clips", "failed")})
+        except Exception as e: log(f"ImageBot webhook counts not reported ({str(e)[:100]})")
         j.save(status="finished", stage="done", prog={"out": "post", "stage": "done", "n": 0, "of": 0, "where": "done"})
         log("Finished." + (f" Post-assembly notes: {'; '.join(_left)}" if _left else ""))
         _backup(j, log)

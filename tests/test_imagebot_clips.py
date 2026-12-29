@@ -34,7 +34,7 @@ class ImageBotClips(unittest.TestCase):
         q = patch.object(imagebot_rung, "_run_stoppable",
                          side_effect=lambda cmd, limit, stop, flags: imagebot_rung.subprocess.run(cmd, timeout=limit))
         q.start(); self.addCleanup(q.stop)
-        self.cfg = {"imagebot_node": str(self.node), "imagebot_dir": str(self.out), "imagebot_allow_in_tests": True,
+        self.cfg = {"imagebot_port_on": True, "imagebot_node": str(self.node), "imagebot_dir": str(self.out), "imagebot_allow_in_tests": True,
                     "imagebot_video_on": True, "imagebot_clips_max": 2}
         self.logs = []
 

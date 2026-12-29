@@ -496,8 +496,9 @@ def commentary_holds_unreal(sec, items):
 
 def do_stock(job, plan, cfg, log, stop):
     """Pexels + Pixabay (+ NASA for space beats): ranked by meaning, checked by the vision model, cut at high quality."""
-    from . import footage
+    from . import footage, director
     d = job / "short" / "stock"
+    director.short_webhook(job, plan, cfg, log, "stills")   # owner 12-29: the shots are written - ask now, never wait
     try:   # owner 2026-12-07: the plan gathers licence-checked open-source media (PD / CC) before any rung picks
         from . import open_sources
         open_sources.collect(cfg, job, [(x["id"], x["vo"]) for x in plan["sections"] if not x.get("cta")], log, kind="short")
@@ -546,6 +547,7 @@ def do_stock(job, plan, cfg, log, stop):
         if s.get("subject") and not s.get("cta"): picked.setdefault(s["id"], [])
     picked = dict(picked); picked.update(own)
     (d / "pick.json").write_text(json.dumps(picked, indent=1), encoding="utf-8")
+    director.short_webhook(job, plan, cfg, log, "clips")   # owner 12-29: after the planning-stage stock search
     n = sum(len(v) for v in picked.values()); short_ = [k for k, v in picked.items() if len(v) < need.get(k, 0)]
     log(f"Stock footage: {n} clips ready" + (f"; fewer than wanted for {', '.join(short_)}" if short_ else ""))
 

@@ -474,6 +474,77 @@ def short_revisits(job):
     return list(_read(Path(job) / "short" / "director" / "revisit.json", []) or [])
 
 
+def short_webhook(job, plan, cfg, log, phase, post=None):
+    """owner 12-29: the Short's ImageBot webhook calls, made in planning like the long video's - its stills (9:16) as soon as the
+    shots are written, its clips after the planning-stage stock search. A clip only for a beat that needs motion, has no stock /
+    archive / source clip in the plan and names no real person; the job-wide clip cap is kept by imagebot_hook. Never raises.
+    -> number asked for."""
+    try:
+        from . import imagebot_rung, rung_walk, media_plan, people
+        try: from . import open_sources
+        except Exception: open_sources = None
+        items = []
+        for s_ in plan.get("sections") or []:
+            if s_.get("cta"): continue
+            shot = s_.get("template_prompt") or s_.get("still_prompt") or ""
+            if not shot or (s_.get("director") or {}).get("source_allowed"): continue   # a source beat shows the source
+            ppl = list(s_.get("people") or []) or (["named person"] if (people.names_person(shot) or people.names_person(s_.get("vo") or ""))
+                                                   else [])
+            it = {"id": s_["id"], "shot": shot, "people": ppl}
+            if phase == "clips":
+                mp = media_plan.use(job, "short", s_["id"]) or {}
+                archive = bool(open_sources and open_sources.stock_candidates(job, s_["id"]))
+                it["clip"] = (not ppl and mp.get("use") != "stock" and not mp.get("person") and not archive
+                              and rung_walk.motion_needed(s_.get("vo") or ""))
+                pic = imagebot_rung.batch_picture(cfg, job, s_["id"])
+                it["seed"] = str(pic) if pic else None
+            items.append(it)
+        return imagebot_rung.send_batch(cfg, job, items, log, post=post, phase=phase, output="short", vertical=True)
+    except Exception as e:
+        log(f"  Short ImageBot webhook {phase} not sent ({str(e)[:100]})")
+        return 0
+
+
+def _short_clip(cfg, job, bid, ctx, log):
+    """A landed ImageBot clip for this Short beat, fitted to 9:16 and checked like any rung. -> the walk's (status, why, payload)."""
+    from . import imagebot_rung, imagebot_hook
+    clip = imagebot_rung.ready_clip(job, bid, cfg, log, 1080, 1920)
+    if not clip:
+        return "skipped", "no ImageBot clip has landed for this beat", None
+    r = rung_walk_fire(ctx, clip)
+    if r[0] == "fired": imagebot_hook.note_used(job, "clips", bid)
+    return r
+
+
+def rung_walk_fire(ctx, clip):
+    from . import rung_walk
+    return rung_walk._fire_picture(ctx, "imagebot", clip, None, "ImageBot clip (webhook)")
+
+
+def short_late_clips(job, cfg, output, chains, ctxs, log):
+    """owner 12-29: once before the asset manifest closes, a clip that landed after its Short beat was walked replaces the beat's
+    still or camera-move still when it passes QC (source evidence, stock and clips keep what they have). -> beats replaced."""
+    from . import imagebot_rung
+    sd = Path(job) / "short"; n = 0
+    for bid, items in list(output.items()):
+        it = (items or [{}])[0]
+        if bid not in ctxs or not imagebot_rung.batch_clip(cfg, job, bid): continue
+        if str(it.get("tag") or "").startswith("SOURCE") or it.get("rung") in ("source", "imagebot", "grok", "flow_veo"): continue
+        if not (it.get("type") in ("image", "graphic") or it.get("rung") in ("animated_still", "pattern")): continue
+        ctx = ctxs[bid]
+        st, why, _ = _short_clip(cfg, job, bid, ctx, log)
+        if st != "fired":
+            log(f"  {bid}: late ImageBot clip not used ({str(why)[:100]}); keeps its {it.get('rung')}"); continue
+        src = Path(job) / "motion" / f"{ctx['visual']['id']}.mp4"
+        dest = Path(ctx["work"]) / src.name; shutil.copy2(src, dest)
+        rel = str(dest.relative_to(sd)).replace("\\", "/")
+        output[bid] = [{"type": "video", "src": rel, "rung": "imagebot", "tag": "GENERATED · IMAGEBOT",
+                        "secs": media.dur(dest), "rate": 1.0, "freeze": True, "upgraded_from": it.get("rung")}]
+        if bid in chains: chains[bid]["uses"] = ["imagebot"]
+        log(f"  {bid}: upgraded {it.get('rung')} -> ImageBot clip (landed after the walk)"); n += 1
+    return n
+
+
 def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
     """One independent source + shared eighteen-rung walk per spoken beat. only: walk just these beats again (the GPU revisit);
     every other beat keeps what it has."""
@@ -571,6 +642,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
             if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
             log(f"  Short Grok prebake skipped ({' '.join(str(e).split())[:120]})")
     budget_s, spent = float(cfg.get("beat_budget_min", 8)) * 60, {}
+    ctxs = {}   # bid -> its walk context (the late ImageBot clip pass checks a clip the same way)
     for section in flow_last(plan["sections"], fids, flow_done, flow_pics):
         if section.get("cta") or (only and section["id"] not in only):
             continue
@@ -619,6 +691,8 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
             selected["stock"] = got
             return "fired", f"{len(got)} checked {'archive' if archive else 'stock'} clip(s), searched on demand", None
         def attempt(name):
+            if name == "imagebot_clip":   # owner 12-29: a landed webhook clip beats any still or camera-move still
+                return _short_clip(cfg, job, bid, ctx, log)
             if name == "snapshot":   # the beat's backup, made before the walk
                 bk = roadmap.backup(rmb, bid)
                 if not bk or not (job / bk["file"]).is_file():
@@ -695,6 +769,11 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         if bid in flow_missed_now(): names = js_after_flow(names)
         names = short_flow_order(names, job, bid, flow_pics, cfg)
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
+        from . import imagebot_rung
+        if imagebot_rung.batch_clip(cfg, job, bid):   # owner 12-29: after source evidence / stock / archive, before every still
+            heads = [k for k, n in enumerate(names) if n in ("source", "stock", "archive")]
+            names.insert(max(heads) + 1 if heads else 0, "imagebot_clip")
+        ctxs[bid] = ctx
         gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,
                                guard=rung_guard.for_job(job))
@@ -752,6 +831,11 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         _save(folder / "chains.json", chains)
         if dbg and dbg.active():
             dbg.point({"bid": bid, "n": int(bid[1:]) + 1, "vo": vo, "uses": [rung], "failed": []})
+    try:
+        if short_late_clips(job, cfg, output, chains, ctxs, log):
+            _save(sd / "fallback.json", output); _save(sd / "fallback" / "chains.json", chains)
+    except Exception as e:
+        log(f"  Short: late ImageBot clips not checked ({str(e)[:100]})")
     flow_frozen.set()   # the picture set is final; a Flow batch still out (its own driver process) is logged as late
 
 

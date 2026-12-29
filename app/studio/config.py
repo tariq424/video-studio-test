@@ -53,10 +53,10 @@ DEFAULTS = {
                                       # the Publisher declares YouTube "Altered content"). False = skip those beats (old behaviour)
     "meta_chain_max_per_video": None,    # snapshot -> Meta clips per output (~6 min each)
     "meta_video_max_per_video": None,   # Meta video clips per output (owner 2026-12-01: raised from 3; counted over the whole video)
-    "grok_video_on": True,            # rung 5b: grok.com Imagine video (owner's account, free) after Meta, before Flow
+    "grok_video_on": False,           # rung 5b: grok.com Imagine video (owner's account, free) after Meta, before Flow
     "grok_video_max_per_video": None,    # Grok video clips per output
     "video_seed_required": True,      # owner 2026-12-01: the video rung animates a seed picture (the beat's Flow picture), never text
-    "grok_rung_on": True,             # 2026-12-06 owner: Grok clip (else still) right after the Flow batch, before stock (grok_rung.py)
+    "grok_rung_on": False,            # 2026-12-06 owner: Grok clip (else still) right after the Flow batch, before stock (grok_rung.py)
     "grok_clips_max": None,
     "imagebot_enabled": True,         # owner 2026-12-15: Grok Bot's ImageBot still right after the grok rung (imagebot_rung.py)
     "imagebot_max": None,               # ImageBot pictures per video (like grok_clips_max)
@@ -68,6 +68,8 @@ DEFAULTS = {
     "imagebot_batch_max": None,       # owner 12-29: cap lifted (was 8, "spread the pain"); None = every made beat in the planning batch
     "imagebot_batch_clips": 3,        # 6 s ImageBot clips asked for in the batch (made beats, no named people); 74 s in the real test
     "imagebot_webhook_slow_s": 1200,  # nothing landed after this: logged as slow (nothing ever waits; 11 items can take 15+ min)
+    "imagebot_port_on": False,        # owner 12-29: the debug-port / Node-client route is retired - the webhook is the only route to Grok
+    "imagebot_seed_on": False,        # owner 12-29: built, off until Grok Bot confirms seeds - the beat's still as the clip's first frame
     "imagebot_timeout": 180,          # hard limit per picture; a beat never waits longer (an "Allow once" click may be pending)             # Grok clips per explainer; Grok stills after that
     "stage_parallel": 2,               # owner 2026-12-16: STAGE renders at once (2-3); no GPU-lock wait, tree killed at the deadline
     "stage_slot_wait_s": 5,            # a STAGE try with no free slot after this long is skipped (beats never wait)

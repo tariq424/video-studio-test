@@ -31,6 +31,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import imagebot_hook
+
 CLIENT = Path(__file__).resolve().parent / "imagebot_js"   # Video Studio's own ImageBot client
 NODE = r"C:\Program Files\nodejs\node.exe"
 OUT_DIR = r"F:\ImageBot"
@@ -51,6 +53,8 @@ def alive(cfg=None, log=None, now=None):
     --remote-debugging-port=9333; every job since tried it 4 times, failed on the closed port and switched it off."""
     import os, urllib.request
     cfg = cfg or {}
+    if not cfg.get("imagebot_port_on", False):   # owner 12-29: the webhook is the only route; 9333 is never probed
+        return False, "the debug-port route is retired (imagebot_port_on); ImageBot works over the webhook only"
     if os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_probe_in_tests"):
         return True, ""   # the rung's own tests stub request(); only the probe tests reach a port
     now = time.time() if now is None else now
@@ -69,161 +73,71 @@ def alive(cfg=None, log=None, now=None):
     return _ALIVE["up"], ("" if _ALIVE["up"] else f"ImageBot offline: Grok Bot is not answering on its debug port {port}")
 
 
-# ---- the webhook batch (owner 2026-12-26) ----------------------------------------------------------------------------------
-# Grok Bot 1.15 will not start with its debug port, so the CLI route above is dead. Grok Bot's "ImageBot Pipeline Webhook"
-# routine takes a plain HTTPS POST (Authorization: Bearer <key>) with {"items": [{prompt, filename, aspect_ratio}], "subfolder"}
-# and drops each picture as F:\ImageBot\<subfolder>\<filename>.jpg (real test 12-26: 72 s for one picture, nothing on C:).
-# One batch per job, sent when the conveyor starts; nothing ever waits for it: animated_still.find_landed_image picks a
-# picture up whenever its beat comes round and it is on disk, like Flow's. Owner: "if it fails move on till the next job".
-# The key and the URL live only on this PC (imagebot_webhook_key_file / imagebot_webhook_url_file), never in the repo.
-# Settings: imagebot_webhook_on (true), imagebot_webhook_key_file, imagebot_webhook_url_file, imagebot_webhook_slow_s (300).
-KEY_FILE = r"F:\ImageBot\webhook.txt"
-URL_FILE = r"F:\ImageBot\webhook_url.txt"
-_BATCH = {}   # job dir -> {"t": sent at, "n": pictures asked for, "dir": folder they land in, "slow": logged}
-
-
-def _read(p):
-    try: return Path(p).read_text(encoding="utf-8-sig").strip()
-    except OSError: return ""
+# ---- the webhook (owner 2026-12-26, the only route since 12-29) -----------------------------------------------------------
+# Grok Bot 1.15 will not start with its debug port, so the CLI route above is retired (imagebot_port_on false: no probe of
+# 9333, no Node client). Every request goes through imagebot_hook (the one door: POST, landed files, seeds, counts). Each
+# output asks twice at most - its stills as soon as the shots are written, its clips after the planning-stage stock search -
+# and nothing ever waits: a beat uses a file only if it has already landed.
+KEY_FILE, URL_FILE = imagebot_hook.KEY_FILE, imagebot_hook.URL_FILE
 
 
 def webhook(cfg):
     """-> (url, key) when the webhook is set up on this PC, else (None, why)."""
-    cfg = cfg or {}
-    if not cfg.get("imagebot_webhook_on", True): return None, "the ImageBot webhook is off (imagebot_webhook_on)"
-    import os
-    if os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_webhook_key_file"):
-        return None, "tests never read this PC's webhook key"
-    url = (_read(cfg.get("imagebot_webhook_url_file") or URL_FILE).splitlines() or [""])[0].strip()
-    raw = _read(cfg.get("imagebot_webhook_key_file") or KEY_FILE)
-    key = next((l.strip() for l in raw.splitlines() if l.strip() and not l.strip().lower().startswith("http")), "")
-    key = re.sub(r"^(authorization:\s*)?(bearer\s+)?", "", key, flags=re.I).strip()
-    if not url.lower().startswith("https://"): return None, "no ImageBot webhook URL on this PC"
-    if not key: return None, "no ImageBot webhook key on this PC"
-    return url, key
+    return imagebot_hook.transport(cfg)
 
 
 def batch_dir(cfg, job):
-    return Path(str((cfg or {}).get("imagebot_dir") or OUT_DIR)) / f"studio_{Path(job).name}"
+    return imagebot_hook.folder(cfg, job)
 
 
 def batch_picture(cfg, job, bid):
     """The beat's picture from this job's webhook batch, if it has landed (never waited for). -> path or None."""
-    d = batch_dir(cfg, job)
-    for ext in (".jpg", ".jpeg", ".png", ".webp"):
-        p = d / f"{bid}{ext}"
-        try:
-            if p.is_file() and p.stat().st_size > 5000 and time.time() - p.stat().st_mtime > 1.5:   # whole, not mid-move
-                return p
-        except OSError:
-            pass
-    return None
+    return imagebot_hook.landed(cfg, job, str(bid))
 
 
 def batch_clip(cfg, job, bid):
     """The beat's 6 s clip from this job's webhook batch, if it has landed whole. -> path or None."""
-    p = batch_dir(cfg, job) / f"{bid}_clip.mp4"
+    return imagebot_hook.landed(cfg, job, f"{bid}_clip", (".mp4",))
+
+
+def _safe(text):
     try:
-        if p.is_file() and p.stat().st_size > 20000 and time.time() - p.stat().st_mtime > 1.5:
-            return p
-    except OSError:
-        pass
-    return None
+        from . import people as _p; return _p.policy_safe(text)
+    except Exception:
+        return text
 
 
-def send_batch(cfg, job, items, log, post=None, single=False):
-    """items [{"id", "shot", "people"?}]: ONE webhook call asking for a picture per beat. Never raises, never waits for the
-    pictures. -> number asked for (0 when off, unset, refused or nothing to ask)."""
-    import os
+def send_batch(cfg, job, items, log, post=None, phase="stills", output="long", vertical=False):
+    """items [{"id", "shot", "people"?, "clip"?, "seed"?}] -> ONE webhook call for this output's stills (one per beat) or clips
+    (items with clip=True: needs motion, no stock / archive / source, no named person; capped per job). The output's real shape
+    goes in the field and the prompt. Never raises, never waits. -> number asked for."""
     cfg = cfg or {}
     if not cfg.get("imagebot_enabled", True): return 0
     if not items:
-        log("ImageBot batch: no beats to ask for"); return 0
-    if post is None and os.environ.get("PYTEST_CURRENT_TEST") and not cfg.get("imagebot_allow_in_tests"):
-        return 0   # tests never reach Grok Bot
-    url, key = webhook(cfg)
-    if not url:
-        log(f"ImageBot batch: not sent ({key})"); return 0
-    from . import limits
-    cap = limits.cap(cfg, "imagebot_max")
-    asked = set((_BATCH.get(str(job)) or {}).get("ids") or ())   # asked earlier this run (planning): never twice
-    # owner 12-26: "spread the pain ... grok is not the only one": at most imagebot_batch_max pictures per job, made beats
-    # first (specific ones go to real footage), spread evenly through the video; the rest stay with the other makers
-    # owner 12-29: cap lifted (imagebot_batch_max None) - every made beat goes in the planning batch; a beat outside it that
-    # reaches the rung while the debug port is closed asks for its own picture (make -> single=True), which skips the share
-    share = limits.cap(cfg, "imagebot_batch_max")
-    room = None if share is None else share - len(asked)
-    if cap is not None: room = cap - len(asked) if room is None else min(room, cap - len(asked))
-    fresh = [it for it in items if not usable(it.get("shot")) and it["id"] not in asked and not batch_picture(cfg, job, it["id"])]
-    made_ = fresh if single else ([it for it in fresh if it.get("clip")] or fresh)
-    if single and cap is None: room = None
-    if room is not None and room <= 0:
-        log(f"ImageBot batch: this job's share ({len(asked)}) is already asked for; the other makers take the rest"); return 0
-    if room is not None and len(made_) > room:
-        step = len(made_) / room
-        made_ = [made_[int(i * step)] for i in range(room)]
-    items = made_
-    todo, clips = [], 0
+        log(f"ImageBot webhook: no {output} beats to ask {phase} for"); return 0
+    aspect = "9:16" if vertical else "16:9"
+    todo = []
     for it in items:
-        if usable(it.get("shot")) or batch_picture(cfg, job, it["id"]) or it["id"] in asked: continue
-        text = prompt_for(it["shot"], False, it.get("people") or ())
-        try:
-            from . import people as _p; text = _p.policy_safe(text)
-        except Exception: pass
-        todo.append({"prompt": text, "filename": str(it["id"]), "aspect_ratio": "16:9"})
-        if (it.get("clip") and not it.get("people") and clips < int(cfg.get("imagebot_batch_clips", 3))
-                and not batch_clip(cfg, job, it["id"])):
-            clips += 1   # owner 12-26: ImageBot's 6 s clips too (real test: 74 s); a landed clip beats the beat's still
-            todo.append({"prompt": clip_prompt(it["shot"], False), "filename": f"{it['id']}_clip", "type": "video",
-                         "duration": 6, "aspect_ratio": "16:9"})
-    if not todo:
-        log("ImageBot batch: nothing new to ask for" + (f" ({len(asked)} beat(s) asked earlier this run)" if asked else ""))
-        return 0
-    body = {"items": todo, "subfolder": batch_dir(cfg, job).name}
-    try:
-        code, said = (post or _post)(url, key, body)
-    except Exception as e:
-        code, said = 0, f"{type(e).__name__}: {str(e)[:120]}"
-    if code != 200:
-        log(f"ImageBot batch: Grok Bot's webhook refused or did not answer ({code}: {str(said)[:160]}); no ImageBot "
-            f"pictures this job, the other rungs carry on")
-        return 0
-    prev = _BATCH.get(str(job)) or {}
-    _BATCH[str(job)] = {"t": prev.get("t") or time.time(), "n": int(prev.get("n") or 0) + len(todo),
-                        "dir": str(batch_dir(cfg, job)), "slow": False,
-                        "ids": asked | {i["filename"] for i in todo if i.get("type") != "video"}}
-    if single:
-        log(f"ImageBot webhook: asked for {', '.join(i['filename'] for i in todo)} on its own (debug port closed); it lands in "
-            f"{batch_dir(cfg, job)} and can still replace the beat's picture (nothing waits)")
-    else:
-        log(f"ImageBot batch: asked for {len(todo) - clips} picture(s) and {clips} clip(s) in one webhook call; they land in {batch_dir(cfg, job)} and "
-            f"are used by any beat whose turn comes after its picture is here (nothing waits)")
-    return len(todo)
+        if usable(it.get("shot")): continue
+        bid = str(it["id"])
+        if phase == "clips":
+            if not it.get("clip") or it.get("people"): continue
+            row = {"prompt": _safe(clip_prompt(it["shot"], vertical)), "filename": f"{bid}_clip", "type": "video",
+                   "duration": 6, "aspect_ratio": aspect}
+            if cfg.get("imagebot_seed_on", False) and it.get("seed"):
+                rel = imagebot_hook.place_seed(cfg, job, bid, it["seed"])   # the seed becomes the clip's first frame
+                if rel: row["seed"] = rel
+        else:
+            row = {"prompt": _safe(prompt_for(it["shot"], vertical, it.get("people") or ())), "filename": bid,
+                   "aspect_ratio": aspect}
+        todo.append(row)
+    return imagebot_hook.send(cfg, job, output, phase, todo, log, post=post)
 
 
 def batch_status(cfg, job, log=None, now=None):
-    """-> (landed, asked). Logs once when nothing has landed after imagebot_webhook_slow_s (Grok Bot slow or down)."""
-    b = _BATCH.get(str(job))
-    if not b: return 0, 0
-    d = Path(b["dir"])
-    landed = len([p for p in d.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".mp4")]) if d.is_dir() else 0
-    now = time.time() if now is None else now
-    if log and not landed and not b["slow"] and now - b["t"] > float((cfg or {}).get("imagebot_webhook_slow_s", 1200)):
-        b["slow"] = True
-        log(f"ImageBot batch: nothing has landed {now - b['t']:.0f}s after asking - Grok Bot is slow or down this job; "
-            f"the other rungs carry on (a late picture is still used if its beat has not been made)")
-    return landed, b["n"]
-
-
-def _post(url, key, body):
-    import urllib.request, urllib.error
-    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
-                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.status, r.read(400).decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(400).decode("utf-8", "replace")
+    """-> (landed, asked) for this job's webhook requests."""
+    c = imagebot_hook.counts(cfg, job)
+    return c["stills"]["landed"] + c["clips"]["landed"], c["stills"]["requested"] + c["clips"]["requested"]
 
 
 def made(job):
@@ -378,23 +292,14 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
     if bad:
         log(f"  {bid}: imagebot: skipped ({bad}); next rung")
         return None, bad
-    got = batch_picture(cfg, job, bid)   # this job's webhook batch (send_batch) - here already, or not at all
+    got = batch_picture(cfg, job, bid)   # this job's webhook batch - here already, or not at all (never asked for mid-walk)
     if got:
         raw, why = got, "ImageBot picture (webhook batch)"
     else:
         up, why_off = alive(cfg, log)
         if not up:
-            if webhook(cfg)[0]:
-                # owner 12-29: "if port 9333 fails then fall back on webhook" - a beat not yet asked for asks on its own now;
-                # its picture lands later and replaces a weak lock (conveyor.flow_upgrade) or is found by the camera-move rung
-                asked = (_BATCH.get(str(job)) or {}).get("ids") or ()
-                if bid not in asked:
-                    try: ppl = _named_people(cfg, sec, shot, job, bid)
-                    except Exception: ppl = []
-                    if send_batch(cfg, job, [{"id": bid, "shot": shot, "people": ppl}], log, single=True):
-                        return None, "ImageBot batch picture is not here yet - asked for it over the webhook (debug port closed)"
-                return None, "ImageBot batch picture is not here yet"   # never waited for; the next rung
-            return None, why_off
+            # never waited for; the next rung (the retired port route, when switched back on, says why it is down)
+            return None, (why_off if cfg.get("imagebot_port_on") else "ImageBot batch picture is not here yet")
         raw = None
     if not raw:
         raw, why = _cli_still(cfg, job, bid, shot, work, log, H, W, seed, sec)
@@ -408,7 +313,8 @@ def make(cfg, job, bid, shot, work, log, W=1920, H=1080, seed=None, sec=None):
     from . import grok_rung
     if not grok_rung._finish(cfg, local, fit, work, log, W, H, job):
         return None, "ImageBot picture could not be fitted to the frame"
-    log(f"  {bid}: {why}" + f" ({made(job)} of {cap} this video)")
+    if got: imagebot_hook.note_used(job, "stills", str(bid))
+    log(f"  {bid}: {why}" + f" ({made(job)}{'' if cap is None else f' of {cap}'} this video)")
     return fit, "ImageBot picture" + (" (seeded)" if "(seeded)" in why else "")
 
 
@@ -452,22 +358,23 @@ def clip_prompt(shot, vertical, people=()):
     return p + " Slow, steady camera. No text, no captions, no logos, no watermark."
 
 
-def clip_path(job, bid):
-    return Path(job).joinpath(*CLIP_DIR) / f"{bid}.mp4"
+def clip_path(job, bid, W=1920, H=1080):
+    return Path(job).joinpath(*CLIP_DIR) / (f"{bid}.mp4" if W >= H else f"{bid}_v.mp4")
 
 
-def ready_clip(job, bid, cfg=None, log=None):
-    """The beat's finished ImageBot clip, or None. A webhook batch clip (send_batch) is fitted to the frame here once."""
-    p = clip_path(job, bid)
+def ready_clip(job, bid, cfg=None, log=None, W=1920, H=1080):
+    """The beat's finished ImageBot clip on the W x H frame, or None. A webhook clip is fitted (upscale + blurred fill, never
+    stretched) once, to the output's real shape."""
+    p = clip_path(job, bid, W, H)
     if p.is_file() and p.stat().st_size > 10000: return p
     got = batch_clip(cfg, job, bid)
     if not got: return None
     try:
         from . import grok_rung
-        work = Path(job).joinpath(*CLIP_DIR) / "work" / str(bid); work.mkdir(parents=True, exist_ok=True)
+        work = Path(job).joinpath(*CLIP_DIR) / "work" / f"{bid}_{W}x{H}"; work.mkdir(parents=True, exist_ok=True)
         local = work / "clip_raw.mp4"; local.write_bytes(got.read_bytes())
         part = work / "clip_fit.mp4"
-        if not grok_rung._finish(cfg or {}, local, part, work, log or (lambda *_: None), 1920, 1080, job): return None
+        if not grok_rung._finish(cfg or {}, local, part, work, log or (lambda *_: None), W, H, job): return None
         part.replace(p)
         return p
     except Exception:

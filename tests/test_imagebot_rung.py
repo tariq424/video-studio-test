@@ -28,7 +28,7 @@ class ImageBotRung(unittest.TestCase):
         self.out = d / "ImageBot"; self.out.mkdir()
         self.job = d / "job"; (self.job / "build").mkdir(parents=True)
         p = patch.object(imagebot_rung, "CLIENT", self.bridge); p.start(); self.addCleanup(p.stop)
-        self.cfg = {"imagebot_node": str(self.node), "imagebot_dir": str(self.out),
+        self.cfg = {"imagebot_port_on": True, "imagebot_node": str(self.node), "imagebot_dir": str(self.out),
                     "imagebot_timeout": 180,
                     "imagebot_allow_in_tests": True}   # subprocess is mocked in these tests
         self.logs = []
@@ -150,7 +150,7 @@ const pic = process.env.PIC; fs.writeFileSync(pic, Buffer.alloc(4000, 1));
 process.stdout.write(JSON.stringify({ ok: true, path: pic, reply: pic }) + '\n');
 """, encoding="utf-8")
             echo, pic = d / "echo.txt", out / "p.jpg"
-            cfg = {"imagebot_node": str(node), "imagebot_dir": str(out), "imagebot_allow_in_tests": True}
+            cfg = {"imagebot_port_on": True, "imagebot_node": str(node), "imagebot_dir": str(out), "imagebot_allow_in_tests": True}
             sent = imagebot_rung.prompt_for(self.TRICKY, vertical=False)
             with patch.dict(os.environ, {"ECHO_TO": str(echo), "PIC": str(pic)}), \
                     patch.object(imagebot_rung, "CLIENT", bridge):
@@ -164,7 +164,7 @@ process.stdout.write(JSON.stringify({ ok: true, path: pic, reply: pic }) + '\n')
     def test_the_exact_prompt_is_logged(self):
         logs = []
         with patch.object(imagebot_rung, "request", return_value=(None, "no answer within 180 s")):
-            imagebot_rung.make({}, Path(tempfile.mkdtemp()), "b9", self.TRICKY, Path(tempfile.mkdtemp()), logs.append)
+            imagebot_rung.make({"imagebot_port_on": True}, Path(tempfile.mkdtemp()), "b9", self.TRICKY, Path(tempfile.mkdtemp()), logs.append)
         line = next(l for l in logs if "imagebot prompt:" in l)
         self.assertIn(repr(imagebot_rung.prompt_for(self.TRICKY, False))[1:40], line)
 

@@ -64,7 +64,7 @@ def test_server_refuses_heavy_beat_work_while_a_video_is_being_made(monkeypatch)
 def test_ladder_menu_lists_every_shared_rung_for_a_beat(tmp_path):
     """Owner 2026-12-14: the rung dropdown has every rung that can apply to the beat (STAGE/three.js, Grok, stock ...)."""
     from studio.rungs import SHARED_RUNG_NAMES
-    opts = beat_editor.ladder_options(tmp_path, "short", "b1", cfg={})
+    opts = beat_editor.ladder_options(tmp_path, "short", "b1", cfg={"grok_rung_on": True})
     ids = {o["id"] for o in opts}
     for n in SHARED_RUNG_NAMES:
         if n == "card": continue   # the headline card is its own option
@@ -72,6 +72,9 @@ def test_ladder_menu_lists_every_shared_rung_for_a_beat(tmp_path):
     assert not any(i.startswith("ladder:c_") for i in ids), "conveyor rungs only for an explainer made by the conveyor"
     heavy = {o["id"] for o in opts if o["heavy"]}
     assert "ladder:blender" in heavy and "ladder:threejs" in heavy and "ladder:grok" not in heavy
+    from studio import config   # owner 12-29: grok.com is off by default - the menu never offers it
+    off = {o["id"] for o in beat_editor.ladder_options(tmp_path, "short", "b1", cfg=dict(config.DEFAULTS))}
+    assert "ladder:grok" not in off
 
 
 def test_ladder_menu_respects_switched_off_rungs(tmp_path):

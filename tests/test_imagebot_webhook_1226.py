@@ -39,7 +39,7 @@ def test_one_call_asks_for_every_beat_with_the_key(tmp_path):
     assert url == "https://example.test/hook" and key == "k-123"
     assert [i["filename"] for i in body["items"]] == ["s1_1", "s1_2"]
     assert body["subfolder"] == "studio_20261226_1" and all(i["aspect_ratio"] == "16:9" for i in body["items"])
-    assert any("asked for 2 picture(s) and 0 clip(s) in one webhook call" in l for l in log)
+    assert any("asked for 2 still(s) and 0 clip(s) in one call" in l for l in log)
 
 
 def test_key_file_may_hold_bearer_prefix_and_the_url_line(tmp_path):
@@ -64,7 +64,8 @@ def test_no_webhook_set_up_sends_nothing(tmp_path):
 
 
 def test_tests_never_reach_the_real_webhook(tmp_path, monkeypatch):
-    monkeypatch.setattr(ib, "_post", lambda *a: (_ for _ in ()).throw(AssertionError("real webhook called")))
+    from studio import imagebot_hook
+    monkeypatch.setattr(imagebot_hook, "_post", lambda *a: (_ for _ in ()).throw(AssertionError("real webhook called")))
     assert ib.send_batch(_cfg(tmp_path), tmp_path / "j", [{"id": "b1", "shot": SHOT}], lambda *_: None) == 0
 
 
@@ -98,25 +99,23 @@ def test_rung_uses_batch_picture_and_skips_when_not_here(tmp_path, monkeypatch):
     assert out and out.name == ib.FIT and why == "ImageBot picture"
 
 
-def test_slow_batch_is_logged_once(tmp_path):
+def test_batch_status_counts_landed_and_asked(tmp_path):
     cfg = _cfg(tmp_path); job = tmp_path / "jobs" / "slow"; log = []
     ib.send_batch(cfg, job, [{"id": "b1", "shot": SHOT}], log.append, post=lambda *a: (200, "{}"))
-    t = time.time() + 1300   # default imagebot_webhook_slow_s 1200 (owner 12-26: allow ImageBot more time)
-    assert ib.batch_status(cfg, job, log.append, now=t) == (0, 1)
-    ib.batch_status(cfg, job, log.append, now=t + 5)
-    assert sum("slow or down" in l for l in log) == 1
+    assert ib.batch_status(cfg, job) == (0, 1)   # owner 12-29: nothing waits; the job report gives the counts
+    _pic(ib.batch_dir(cfg, job) / "b1.jpg")
+    assert ib.batch_status(cfg, job) == (1, 1)
 
 
 def test_made_beats_also_get_a_few_clips(tmp_path):
     cfg, sent = {**_cfg(tmp_path), "imagebot_batch_clips": 1}, []
     items = [{"id": "b1", "shot": SHOT, "clip": True}, {"id": "b2", "shot": SHOT + " later", "clip": True},
              {"id": "b3", "shot": SHOT + " again", "clip": True, "people": ["named person"]}]
-    log = []
-    ib.send_batch(cfg, tmp_path / "j", items, log.append, post=lambda u, k, b: (sent.append(b), (200, "{}"))[1])
-    body = sent[0]["items"]
-    clips = [i for i in body if i.get("type") == "video"]
+    log = []   # owner 12-29: the clips are their own call, after the stock search
+    ib.send_batch(cfg, tmp_path / "j", items, log.append, post=lambda u, k, b: (sent.append(b), (200, "{}"))[1], phase="clips")
+    clips = sent[0]["items"]
     assert [i["filename"] for i in clips] == ["b1_clip"] and clips[0]["duration"] == 6   # capped; never for a named person
-    assert any("3 picture(s) and 1 clip(s)" in l for l in log)
+    assert any("0 still(s) and 1 clip(s)" in l for l in log)
 
 
 def test_landed_clip_wins_over_the_still(tmp_path, monkeypatch):
@@ -138,34 +137,35 @@ def test_planning_batch_then_conveyor_never_asks_twice(tmp_path):
     post = lambda u, k, b: (sent.append(b), (200, "{}"))[1]
     ib.send_batch(cfg, job, [{"id": "b1", "shot": SHOT}], log.append, post=post)
     ib.send_batch(cfg, job, [{"id": "b1", "shot": SHOT}, {"id": "b2", "shot": SHOT + " b"}], log.append, post=post)
-    assert [[i["filename"] for i in b["items"]] for b in sent] == [["b1"], ["b2"]]
-    ib.send_batch(cfg, job, [{"id": "b1", "shot": SHOT}], log.append, post=post)
-    assert len(sent) == 2 and any("nothing new to ask for" in l for l in log)
+    assert [[i["filename"] for i in b["items"]] for b in sent] == [["b1"]]   # owner 12-29: one stills call per output
+    assert any("already asked for" in l for l in log)
 
 
 def test_empty_list_is_logged(tmp_path):
     log = []
     assert ib.send_batch(_cfg(tmp_path), tmp_path / "j", [], log.append, post=lambda *a: (200, "")) == 0
-    assert log == ["ImageBot batch: no beats to ask for"]
+    assert log == ["ImageBot webhook: no long beats to ask stills for"]
 
 
 def test_pool_items_skip_source_beats_and_flag_made_clips():
     from studio import conveyor
-    items = [("s1", "vo", "a harbour"), ("s2", "vo", "a crane"), ("s3", "vo", "court")]
-    pool = {"s1": {"look": "made", "shot": "a foggy harbour at dawn"}, "s2": {"look": "specific", "subject": "the Gantry crane", "shot": "a crane"}}
+    vo = "The ship sails out of the harbour as the cranes swing the boxes aboard."   # owner 12-29: a clip needs motion
+    from studio import rung_walk
+    assert rung_walk.motion_needed(vo)
+    items = [("s1", vo, "a harbour"), ("s2", vo, "a crane"), ("s3", vo, "court"), ("s4", "It was a quiet idea.", "an office")]
+    pool = {"s1": {"look": "made", "shot": "a foggy harbour at dawn"}, "s2": {"look": "specific", "subject": "the Gantry crane", "shot": "a crane"},
+            "s4": {"look": "made", "shot": "an office"}}
     out = conveyor._imagebot_items(items, pool, src={"s3"})
-    assert [(o["id"], o["shot"], o["clip"]) for o in out] == [("s1", "a foggy harbour at dawn", True), ("s2", "a crane", False)]
+    assert [(o["id"], o["shot"], o["clip"]) for o in out] == [("s1", "a foggy harbour at dawn", True), ("s2", "a crane", False),
+                                                              ("s4", "an office", False)]
 
 
-def test_share_is_capped_and_spread_over_made_beats(tmp_path):
-    cfg, sent, log = {**_cfg(tmp_path), "imagebot_batch_max": 3, "imagebot_batch_clips": 0}, [], []
-    items = [{"id": f"b{i}", "shot": SHOT + f" view {i}", "clip": i % 4 != 0} for i in range(12)]   # b0, b4, b8 specific
+def test_no_share_cap_one_still_per_beat(tmp_path):
+    cfg, sent, log = {**_cfg(tmp_path), "imagebot_batch_clips": 0}, [], []   # owner 12-29: stills unlimited, one per beat
+    items = [{"id": f"b{i}", "shot": SHOT + f" view {i}", "clip": i % 4 != 0} for i in range(12)] + [{"id": "b1", "shot": SHOT}]
     ib.send_batch(cfg, tmp_path / "j", items, log.append, post=lambda u, k, b: (sent.append(b), (200, "{}"))[1])
     ids = [i["filename"] for i in sent[0]["items"]]
-    assert len(ids) == 3 and not {"b0", "b4", "b8"} & set(ids)   # made beats only
-    assert ids[0] == "b1" and ids[-1] in ("b7", "b9", "b10", "b11")   # spread across the video, not the first three
-    ib.send_batch(cfg, tmp_path / "j", items, log.append, post=lambda u, k, b: (sent.append(b), (200, "{}"))[1])
-    assert len(sent) == 1 and any("share" in l for l in log)   # the conveyor top-up asks for nothing more
+    assert sorted(set(ids)) == sorted(f"b{i}" for i in range(12)) and len(ids) == 12
 
 
 def test_late_imagebot_picture_upgrades_a_beat_that_fell_to_a_weak_rung(tmp_path, monkeypatch):
@@ -182,7 +182,7 @@ def test_late_imagebot_picture_upgrades_a_beat_that_fell_to_a_weak_rung(tmp_path
     monkeypatch.setattr(conveyor, "slot_secs", lambda *a, **k: {})
     from studio import story_facts
     monkeypatch.setattr(story_facts, "with_facts", lambda c, *a: c)
-    def beat(c, job, plan, s, v, secs, row, idx, prev, log, stop):
+    def beat(c, job, plan, s, v, secs, row, idx, prev, log, stop, **kw):
         seen.append((v["id"], c["conveyor_rungs"])); return {"rung": "animated_still", "file": "x"}
     monkeypatch.setattr(conveyor, "beat", beat)
     log = []

@@ -525,15 +525,25 @@ def _items(job, plan):
     return [(v["id"], vo_of(plan, s, v), shot_of(v, vo_of(plan, s, v))) for s, v in beats(plan)]
 
 
-def _imagebot_items(items, pool, src=()):
-    """[(bid, vo, shot)] + the pool -> ImageBot batch items; a source beat uses the source video, never a made picture."""
+def _imagebot_items(items, pool, src=(), job=None):
+    """[(bid, vo, shot)] + the pool -> ImageBot webhook items; a source beat uses the source video, never a made picture.
+    clip (owner 12-29): the beat needs motion, has no usable stock / archive / source clip and names no real person."""
+    from . import rung_walk
+    try: from . import open_sources
+    except Exception: open_sources = None
     out = []
     for bid, vo, shot in items:
         if bid in src: continue
         row = pool.get(bid) or {}
         sh = row.get("shot") or shot
-        out.append({"id": bid, "shot": sh, "clip": look_of(row) == "made",
-                    "people": ["named person"] if NAME.search(str(sh or "")) else []})
+        ppl = ["named person"] if (NAME.search(str(sh or "")) or NAME.search(str(vo or ""))) else []
+        archive = bool(job and open_sources and open_sources.stock_candidates(job, bid))
+        it = {"id": bid, "shot": sh, "people": ppl,
+              "clip": bool(pool) and look_of(row) == "made" and not ppl and not archive and rung_walk.motion_needed(vo)}
+        if job:
+            seed = (Path(job) / "build" / "conveyor_flow" / f"{bid}.jpg")
+            it["seed"] = str(seed) if seed.is_file() else None
+        out.append(it)
     return out
 
 
@@ -561,6 +571,10 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
             items = _items(job, pc)
             src = {v["id"] for _, v in beats(pc) if v.get("source_visual") and (v.get("director") or {}).get("source_allowed")}
             if legal_budget(c, job, 1.0): src = set()   # another creator's video: a source beat still needs our own picture
+            try:   # owner 12-29: the stills as soon as the shots are written (one call); nothing waits for them
+                from . import imagebot_rung
+                imagebot_rung.send_batch(c, job, _imagebot_items(items, {}, src, job), log, phase="stills", output="long")
+            except Exception as e: log(f"  conveyor pool: ImageBot stills not sent ({str(e)[:80]})")
             pool = plan_pool(c, job, items, log, stop)
             st["planned"].set()
             try:
@@ -569,10 +583,10 @@ def start(cfg, job, plan, log=print, stop=lambda: False):
                 fids = {b["id"] for b in _flow_beats(c, items, pool, src)} if _fbm.enabled(c)[0] else set()
                 threading.Thread(target=stock_exchange.send_plan, args=(c, job, log, fids), daemon=True).start()   # Koda: ONE batch
             except Exception as e: log(f"  conveyor pool: Koda batch not sent ({str(e)[:80]})")
-            try:   # owner 2026-12-26: the ImageBot webhook batch as soon as the shots are written (~the whole narration ahead
-                from . import imagebot_rung   # of the conveyor); a beat Flow or stock serves first simply never uses its picture
-                imagebot_rung.send_batch(c, job, _imagebot_items(items, pool, src), log)
-            except Exception as e: log(f"  conveyor pool: ImageBot batch not sent ({str(e)[:80]})")
+            try:   # owner 12-29: the clips once the planning-stage stock search is done (one call, capped per job)
+                from . import imagebot_rung
+                imagebot_rung.send_batch(c, job, _imagebot_items(items, pool, src, job), log, phase="clips", output="long")
+            except Exception as e: log(f"  conveyor pool: ImageBot clips not sent ({str(e)[:80]})")
             bible, project, labels = {}, None, {}
             try:   # owner 2026-12-13: one look per video - the recurring people / places / objects first (one Flow message)
                 from . import flow_batch, asset_bible
@@ -1325,6 +1339,8 @@ def _r_makers(c):
         if ok:
             _, how = adapt_clip(ready, c["secs"], c["out"], c["log"])
             c["ai"] = True
+            from . import imagebot_hook
+            imagebot_hook.note_used(c["job"], "clips", c["bid"])
             return c["out"], f"ImageBot clip: {how}"
         c["log"](f"  {c['bid']}: the ImageBot clip was rejected ({str(why0)[:100]}); the makers walk on")
     info = {}
@@ -2017,16 +2033,17 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         cands = [c for c in cands if not c["people"]]
         imagebot_rung.start_clips(cfg, job, cands, log, stop)
     except Exception as e: log(f"  conveyor: ImageBot clips not started ({str(e)[:100]})")
-    try:   # owner 2026-12-26: one ImageBot webhook batch for every open beat; a picture is used whenever it lands (never waited on)
-        from . import imagebot_rung
-        flow = (st or {}).get("flow_ids") or set()
-        items = [{"id": v["id"], "shot": (pool.get(v["id"]) or {}).get("shot") or shot_of(v, vo_of(plan, s, v)),
-                  "people": ["named person"] if (NAME.search(str((pool.get(v["id"]) or {}).get("shot") or ""))
-                                                 or any(n.lower() in vo_of(plan, s, v).lower() for n in named)) else []}
-                 for s, v in todo if not locked(job, v, state)]
-        for it in items: it["clip"] = look_of(pool.get(it["id"])) == "made"
-        imagebot_rung.send_batch(cfg, job, items, log)
-    except Exception as e: log(f"  conveyor: ImageBot batch not sent ({str(e)[:100]})")
+    try:   # owner 12-29: the planning calls, if the pool did not make them (a resume, the pool off); each is one call per job,
+        from . import imagebot_rung   # kept on disk, so nothing is asked twice
+        rows = [(v["id"], vo_of(plan, s, v), shot_of(v, vo_of(plan, s, v))) for s, v in todo if not locked(job, v, state)]
+        its = _imagebot_items(rows, pool, (), job)
+        vo_by = {bid: vo for bid, vo, _ in rows}
+        for it in its:
+            if any(n.lower() in vo_by[it["id"]].lower() for n in named):
+                it["people"] = ["named person"]; it["clip"] = False
+        imagebot_rung.send_batch(cfg, job, its, log, phase="stills", output="long")
+        if pool: imagebot_rung.send_batch(cfg, job, its, log, phase="clips", output="long")
+    except Exception as e: log(f"  conveyor: ImageBot webhook not sent ({str(e)[:100]})")
     # specific beats first (real media, no Flow needed), then the made ones - by then the Flow batch has had its time
     order = sorted(range(len(todo)), key=lambda i: (look_of(pool.get(todo[i][1]["id"])) != "specific", i))
     waited = False
@@ -2624,6 +2641,7 @@ def revisit(cfg, job, plan, log=print, stop=lambda: False, save=None):
 
 
 UPGRADE_FROM = ("stylized", "custom_code", "card")   # rungs below Flow in the made chain
+STILL_RUNGS = ("animated_still", "animated_still_late", "flow", "gallery")   # a still or camera-move still: a late clip replaces it
 
 
 def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):
@@ -2638,9 +2656,13 @@ def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):
     fdir = job / "build" / "conveyor_flow"
     from . import imagebot_rung   # owner 12-26 ("allow more time for imagebot"): a late ImageBot picture upgrades the same way
     late_ib = lambda bid: imagebot_rung.batch_picture(cfg, job, bid) or imagebot_rung.batch_clip(cfg, job, bid)
+    def _still(rec):   # owner 12-29: a landed clip that passes QC beats a still or a camera-move still
+        r, why = rec.get("rung"), str(rec.get("why") or "")
+        return r in STILL_RUNGS or (r in ("makers", "makers_late") and "clip" not in why.lower())
     want = [(i, s, v) for i, (s, v) in enumerate(beats(plan))
-            if (state.get(v["id"]) or {}).get("rung") in UPGRADE_FROM
-            and ((fdir / f"{v['id']}.jpg").is_file() or late_ib(v["id"]))]
+            if ((state.get(v["id"]) or {}).get("rung") in UPGRADE_FROM
+                and ((fdir / f"{v['id']}.jpg").is_file() or late_ib(v["id"])))
+            or (_still(state.get(v["id"]) or {}) and imagebot_rung.batch_clip(cfg, job, v["id"]))]
     if not want: return 0
     from . import story_facts
     cfg = story_facts.with_facts(cfg, job, log)
@@ -2652,14 +2674,16 @@ def flow_upgrade(cfg, job, plan, log=print, stop=lambda: False, save=None):
         old = state[v["id"]]; keep = json.loads(json.dumps(v))
         secs = round(secs_of.get(v["id"], 6.0) * 1.08 + OVERLAP, 2)
         try:
-            rungs_ = ["flow"] if (fdir / f"{v['id']}.jpg").is_file() else (["makers"] if imagebot_rung.batch_clip(cfg, job, v["id"])
-                                                                          else ["animated_still"])
-            rec = beat(dict(cfg, conveyor_rungs=rungs_, conveyor_makers_order=["imagebot"]), job, plan, s, v, secs,
-                       pool.get(v["id"]) or {}, idx, prev, log, stop)
+            clip_only = bool(imagebot_rung.batch_clip(cfg, job, v["id"])) and old.get("rung") not in UPGRADE_FROM
+            rungs_ = (["makers"] if imagebot_rung.batch_clip(cfg, job, v["id"]) else
+                      ["flow"] if (fdir / f"{v['id']}.jpg").is_file() else ["animated_still"])
+            # a still / camera-move still is replaced only by the clip itself: no picture maker walks, no card is drawn
+            rec = beat(dict(cfg, conveyor_rungs=rungs_, conveyor_makers_order=["imagebot_clip_only"] if clip_only else ["imagebot"]),
+                       job, plan, s, v, secs, pool.get(v["id"]) or {}, idx, prev, log, stop, floor=not clip_only)
         except Exception as e:
             if str(e) == "cancelled": raise
             rec = {"rung": "error", "why": f"{type(e).__name__}: {str(e)[:120]}"}
-        if rec.get("rung") in ("flow", "animated_still", "makers"):
+        if rec.get("rung") in ("flow", "animated_still", "makers") and (not clip_only or str(rec.get("why") or "").startswith("ImageBot clip")):
             rec.update(upgraded_from=old.get("rung")); rec.pop("revisit", None); state[v["id"]] = rec; up += 1
             log(f"  {v['id']}: upgraded {old.get('rung')} -> {rec.get('rung')}")
         else:
