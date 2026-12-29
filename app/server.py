@@ -895,4 +895,8 @@ if __name__ == "__main__":
             postmortem.watch()
         except Exception as e:
             print(f"Postmortem watcher not started: {e}", flush=True)
-    app.run(host="127.0.0.1", port=port, debug=False, threaded=True, use_reloader=reload)
+    if reload:
+        app.run(host="127.0.0.1", port=port, debug=False, threaded=True, use_reloader=reload)
+    else:   # 2026-12-29 (job 20261229_013352): a pooled server - a request thread that never starts cannot freeze the port
+        from studio import pool_server
+        pool_server.run(app, "127.0.0.1", port)

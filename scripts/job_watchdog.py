@@ -1,7 +1,7 @@
 """Harness rule 4 (Tariq 2026-12-22): the job watchdog - its own process, polling every 60 s.
 
 A job whose state says "running" must show a heartbeat (its log.txt / state.json being written). The watchdog:
-  - flips a "running" job that Studio is NOT running (orphaned by a crash or restart, or Studio is down) and that has had no
+  - flips a "running" job that Studio answers it is NOT running (orphaned by a crash or restart) and that has had no
     heartbeat for `orphan_minutes` (default 10) to failed: "no heartbeat (watchdog)";
   - marks a stalled stage on the job Studio IS running when it has had no heartbeat for `stall_minutes` (default 30): a
     STALLED line in its log + watchdog.json (Studio's own stall guard stops it); past `hard_minutes` (default 150) with still
@@ -102,10 +102,12 @@ def scan(jobs_dir, now=None, current=(True, None), orphan_minutes=10, stall_minu
         except (OSError, ValueError): continue
         if st.get("status") != "running": continue
         quiet = (now - heartbeat(d)) / 60
-        if d.name != cur:
+        # 2026-12-29 (job 20261229_013352): Studio's port froze while its job thread worked on; "not answering" is not "not
+        # running", so an unreachable Studio gets the stall / hard-limit rules of a running job, never the 10-min orphan rule
+        if d.name != cur and reachable:
             if quiet >= orphan_minutes:
-                why = (f"no heartbeat for {quiet:.0f} min and Studio is " + ("running another job" if reachable and cur else
-                       "idle" if reachable else "not answering") + f" (stage '{st.get('stage')}')")
+                why = (f"no heartbeat for {quiet:.0f} min and Studio is " + ("running another job" if cur else "idle")
+                       + f" (stage '{st.get('stage')}')")
                 fail(d, st, why); acts.append((d.name, "failed", why))
             continue
         if quiet >= hard_minutes:

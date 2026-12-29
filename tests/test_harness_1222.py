@@ -90,9 +90,9 @@ def _job(root, name, st, quiet_min):
 def test_watchdog_flips_orphaned_running_job(tmp_path):
     today = time.strftime("%Y%m%d")
     d = _job(tmp_path, f"{today}_000001", {"status": "running", "stage": "conveyor"}, 15)
-    acts = job_watchdog.scan(tmp_path, current=(False, None))
+    acts = job_watchdog.scan(tmp_path, current=(True, None))
     st = json.loads((d / "state.json").read_text(encoding="utf-8"))
-    assert acts and acts[0][1] == "failed" and st["status"] == "error" and "not answering" in st["error"]
+    assert acts and acts[0][1] == "failed" and st["status"] == "error" and "idle" in st["error"]
     assert "FAILED (watchdog)" in (d / "log.txt").read_text(encoding="utf-8")
 
 
@@ -303,8 +303,8 @@ def test_watchdog_keeps_a_job_whose_render_is_still_writing(tmp_path):
     today = time.strftime("%Y%m%d")
     d = _job(tmp_path, f"{today}_000004", {"status": "running", "stage": "assemble"}, 12)
     out = d / "build" / "_assembly" / "joined.mp4"; out.parent.mkdir(parents=True); out.write_bytes(b"\0" * 4096)   # just written
-    assert job_watchdog.scan(tmp_path, current=(False, None)) == []
+    assert job_watchdog.scan(tmp_path, current=(True, None)) == []
     assert json.loads((d / "state.json").read_text(encoding="utf-8"))["status"] == "running"
     old = time.time() - 15 * 60; os.utime(out, (old, old))   # the render stopped writing too: now it is orphaned
-    acts = job_watchdog.scan(tmp_path, current=(False, None))
+    acts = job_watchdog.scan(tmp_path, current=(True, None))
     assert acts and acts[0][1] == "failed"
