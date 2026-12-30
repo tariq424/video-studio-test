@@ -1569,6 +1569,37 @@ PROV.update({"stockfinder": "stockfinder", "makers": "picture_walk", "makers_lat
 CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs", "stockfinder": "conveyor_stockfinder_secs"}   # rungs with their own cap (the shared ladder walks several makers)
 
 
+# Dot's spec C4 breaker (2026-12-30): the walk had no per-job breaker - in job 20261229_013352 STAGE and makers_late timed out
+# again and again (120-264 s each) while custom_code fired right after them. A rung that times out TB_STREAK times since its
+# last success is off for the rest of the job (logged; never a pause). Rungs that must always be tried are exempt.
+TB_STREAK = 2
+TB_EXEMPT = {"source", "koda", "stock", "stockfinder", "stock_similar", "animated_still", "animated_still_late", "card"}
+_TB = {}; _TB_LOCK = threading.Lock()
+
+
+def _tb(job):
+    return _TB.setdefault(str(job), {"streak": {}, "off": {}})
+
+
+def tb_off(job, rung):
+    with _TB_LOCK: return _tb(job)["off"].get(rung)
+
+
+def tb_record(job, rung, ok, why, log=print, streak=None):
+    """-> the switch-off reason when this result switches the rung off for the job, else None."""
+    if rung in TB_EXEMPT: return None
+    n_off = TB_STREAK if streak is None else int(streak)
+    with _TB_LOCK:
+        st = _tb(job)
+        if ok: st["streak"][rung] = 0; return None
+        if not re.search(r"timed out after \d+ ?s", str(why or "")): return None
+        st["streak"][rung] = st["streak"].get(rung, 0) + 1
+        if st["streak"][rung] < n_off or rung in st["off"]: return None
+        st["off"][rung] = f"{st['streak'][rung]} timeouts since its last success"
+    log(f"  RUNG OFF (conveyor): {rung} -> {st['off'][rung]}; the next rungs take over for the rest of this job")
+    return st["off"][rung]
+
+
 def _timed(fn, c, cap, name="rung"):
     """Run one rung with a hard wall-clock cap. -> (result, why). 2026-12-14 (review VS-003): supervised by rung_guard.timed -
     a rung past its cap has its child processes (STAGE's node, ffmpeg, Blender) killed and its late result thrown away; the
@@ -1892,7 +1923,11 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
              "out": tmp / f"{rung}.mp4", "meta": {}, "planned": planned,
              # owner: AI renditions of real people carry the GENERATED tag - a cast name in the line, or a person's name in the shot
              "named": any(n.lower() in vo.lower() for n in named) or bool(NAME.search(" ".join([shot] + list((pool_row or {}).get("gallery") or []))))}
+        _tbo = tb_off(job, rung) if cfg.get("conveyor_timeout_breaker", True) else None
+        if _tbo:
+            tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": f"off for this job ({_tbo})", "skipped": True}); continue
         res, why = _timed(RUNGS[rung], c, float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap, rung)
+        if cfg.get("conveyor_timeout_breaker", True): tb_record(job, rung, bool(res), why, log)
         dt = round(time.time() - t0, 1)
         tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200],
                       **({"sub": c["meta"]["sub"]} if c.get("meta", {}).get("sub") else {}),
