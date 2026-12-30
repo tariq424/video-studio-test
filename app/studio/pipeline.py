@@ -16,14 +16,56 @@ PAR_SHORT = {"short_stock", "short_voice", "short_fallback", "short_review", "sh
 _PAR = {}   # job id -> {"thread": the Short's side thread, "err": [what it raised]}
 
 
-def join_side(jid, log=print):
-    """Wait for a job's Short side thread (every way out of _stages), so it never runs on into a retry or the next job."""
+SIDE_STOP_WAIT_S = 600    # Dot's spec C1 (2026-12-30): the Short gets this long to reach a safe point once told to stop
+SIDE_STALL_MIN = 30       # the explainer waits on a working Short; a Short with no heartbeat this long is stopped
+
+
+def _stop_side(p, th, log, why):
+    """Kill the processes the Short's thread started (rung_guard's registry: only ours), mark it abandoned (a process it
+    starts later is killed at once) and give it 30 s to unwind. -> True when the thread ended."""
+    from . import rung_guard
+    tid = p.get("tid") or th.ident
+    with rung_guard._WLOCK:
+        rung_guard._ABANDONED.add(tid); pids = list(rung_guard._WATCH.get(tid, []))
+    killed = rung_guard._kill_tree(pids)
+    log(f"The Short {why}: stopped {killed} of its process(es); the job goes on without it")
+    th.join(30)
+    return not th.is_alive()
+
+
+def _heartbeat(job_dir):
+    t = 0.0
+    for f in ("log.txt", "state.json"):
+        try: t = max(t, (Path(job_dir) / f).stat().st_mtime)
+        except OSError: pass
+    return t
+
+
+def _wait_side(j, par, log, stop, stall_min=None, poll=30):
+    """The explainer is done and waits on the Short: as long as the Short works (the job's log or state keeps moving), with no
+    clock; a Short silent for SIDE_STALL_MIN is stopped (abort, then its own processes) - never an endless join (C1 12-30)."""
+    th = par["thread"]; stall = 60 * (SIDE_STALL_MIN if stall_min is None else float(stall_min))
+    while th.is_alive():
+        th.join(poll)
+        if th.is_alive() and (stop() or time.time() - _heartbeat(j.dir) > stall):
+            par["abort"] = True; th.join(min(SIDE_STOP_WAIT_S, max(poll, 1)))
+            if th.is_alive():
+                _stop_side(par, th, log, "stopped" if stop() else f"showed no progress for {stall / 60:.0f} min")
+                if th.is_alive(): par["err"].append(RuntimeError("the Short's chain stalled and did not stop"))
+            break
+
+
+def join_side(jid, log=print, wait=None):
+    """Wait for a job's Short side thread (every way out of _stages), so it never runs on into a retry or the next job.
+    Bounded (C1 12-30): past SIDE_STOP_WAIT_S its own processes are killed instead of waiting for ever."""
     p = _PAR.pop(jid, None) or {}
     th = p.get("thread")
     if th is not None and th.is_alive():
         p["abort"] = True   # the job's own loop has left (failed, stopped, paused): the Short stops at its next safe point
         log("Waiting for the Short (it runs beside the explainer) to reach a stop")
-        th.join()
+        w = SIDE_STOP_WAIT_S if wait is None else float(wait)
+        th.join(w)
+        if th.is_alive(): _stop_side(p, th, log, f"did not reach a stop within {w / 60:.0f} min")
 CODE_BUGS = (AttributeError, NameError, ImportError, SyntaxError, TypeError)   # technical errors: failed at once (12-22)
 POST_STAGES = [("smoke", "smoke test", 900), ("smoke_repair", "smoke repair (re-splice flagged beats)", 1500),
                ("video_qc", "video QC (Koda)", 180), ("mismatch", "picture vs narration check", 900), ("gemini", "final judge", 900),
@@ -1356,9 +1398,14 @@ class Studio:
                 par["todo"] = todo_s
                 def _side(todo_s=todo_s):
                     sstop = lambda: stop() or par.get("abort", False)   # the explainer failed or stopped: the Short stops too
+                    from . import rung_guard   # C1 12-30: the processes this thread starts are recorded, so a bounded stop can end them
+                    par["tid"] = threading.get_ident()
+                    with rung_guard._WLOCK: rung_guard._WATCH[par["tid"]] = []
                     try: self._stages(j, s, dict(cfg), wg, log, sstop, dbg, jid, only=todo_s)
                     except BaseException as e_: par["err"].append(e_)
                     finally:
+                        with rung_guard._WLOCK:
+                            rung_guard._WATCH.pop(par["tid"], None); rung_guard._ABANDONED.discard(par["tid"])
                         try: gpu_lock.release_all()
                         except Exception: pass
                 par["thread"] = threading.Thread(target=contextvars.copy_context().run, args=(_side,), daemon=True, name=f"short-side-{jid}")
@@ -1741,7 +1788,7 @@ class Studio:
             release_gpu()
             if par["thread"].is_alive():
                 log("Explainer done; waiting for the Short (it runs beside it)")
-                par["thread"].join()
+                _wait_side(j, par, log, stop)
             if par["err"]: raise par["err"][0]
             if not par.get("todo", set()) <= set(j.state.get("done", [])):
                 if stop():

@@ -322,6 +322,8 @@ def timed(call, secs, name, log, label, stop=None):
         with _WLOCK:
             _ABANDONED.add(th.ident); pids = list(_WATCH.get(th.ident, []))
         killed = _kill_tree(pids)
+        try: gpu_lock._lent.pop(th.ident, None)   # C1 12-30: an abandoned worker no longer borrows the walk's GPU hold
+        except Exception: pass
         log(f"{label}{name}: RUNAWAY - still rendering after {secs / 60:.1f} min (its budget); stopped "
             f"{killed} process(es), its result will be thrown away; the next rung takes over")
         th.join(20)

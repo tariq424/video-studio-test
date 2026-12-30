@@ -950,9 +950,18 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
         if not (bundle / "index.html").exists() or (stamp.read_text() if stamp.exists() else "") != want_stamp:
             shutil.rmtree(bundle, ignore_errors=True)
             log(f"  bundling once for {len(todo)} piece(s)...")
-            r = subprocess.run([short._npx(), "remotion", "bundle", "src/Root.tsx", f"--public-dir={pub}", f"--out-dir={bundle}"],
-                               cwd=rdir, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            if r.returncode != 0: raise RuntimeError("bundle failed: " + (r.stdout + r.stderr)[-300:])
+            # C1 12-30: the bundle copies the whole public folder (1-12 min measured) and had no deadline; past it the node
+            # tree it started is killed (procs.run_tree) and the stage fails over like any render error
+            from . import procs
+            bt = float(cfg.get("remotion_bundle_timeout_s", 1500)); tb = time.time()
+            try:
+                r = procs.run_tree([short._npx(), "remotion", "bundle", "src/Root.tsx", f"--public-dir={pub}", f"--out-dir={bundle}"],
+                                   bt, cwd=rdir, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(f"bundle timed out after {bt:.0f}s (its processes were stopped)")
+            if r.returncode != 0: raise RuntimeError("bundle failed: " + ((r.stdout or "") + (r.stderr or ""))[-300:])
+            log(f"  bundled in {time.time() - tb:.0f}s")
             stamp.write_text(want_stamp)
         log(f"  rendering {len(todo)} piece(s), up to {k_eff} at a time: " + ", ".join(f"{a}-{b}" for a, b in todo[:6])
             + (" ..." if len(todo) > 6 else ""))

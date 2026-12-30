@@ -117,10 +117,15 @@ class LLM:
         d = _dead.get(self.provider)
         if d and time.time() - d[1] < DEAD_SECS:
             raise OutOfCredit(d[0])   # known to be out of credit: no call, no wait
+        # Dot's spec C1 (2026-12-30): one total budget for the call and its retries - no retry starts once it is spent
+        budget = float(self.cfg.get("llm_total_deadline_s", 900)); t_start = time.time()
         for attempt in range(4):
             try: return self._chat(system, user, max_tokens, web, history=history)
             except Exception as e:
                 if BILLING.search(str(e)): raise self._out_of_credit(e)   # never retried
+                if time.time() - t_start >= budget:
+                    self.log(f"  model call: its {budget:.0f}s budget is spent after {attempt + 1} attempt(s); not retried ({str(e)[:100]})")
+                    raise
 
                 # a request the API rejects as invalid fails the same way every time: no retries (2026-11-29: a web search
                 # on deepseek-v4-pro was retried 48 times in 21 minutes until the stall guard stopped the job)
@@ -146,8 +151,15 @@ class LLM:
         kw = {}
         if self.provider in ("zai", "deepseek"):
             kw["thinking"] = {"type": "disabled"}   # reasoning would eat max_tokens and leave the answer empty
+        # Dot's spec C1 (2026-12-30, job 20261229_013352: ~22 min in two calls): a reply that keeps trickling is cut at a
+        # wall-clock deadline; leaving the `with` closes the stream, so the HTTP response is released and nothing reads on
+        limit = max(float(self.cfg.get("llm_call_deadline_s", 300)), max_tokens / float(self.cfg.get("llm_min_tokens_per_s", 20)))
+        deadline = time.time() + limit
         with c.messages.stream(model=model, max_tokens=max_tokens, system=system,
                                messages=list(history or []) + [{"role": "user", "content": user}], **kw) as st:
+            for _ev in st:
+                if time.time() > deadline:
+                    raise TimeoutError(f"model reply still streaming after {limit:.0f}s (its deadline); stream closed")
             m = st.get_final_message()
         try: self.tokens_in += m.usage.input_tokens; self.tokens_out += m.usage.output_tokens
         except Exception: pass
@@ -163,7 +175,8 @@ class LLM:
         (DeepSeek refuses it for its search tools), thinking off. Today's date goes in the system prompt, or it searches for
         the year it was trained in. Sources found go to self.last_sources."""
         import anthropic, datetime
-        c = anthropic.Anthropic(api_key=self.cfg["deepseek_api_key"], base_url=self.cfg["deepseek_base_url"])
+        c = anthropic.Anthropic(api_key=self.cfg["deepseek_api_key"], base_url=self.cfg["deepseek_base_url"], max_retries=1,
+                                timeout=float(self.cfg.get("llm_web_timeout_s", 240)))   # C1 12-30: was the SDK's 10 min default
         sysp = f"Today is {datetime.date.today().isoformat()}. Search the web before answering. " + (system or "")
         # DeepSeek's server-side search runs only on its flash model ("unavailable for model deepseek-v4-pro. Please use
         # deepseek-flash instead"), whatever model writes the narration

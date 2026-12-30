@@ -87,7 +87,7 @@ def _no_real_atlas(monkeypatch, request):
         _ns = {k: getattr(_t, k) for k in dir(_t) if not k.startswith("_")}; _ns["sleep"] = lambda *_: None
         for m in mods:
             monkeypatch.setattr(m, "time", types.SimpleNamespace(**_ns))
-            if not any(w in str(request.node.fspath) for w in ("faster_broll", "llm_web_model", "out_of_credit", "template_prompts")):
+            if not any(w in str(request.node.fspath) for w in ("faster_broll", "llm_web_model", "out_of_credit", "template_prompts", "llm_deadlines")):
                 def _no_model(*a, **k): raise ConnectionError("no real model calls in tests")
                 monkeypatch.setattr(m.LLM, "_chat", _no_model)   # a test's own stub of LLM / chat still wins
     except Exception:
