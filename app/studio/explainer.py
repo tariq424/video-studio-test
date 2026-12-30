@@ -860,6 +860,26 @@ def _free_gb():
         return 99.0
 
 
+PIECE_GB = 2.5   # free RAM one running piece (its headless Chrome + frame cache share) needs to start without thrashing
+
+
+def split_workers(total, k, free_gb=None):
+    """-> (pieces at once, --concurrency per piece) with pieces x per <= total (Dot's spec #2, 2026-12-30: 3 pieces x 4 workers
+    = 12 on 6 GB free took 2292 s for 84 s of cards). total is the render's own RAM-aware worker count (short.render_concurrency)."""
+    total = max(1, int(total or 1)); k = max(1, int(k or 1))
+    if free_gb is None: free_gb = _free_gb()
+    pieces = min(k, max(1, total // 2), max(1, int(float(free_gb) // PIECE_GB)))
+    return pieces, max(1, total // pieces)
+
+
+def _concurrency(flags):
+    for a in flags:
+        if a.startswith("--concurrency="):
+            try: return int(a.split("=", 1)[1])
+            except ValueError: return None
+    return None
+
+
 def piece_flags(flags, cfg, k_now):
     """The frame cache is one budget for the whole render (render_frame_cache_gb, default 2 GB), split across the pieces running
     at once: at 3 pieces each had its own 2 GB and the render held ~14 GB with 1.7 GB left free (owner 2026-11-29)."""
@@ -867,6 +887,9 @@ def piece_flags(flags, cfg, k_now):
     per = max(0.5, short.frame_cache_gb(cfg) / max(1, k_now))
     key = "--offthreadvideo-cache-size-in-bytes="
     out = [a for a in flags if not a.startswith(key)]
+    total = _concurrency(out)
+    if total and k_now > 1:   # one worker budget for the whole render, split across the pieces running at once
+        out = [a for a in out if not a.startswith("--concurrency=")] + [f"--concurrency={max(1, total // k_now)}"]
     # job 20261210_010852: the explainer's pieces ran with Remotion's 30 s default (only the Short's browser flags carried
     # 2 min); under load a clip frame took longer and the whole piece died, three times over. Every piece gets 2 min.
     if not any(a.startswith("--timeout=") for a in out): out.append(f"--timeout={int(cfg.get('remotion_timeout_ms', 120000))}")
@@ -914,7 +937,9 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
         if f.is_file() and f.name not in keep: f.unlink(missing_ok=True)
     kept = sum(done(a, b, cur[(a, b)]) for a, b in parts)
     if kept: log(f"  {kept} of {len(parts)} piece(s) already rendered (kept)")
-    t_start = time.time(); tries = Counter(); k_eff = k; rendered = 0
+    t_start = time.time(); tries = Counter(); rendered = 0
+    k_eff, _per = split_workers(_concurrency(cmd) or 4, k)
+    if k_eff < k: log(f"  render workers: {k_eff} piece(s) at a time x {_per} worker(s) (one budget of {_concurrency(cmd) or 4}; free RAM {_free_gb():.1f} GB)")
     flags = [a for a in cmd[6:] if not a.startswith(("--public-dir=", "--log="))]
     bundle = cdir / "bundle"; stamp = cdir / "bundle.stamp"
     while True:
