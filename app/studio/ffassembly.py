@@ -380,17 +380,9 @@ def assemble(job, data, props_path, total, render_drawn, log=print, stop=lambda:
     t0 = time.time()
     from concurrent.futures import ThreadPoolExecutor
     def one(ab):
-        a, b = ab
         if stop(): return ab, None, "cancelled"
-        out = wd / f"plain_{a:06}_{b:06}.mp4"
-        try:
-            if not (media.ok(out, 0.1) and abs(media.dur(out) - (b - a + 1) / FPS) < 0.2): cut_plain(data, pub, a, b, out, log)
-            return ab, out, None
-        except Exception as e:
-            # 2026-12-10 ($40 Trillion explainer): all 5 pieces failed in 2 s and the log kept only the command's start, so the
-            # cause was lost and Remotion drew the whole video (34 min). The log now carries FFmpeg's own error.
-            why = getattr(e, "stderr", None) or str(e)
-            return ab, None, " ".join(str(why).split())[-300:]
+        out, err = _plain_piece(data, pub, wd, ab[0], ab[1], log)
+        return ab, out, err
     todo = [(a, b) for a, b, k in ps if k == "plain"]
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
         for n_, (ab, out, err) in enumerate(ex.map(one, todo)):
@@ -629,7 +621,65 @@ def _plain_view(data):
 # owner 2026-12-11: "Do not let Remotion touch the timeline during Assembly. FFmpeg should just be gluing pre-made clips."
 # The drawn stretches (cards, charts, insets, quotes, framed windows) are rendered by Remotion at the END OF PLANNING, each
 # kept under a signature of its slice of the timeline; assembly takes them from disk (from_plan) and never starts Remotion.
-def _slice_sig(data, a, b):
+MEDIA_EXT = (".mp4", ".webm", ".mov", ".m4v", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp3", ".wav", ".m4a", ".json")
+
+
+_FP = {}   # (path, size, mtime_ns) -> content digest: a file is read once per change
+
+
+def _digest(f, st):
+    """Content digest: whole file up to 32 MB (cards, stills); bigger clips: size + first and last MB. Content, not mtime: the
+    explainer re-writes its identical title / end cards at assembly (canary 20261230_082859), which must not miss the plan's pieces."""
+    import hashlib
+    k = (str(f), st.st_size, st.st_mtime_ns)
+    if k in _FP: return _FP[k]
+    h = hashlib.sha1(str(st.st_size).encode())
+    with open(f, "rb") as fh:
+        if st.st_size <= 32 * 2**20: h.update(fh.read())
+        else:
+            h.update(fh.read(2**20)); fh.seek(-2**20, 2); h.update(fh.read(2**20))
+    _FP[k] = h.hexdigest()[:16]
+    return _FP[k]
+
+
+def _media_fp(part, pub):
+    """[(path, digest)] of every file the beats reference (Dot's spec #6, 12-30): a clip re-made at the same path with the
+    same length changes the keys of the pieces that show it, and only theirs."""
+    seen, out = set(), []
+    def walk(x):
+        if isinstance(x, dict):
+            for v in x.values(): walk(v)
+        elif isinstance(x, list):
+            for v in x: walk(v)
+        elif isinstance(x, str) and x.lower().endswith(MEDIA_EXT) and x not in seen and len(x) < 400:
+            seen.add(x)
+            f = Path(x) if Path(x).is_absolute() else Path(pub) / x
+            try: out.append((x, _digest(f, f.stat())))
+            except OSError: out.append((x, "missing"))
+    walk(part)
+    return sorted(out)
+
+
+def _plain_piece(data, pub, wd, a, b, log=print):
+    """One FFmpeg plain piece -> (mp4, None) or (None, error). Reused only when its .sig (slice + files + size + fps) matches."""
+    out = Path(wd) / f"plain_{a:06}_{b:06}.mp4"; sig_f = out.with_suffix(".sig")
+    sig = _slice_sig(data, a, b, pub)
+    try:
+        if (media.ok(out, 0.1) and abs(media.dur(out) - (b - a + 1) / FPS) < 0.2 and sig_f.is_file()
+                and sig_f.read_text(encoding="utf-8").strip() == sig):
+            return out, None
+        sig_f.unlink(missing_ok=True)
+        cut_plain(data, pub, a, b, out, log)
+        sig_f.write_text(sig, encoding="utf-8")   # written only after a successful cut
+        return out, None
+    except Exception as e:
+        # 2026-12-10 ($40 Trillion explainer): all 5 pieces failed in 2 s and the log kept only the command's start, so the
+        # cause was lost and Remotion drew the whole video (34 min). The log now carries FFmpeg's own error.
+        why = getattr(e, "stderr", None) or str(e)
+        return None, " ".join(str(why).split())[-300:]
+
+
+def _slice_sig(data, a, b, pub=None):
     import hashlib
     t0, t1 = a / FPS - 2, (b + 1) / FPS + 2
     part = [x for x in data.get("beats") or [] if float(x["start"]) < t1 and float(x["start"]) + float(x["dur"]) > t0]
@@ -637,7 +687,8 @@ def _slice_sig(data, a, b):
     # section; the decoder is how a clip is read, not what the slice shows
     part = [dict(x, bgs=[{k: v for k, v in bg.items() if k != "decoder"} for bg in x["bgs"]]) if isinstance(x.get("bgs"), list) else x
             for x in part]
-    key = json.dumps({"a": a, "b": b, "w": W, "h": H, "beats": part}, sort_keys=True, ensure_ascii=False)
+    key = json.dumps({"a": a, "b": b, "w": W, "h": H, "fps": FPS, "beats": part,
+                      **({"media": _media_fp(part, pub)} if pub is not None else {})}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
 
@@ -650,7 +701,8 @@ def predraw(data, total, render_drawn, wd, log=print):
     wd/drawn_<a>_<b>_<sig>.mp4. -> {(a, b): file}"""
     wd = Path(wd); wd.mkdir(parents=True, exist_ok=True)
     want = drawn_pieces(data, total)
-    have = {ab: wd / f"drawn_{ab[0]:06}_{ab[1]:06}_{_slice_sig(data, *ab)}.mp4" for ab in want}
+    pub = Path(wd).parent / "public"   # #6 12-30: the key follows the files the slice shows
+    have = {ab: wd / f"drawn_{ab[0]:06}_{ab[1]:06}_{_slice_sig(data, *ab, pub)}.mp4" for ab in want}
     todo = [ab for ab, f in have.items() if not media.ok(f, 0.1)]
     t0 = time.time()
     if todo:
@@ -670,7 +722,7 @@ def from_plan(data, wd, log=print):
     def get(ranges):
         out = {}
         for ab in ranges:
-            f = wd / f"drawn_{ab[0]:06}_{ab[1]:06}_{_slice_sig(data, *ab)}.mp4"
+            f = wd / f"drawn_{ab[0]:06}_{ab[1]:06}_{_slice_sig(data, *ab, wd.parent / 'public')}.mp4"
             if media.ok(f, 0.1): out[ab] = f
         log(f"  {len(out)}/{len(ranges)} drawn piece(s) taken from the plan stage")
         return out
