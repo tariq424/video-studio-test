@@ -1401,13 +1401,30 @@ def _animated_still_key(pic):
     return str(Path(pic).resolve())
 
 
-def _run_animated_still(c, pic, source, *, late=False):
+def _person_photo(c):
+    """owner 12-29 (s0_1): the Asset Bible's openly licensed photo of a real person this beat's shot names. -> (path, entity)"""
+    try:
+        from . import asset_bible
+        shot = str(c.get("shot") or "")
+        for e in (asset_bible.load(c["job"]) or {}).get("entities") or []:
+            if e.get("kind") != "character" or e.get("real") != "photo" or not e.get("file"): continue
+            name = str(e.get("name") or "").strip()
+            if name and re.search(r"(?<![\w])" + re.escape(name) + r"(?![\w])", shot, re.I):
+                p = Path(c["job"]) / e["file"]
+                if p.is_file(): return p, e
+    except Exception:
+        pass
+    return None
+
+
+def _run_animated_still(c, pic, source, *, late=False, check=True):
     from . import animated_still as ast
     key = _animated_still_key(pic)
     if late and c.get("animated_still_tried_image") == key:
         return None, "animated still already tried this picture"
     c["animated_still_tried_image"] = key
-    ok, why = check(c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}), avoid=_avoid(c))
+    ok, why = (globals()["check"](c["cfg"], pic, c["vo"], c["shot"], c["deadline"], True, c["log"], meta=c.setdefault("meta", {}),
+                                  avoid=_avoid(c)) if check else (True, "a licensed photo of the person the shot names"))
     if not ok:
         return None, f"landed still rejected: {why}"
     motion = ast.pick_motion(f"{c['shot']} {c['vo']}")
@@ -1424,7 +1441,7 @@ def _run_animated_still(c, pic, source, *, late=False):
     c.setdefault("meta", {})["animated_still_verify"] = vinfo
     if not vok:
         return None, f"animated still failed verification: {vinfo.get('why')}"
-    c["ai"] = source not in ("stock",)
+    c["ai"] = source not in ("stock", "photo")
     c["animated_still_source"] = source
     c["animated_still_prompt"] = c["shot"]
     label = "stock still" if source == "stock" else source
@@ -1436,6 +1453,12 @@ def _r_animated_still(c):
     from . import animated_still as ast, imagebot_rung
     if imagebot_rung.batch_clip(c["cfg"], c["job"], c["bid"]) or imagebot_rung.ready_clip(c["job"], c["bid"]):
         return None, "ImageBot clip is here; the makers rung takes it (a moving clip beats a still)"
+    ph = _person_photo(c)   # a real person's licensed photo beats any AI picture of them
+    if ph:
+        out, why = _run_animated_still(c, ph[0], "photo", late=False, check=False)
+        if out:
+            c["credit"] = ph[1].get("credit") or ""; c["short_credit"] = ph[1].get("tag") or ""; c["ai"] = False
+            return out, f"{why} (licensed photo of {ph[1]['name']})"
     pic, source = ast.find_landed_image(c["job"], c["bid"], c["cfg"], c["log"])
     if not pic:
         return None, "no landed still on disk for this beat"
@@ -1623,6 +1646,7 @@ def _lock(c, rung, res, why):
             try: footage.apply_credit(v, c["clip"])
             except Exception: pass
         if c.get("credit"): v["credit"] = c["credit"]
+        if c.get("short_credit"): v["short_credit"] = c["short_credit"]
         if c.get("ai") and c.get("named"): v["tag"] = "GENERATED · AI picture"
         # Tariq 2026-12-20: a factual-event reconstruction says so on screen; an AI picture of a named real person too (not
         # deceptive: it is an illustration, never passed off as real footage)

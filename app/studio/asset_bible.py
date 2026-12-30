@@ -286,12 +286,18 @@ def real_people(cfg, job, ents, log=print):
             continue
         ai = (job / e["file"]) if e.get("file") else None
         photo = None
+        other = False   # owner 12-29: another creator's video shows its speaker only in short evidence snippets
         try:
-            from . import media_plan
+            from . import media_plan, source_visuals
             if media_plan.is_source_speaker(e["name"], media_plan.source_speakers(job)):
-                # 2026-12-16: 18 photos of the source's own guest were vetted for 25 min beside the narration
-                log(f"Asset Bible: {e['name']}: the source video's own speaker - their real footage is the source; no photo search")
-                continue
+                other = bool(cfg.get("legal_sources", True)) and not source_visuals.own(job)
+                if not other:
+                    # 2026-12-16: 18 photos of the source's own guest were vetted for 25 min beside the narration
+                    log(f"Asset Bible: {e['name']}: the source video's own speaker - their real footage is the source; no photo search")
+                    continue
+                # job 20261229_013352: every beat showing Mo Gawdat outside the snippets fell to an AI maker (with hair)
+                log(f"Asset Bible: {e['name']}: the source is another creator's video (evidence snippets only) - an openly "
+                    f"licensed photo for the beats that show them")
         except Exception as ex:
             log(f"Asset Bible: speaker check failed for {e['name']} ({ex}); searching as usual")
         try:
@@ -302,6 +308,7 @@ def real_people(cfg, job, ents, log=print):
             log(f"Asset Bible: {e['name']}: no openly licensed photo ({str(x)[:80]})")
         shots = []
         try:
+            if other: raise LookupError("no frames of another creator's video as their picture")
             from . import faces
             ref = Path(photo["path"]) if photo else ai
             p = faces.who(job, ref, log) if ref and ref.is_file() else None
@@ -309,6 +316,8 @@ def real_people(cfg, job, ents, log=print):
             sure = p is not None and (p.get("sim", 0) >= faces.SAME or (photo is None and p.get("margin", 0) >= 0.15 and p.get("sim", 0) >= 0.3))
             if sure:
                 shots = faces.snapshots(job, p["feat"], adir, e["id"], n=3, log=log)
+        except LookupError:
+            pass
         except Exception as x:
             log(f"Asset Bible: {e['name']}: source stills failed ({str(x)[:80]})")
         if shots:
