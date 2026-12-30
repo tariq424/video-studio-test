@@ -94,3 +94,29 @@ def test_the_canary_fails_without_a_verified_drop_profile(tmp_path):
     (tmp_path / "log.txt").write_text("[01:00:00] YouTube drop profile: OK: Local State good\n[01:10:00] Finished.\n", encoding="utf-8")
     ok, checks, _ = canary.judge(tmp_path, {"status": "finished", "stage": "done", "canary": True})
     assert next(c for c in checks if c[0] == "drop profile verified before the job")[1] is True
+
+
+def test_a_cookie_store_locked_by_a_running_drop_uses_the_last_verified_sign_in(tmp_path, monkeypatch):
+    """Canary 20261230_082859: the publisher's Chrome was dropping the smoke video and held Cookies open, so the copy hit
+    PermissionError and the pre-job check called a healthy profile a PROBLEM. A locked store means Chrome has the profile
+    open; the last sign-in read (under 24 h old) stands in; with no recent read it stays a problem."""
+    cfg, prof = _profile(tmp_path)
+    monkeypatch.setattr(drop_profile, "publisher_up", lambda cfg, timeout=10: True)
+    real_copy = drop_profile.shutil.copy2
+
+    def locked(src, dst, *a, **k):
+        if Path(src).name == "Cookies": raise PermissionError(32, "in use by another process")
+        return real_copy(src, dst, *a, **k)
+    monkeypatch.setattr(drop_profile.shutil, "copy2", locked)
+    ok, detail, _ = drop_profile.check(cfg)
+    assert not ok and "unreadable" in detail, "no earlier sign-in read: still a problem"
+    monkeypatch.setattr(drop_profile.shutil, "copy2", real_copy)
+    assert drop_profile.check(cfg)[0]                                    # a readable store records the sign-in
+    monkeypatch.setattr(drop_profile.shutil, "copy2", locked)
+    ok, detail, _ = drop_profile.check(cfg)
+    assert ok, detail
+    assert "in use" in detail and "signed in" in detail
+    stamp = drop_profile.signin_stamp_path(prof)
+    data = json.loads(stamp.read_text(encoding="utf-8")); data["when"] -= 25 * 3600
+    stamp.write_text(json.dumps(data), encoding="utf-8")
+    assert not drop_profile.check(cfg)[0], "a sign-in read over 24 h old does not stand in"

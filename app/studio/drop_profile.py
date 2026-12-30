@@ -57,6 +57,13 @@ def repair_local_state(prof):
     return cands[0]
 
 
+def signin_stamp_path(prof):
+    prof = Path(prof); return prof.parent / f"{prof.name}.signin.json"
+
+
+STAMP_MAX_AGE = 24 * 3600
+
+
 def signed_in(prof, now=None):
     """-> (ok, detail): an unexpired Google / YouTube sign-in cookie exists (read from a copy; values never read)."""
     db = next((p for p in (Path(prof) / "Default" / "Network" / "Cookies", Path(prof) / "Default" / "Cookies") if p.is_file()), None)
@@ -70,11 +77,24 @@ def signed_in(prof, now=None):
             rows = con.execute("SELECT name, expires_utc FROM cookies WHERE (host_key LIKE ? OR host_key LIKE ?) AND name IN ("
                                + marks + ")", ("%google.com", "%youtube.com", *SIGN_IN)).fetchall()
         finally: con.close()
+    except PermissionError:
+        # Canary 20261230_082859: the publisher's Chrome (mid-drop) holds Cookies open. The profile is in use, so the last
+        # sign-in read stands in while it is under 24 h old.
+        try:
+            st = json.loads(signin_stamp_path(prof).read_text(encoding="utf-8"))
+            age = (now or time.time()) - float(st["when"])
+            if 0 <= age < STAMP_MAX_AGE:
+                return True, f"cookie store in use by the publisher; signed in at the last read {int(age // 60)} min ago"
+        except (OSError, ValueError, KeyError, TypeError): pass
+        return False, "cookie store unreadable (PermissionError: in use, and no sign-in read in the last 24 h)"
     except Exception as e:
         return False, f"cookie store unreadable ({type(e).__name__})"
     finally: shutil.rmtree(tmp, ignore_errors=True)
     now_ch = ((now or time.time()) + 11644473600) * 1e6          # Chrome time: microseconds since 1601
     live = sorted({n for n, exp in rows if not exp or exp > now_ch})
+    if live:
+        try: signin_stamp_path(prof).write_text(json.dumps({"when": now or time.time(), "cookies": len(live)}), encoding="utf-8")
+        except OSError: pass
     return (bool(live), f"signed in ({len(live)} sign-in cookie(s))" if live else "signed out (no live sign-in cookie)")
 
 
