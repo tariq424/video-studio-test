@@ -197,6 +197,52 @@ def _entry(job, kind, bid, shot, vo, queries, fallback, person=""):
     return e
 
 
+# Koda 2026-12-29: besides stock, a request may WANT a licence-free image, a finished animated still (MP4, eased zoom / pan,
+# no overlay) or a drawn scene (charts, counters, diagrams, 1080p). Same exchange, same cap; one request per beat, only for a
+# beat whose own ladder came up short. The pipeline asks for media; who makes it stays behind the curtain (addendum 12-19).
+KIND_WEAK = {"stylized"}   # a weak lock the stock ask never covered (FAILED beats are asked too)
+KIND_LONG_S = 8.0          # a made beat this long gets a moving still, not a picture held still
+
+
+def _figures(vo):
+    try:
+        from . import atlas_beats
+        return bool(atlas_beats.kind(vo))
+    except Exception:
+        return False
+
+
+def _beat_secs(job, kind, bid, vo):
+    if kind == "short":
+        try:
+            return float(json.loads((Path(job) / "short" / "timings.json").read_text(encoding="utf-8"))[bid]["dur"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return max(4.0, len(str(vo or "").split()) / 2.5)
+
+
+def _kind_entry(job, kind, bid, shot, vo, fallback, use=None):
+    """ONE request for finished media of a wanted kind. -> entry or None."""
+    if not (shot or vo): return None
+    job = Path(job); short = kind == "short"
+    secs = _beat_secs(job, kind, bid, vo)
+    want = "drawn_scene" if (_figures(vo) or use == "animate") else ("animated_still" if secs >= KIND_LONG_S else "image")
+    pic = _tidy(STYLE.sub("", shot or ""))[:300]; line = " ".join(str(vo or "").split())[:400]
+    frame = "9:16" if short else "16:9"; media = "image" if want == "image" else "video"
+    what = {"image": f"ONE licence-free {frame} still (a photo or picture) of: {pic or line[:200]}",
+            "animated_still": f"ONE finished {frame} animated still ({secs:.0f} s, eased zoom / pan, no overlay) of: {pic or line[:200]}",
+            "drawn_scene": f"ONE {frame} drawn scene ({secs:.0f} s, 1080p: a chart, counter or diagram) that shows exactly what this "
+                           f"line says, its figures and nothing more"}[want]
+    return {"request_id": _rid(job, kind, bid) + "_kind", "beat": bid, "kind": "short" if short else "explainer",
+            "want": want, "media": media, "subject": pic or line[:200], "query": compact(pic or line), "shot": pic,
+            "context": line, "duration": round(secs, 1), "frame": frame, "orient": "portrait" if short else "landscape",
+            "min_height": MIN_H, "licence": LICENCE, "made_ok": want == "drawn_scene", "people_allowed": False,
+            "provenance": PROVENANCE_ASK, "fallback_used": str(fallback or "none"),
+            "ask": (f"For this line: \"{line[:300]}\" - deliver {what}. No captions burned in (a drawn scene shows only its own "
+                    f"figures and labels). A named real person is never drawn or stood in for."),
+            "target_path": str(job / "assets" / f"{'short_' if short else ''}{bid}_kind{'.jpg' if media == 'image' else '.mp4'}")}
+
+
 def _filled_in_plan(job):
     """Beats our own plan-stage stock search already filled (the Short's stock picks, the explainer's prefetch 'found'):
     Muse is only asked for what that search could not find. -> {(kind, beat id)}"""
@@ -375,15 +421,22 @@ def note(job, kind, bid, rung, log=print, cfg=None, stop=None):
             led = _read(job); e = led["requests"].get(rid)
             if e and not e.get("closed") and r in REAL:
                 e["closed"] = {"status": "filled_in_build", "rung": rung, "at": time.time()}; _write(job, led)
-            if r not in FAILED or e:
+            kinds = bool(cfg.get("koda_kinds_on", True))
+            if (r not in FAILED and not (kinds and r in KIND_WEAK)) or e or led["requests"].get(rid + "_kind"):
                 return False
         finally:
             _lock.release()
         from . import media_plan
-        if media_plan.planned_use(job, kind, bid) == "animate": return False
+        use = media_plan.planned_use(job, kind, bid)
         shot, vo, queries = _beat_info(job, kind, bid)
-        entry = _entry(job, kind, bid, shot, vo, queries, rung)
+        if kinds and (use in ("animate", "ai") or _figures(vo)):   # Koda 12-29: a drawn scene / image / animated still
+            entry = _kind_entry(job, kind, bid, shot, vo, rung, use)
+        elif use == "animate" or r not in FAILED:
+            return False
+        else:
+            entry = _entry(job, kind, bid, shot, vo, queries, rung)
         if not entry: return False
+        rid = entry["request_id"]
         if not _wait_lock(_lock, NOTE_LOCK_WAIT, stop):
             log(f"  stock exchange: {bid} note deferred (ledger busy; not waiting on Muse git)")
             _queue_deferred(job, kind, bid, rung, log)
@@ -395,7 +448,8 @@ def note(job, kind, bid, rung, log=print, cfg=None, stop=None):
             led["requests"][rid] = entry; _write(job, led)
         finally:
             _lock.release()
-        log(f"  {bid}: the local picture failed ({rung}) - asked of Muse in the job's late batch ('{entry['query']}')")
+        log(f"  {bid}: the local picture failed ({rung}) - asked of Muse in the job's late batch "
+            f"({entry.get('want', 'video')}: '{entry['query']}')")
         return True
     except Exception as e:
         log(f"  stock request for {bid} not noted ({type(e).__name__}: {str(e)[:100]})")
@@ -681,14 +735,14 @@ def verify(entry, res):
     if res.get("bytes") and p.stat().st_size != int(res["bytes"]): return False, "byte count differs"
     if res.get("sha256") and _sha256(p) != str(res["sha256"]).lower(): return False, "sha256 differs"
     try:
-        if entry.get("generate"):
+        if entry.get("generate") or entry.get("media") == "image":
             from PIL import Image
             with Image.open(p) as im: im.verify()
         else:
             from . import media
             if not media.ok(p): return False, "the clip does not decode"
     except Exception as x:
-        if entry.get("generate"): return False, f"the picture does not decode ({str(x)[:60]})"
+        if entry.get("generate") or entry.get("media") == "image": return False, f"the picture does not decode ({str(x)[:60]})"
     # harness rule 5 (12-22): stock is an abstract rung - her delivered clip is not re-judged (the old "no face on screen"
     # check is gone); only integrity (target path, bytes, sha256, decodes) and the licence are checked
     return True, "verified"
@@ -710,9 +764,18 @@ def _shows_face(p, at=(0.2, 0.5, 0.8)):
         return True
 
 
-def _tag(res):
+def _tag(res, entry=None):
+    """The on-screen label: a drawn scene is ILLUSTRATIVE, made media GENERATED, found media STOCK · <site>."""
+    if (entry or {}).get("want") == "drawn_scene": return "ILLUSTRATIVE"
+    if str(res.get("licence") or "").strip().lower() == "generated": return "GENERATED"
     src = str(res.get("source") or "").strip().title() or "Stock"
     return f"STOCK · {src}"[:40]
+
+
+def _source_for(cfg, job, k, entry, secs, log, licence=""):
+    """What goes to the splice: a delivered still as it is (supply fits a picture itself), a clip through _fit."""
+    if entry.get("media") == "image": return Path(entry["target_path"])
+    return _fit(cfg, job, k, entry, secs, log, licence)
 
 
 def _framed(src, out, W, H, keep):
@@ -773,9 +836,9 @@ def apply_job(cfg, job, items, log=print):
         ws = edit.workspace(job, ek); batch = []
         for entry, res in items:
             rv = edit.open_beat(job, entry["beat"], cfg, log)
-            src = _fit(cfg, job, k, entry, (((rv or {}).get("beats") or {}).get(entry["beat"]) or {}).get("secs"), log,
-                       res.get("licence"))
-            batch.append((entry["beat"], [review.supply(ws, entry["beat"], str(src), _tag(res), cfg, log)], "auto"))
+            src = _source_for(cfg, job, k, entry, (((rv or {}).get("beats") or {}).get(entry["beat"]) or {}).get("secs"), log,
+                              res.get("licence"))
+            batch.append((entry["beat"], [review.supply(ws, entry["beat"], str(src), _tag(res, entry), cfg, log)], "auto"))
         with gpu_lock.holder(desc=f"stock-exchange:{job.name}:{len(batch)} beat(s)"):
             edit.apply_batch(job, batch, cfg, log)
     finally:
