@@ -106,9 +106,10 @@ def request_signin(cfg, why=""):
     script = ROOT / "scripts" / "flow_signin.py"
     if not script.is_file(): return False
     import sys
-    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    from studio import winhide   # its Chrome sign-in window shows; the helper's own console never does
+    flags = winhide.flags()
     try:
-        subprocess.Popen([sys.executable, str(script)], cwd=str(ROOT), creationflags=flags,
+        subprocess.Popen([winhide.hidden_python(), str(script)], cwd=str(ROOT), creationflags=flags,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     except OSError as e:
         log(f"Flow sign-in window not opened ({e})"); return False

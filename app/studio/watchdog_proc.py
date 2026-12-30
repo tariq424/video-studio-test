@@ -39,10 +39,10 @@ def ensure(root, log=print):
         except Exception:
             pass
         log(f"Job watchdog pid {old.pid if hasattr(old, 'pid') else '?'} was older than its code: replaced")
-    flags = 0
-    if os.name == "nt": flags = subprocess.CREATE_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+    from studio import winhide   # 2026-12-30: DETACHED_PROCESS on the venv launcher popped a console window
+    flags = winhide.flags()
     out = open(root / "job_watchdog.log", "a", encoding="utf-8")
-    p = subprocess.Popen([sys.executable, str(root / "scripts" / "job_watchdog.py")], cwd=str(root), stdout=out, stderr=out,
+    p = subprocess.Popen([winhide.hidden_python(), str(root / "scripts" / "job_watchdog.py")], cwd=str(root), stdout=out, stderr=out,
                          stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True)
     log(f"Job watchdog started (pid {p.pid}, polls every 60 s; log job_watchdog.log)")
     return True
