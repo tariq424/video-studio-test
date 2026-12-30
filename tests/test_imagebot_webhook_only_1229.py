@@ -157,3 +157,48 @@ def test_report_counts(tmp_path):
     imagebot_hook.note_used(job, "stills", "s0")
     c = imagebot_hook.report(cfg, job, log.append)
     assert c["stills"] == {"requested": 2, "landed": 1, "used": 1} and "2 requested, 1 landed, 1 used" in log[0]
+
+
+def _requested(job, *bids):
+    st = imagebot_hook.load(job); st["clips"] = list(bids); imagebot_hook._save(job, st)
+
+
+def test_short_walk_tries_the_clip_right_after_source_before_flow_and_stills(tmp_path):
+    # smoke 20261229_185125: the clip went in after "archive", which sits after flow_batch - b5's Flow still fired first
+    cfg, job = _cfg(tmp_path), tmp_path / "j"
+    _requested(job, "b5")   # asked for, not landed yet: the walk still tries it (the beat checks on arrival)
+    names = ["source", "flow_batch", "archive", "asset_bible", "imagebot", "stock", "animated_still", "card"]
+    got = director._place_clip(list(names), cfg, job, "b5")
+    assert got.index("imagebot_clip") == got.index("source") + 1
+    assert got.index("imagebot_clip") < got.index("flow_batch") < got.index("imagebot")
+    assert director._place_clip(list(names), cfg, job, "b9") == names   # no clip asked for this beat
+
+
+def test_late_clip_replaces_stills_and_camera_move_stills_not_real_motion(tmp_path, monkeypatch):
+    # smoke 20261229_185125: 3 clips landed, 0 used - the late pass skipped the imagebot still and type "video" camera moves
+    cfg, job = _cfg(tmp_path), tmp_path / "j"
+    work = job / "short" / "director"
+    d = imagebot_hook.folder(cfg, job); d.mkdir(parents=True)
+    old = time.time() - 10
+    bids = ["b0", "b1", "b2", "b3", "b4"]
+    for b in bids:
+        (d / f"{b}_clip.mp4").write_bytes(b"x" * 30000); os.utime(d / f"{b}_clip.mp4", (old, old))
+    output = {"b0": [{"type": "image", "src": "x.jpg", "rung": "imagebot"}],
+              "b1": [{"type": "video", "src": "x.mp4", "rung": "animated_still"}],
+              "b2": [{"type": "video", "src": "x.mp4", "rung": "flow_batch"}],    # a Flow Veo clip: real motion
+              "b3": [{"type": "video", "src": "x.mp4", "rung": "imagebot_clip"}],  # already the clip
+              "b4": [{"type": "image", "src": "x.jpg", "rung": "flow_batch"}]}   # a Flow still
+    ctxs = {}
+    for b in bids:
+        (work / b).mkdir(parents=True)
+        ctxs[b] = {"visual": {"id": "director_" + b}, "work": work / b}
+    def clip(cfg_, job_, bid, ctx, log):
+        m = Path(job_) / "motion"; m.mkdir(exist_ok=True); (m / f"director_{bid}.mp4").write_bytes(b"v" * 30000)
+        return "fired", "ImageBot clip", None
+    monkeypatch.setattr(director, "_short_clip", clip)
+    monkeypatch.setattr(director.media, "dur", lambda p: 6.0)
+    chains = {b: {"uses": [output[b][0]["rung"]]} for b in bids}
+    n = director.short_late_clips(job, cfg, output, chains, ctxs, lambda *_: None)
+    assert n == 3
+    assert {b for b in bids if output[b][0]["rung"] == "imagebot_clip" and output[b][0].get("upgraded_from")} == {"b0", "b1", "b4"}
+    assert output["b2"][0]["rung"] == "flow_batch" and chains["b0"]["uses"] == ["imagebot_clip"]

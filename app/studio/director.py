@@ -521,6 +521,26 @@ def rung_walk_fire(ctx, clip):
     return rung_walk._fire_picture(ctx, "imagebot", clip, None, "ImageBot clip (webhook)")
 
 
+# rungs whose result already moves for real (or is the source / stock): a late ImageBot clip never replaces them
+REAL_MOTION = ("source", "snapshot", "stock", "archive", "imagebot_clip", "grok", "flow_veo", "video", "wangp", "meta_chain",
+               "unreal", "threejs", "stage", "blender", "custom_code", "physics_react")
+
+
+def _place_clip(names, cfg, job, bid):
+    """owner 12-29: a beat that has a webhook clip asked for (landed or not) tries it right after source evidence - before
+    the Flow still, the Asset Bible, the ImageBot still and every other still. Clips are only asked for beats with no stock,
+    archive or source, so nothing real is pushed aside. The rung itself checks on arrival."""
+    from . import imagebot_hook, imagebot_rung
+    try:
+        asked = bid in imagebot_hook.load(job)["clips"] or imagebot_rung.batch_clip(cfg, job, bid)
+    except Exception:
+        asked = False
+    if not asked or "imagebot_clip" in names: return names
+    names = list(names)
+    names.insert(names.index("source") + 1 if "source" in names else 0, "imagebot_clip")
+    return names
+
+
 def short_late_clips(job, cfg, output, chains, ctxs, log):
     """owner 12-29: once before the asset manifest closes, a clip that landed after its Short beat was walked replaces the beat's
     still or camera-move still when it passes QC (source evidence, stock and clips keep what they have). -> beats replaced."""
@@ -529,8 +549,8 @@ def short_late_clips(job, cfg, output, chains, ctxs, log):
     for bid, items in list(output.items()):
         it = (items or [{}])[0]
         if bid not in ctxs or not imagebot_rung.batch_clip(cfg, job, bid): continue
-        if str(it.get("tag") or "").startswith("SOURCE") or it.get("rung") in ("source", "imagebot", "grok", "flow_veo"): continue
-        if not (it.get("type") in ("image", "graphic") or it.get("rung") in ("animated_still", "pattern")): continue
+        if str(it.get("tag") or "").startswith("SOURCE") or it.get("rung") in REAL_MOTION: continue
+        if it.get("rung") == "flow_batch" and it.get("type") == "video": continue   # a Flow Veo clip is real motion
         ctx = ctxs[bid]
         st, why, _ = _short_clip(cfg, job, bid, ctx, log)
         if st != "fired":
@@ -538,9 +558,9 @@ def short_late_clips(job, cfg, output, chains, ctxs, log):
         src = Path(job) / "motion" / f"{ctx['visual']['id']}.mp4"
         dest = Path(ctx["work"]) / src.name; shutil.copy2(src, dest)
         rel = str(dest.relative_to(sd)).replace("\\", "/")
-        output[bid] = [{"type": "video", "src": rel, "rung": "imagebot", "tag": "GENERATED · IMAGEBOT",
+        output[bid] = [{"type": "video", "src": rel, "rung": "imagebot_clip", "tag": "GENERATED · IMAGEBOT",
                         "secs": media.dur(dest), "rate": 1.0, "freeze": True, "upgraded_from": it.get("rung")}]
-        if bid in chains: chains[bid]["uses"] = ["imagebot"]
+        if bid in chains: chains[bid]["uses"] = ["imagebot_clip"]
         log(f"  {bid}: upgraded {it.get('rung')} -> ImageBot clip (landed after the walk)"); n += 1
     return n
 
@@ -769,10 +789,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         if bid in flow_missed_now(): names = js_after_flow(names)
         names = short_flow_order(names, job, bid, flow_pics, cfg)
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
-        from . import imagebot_rung
-        if imagebot_rung.batch_clip(cfg, job, bid):   # owner 12-29: after source evidence / stock / archive, before every still
-            heads = [k for k, n in enumerate(names) if n in ("source", "stock", "archive")]
-            names.insert(max(heads) + 1 if heads else 0, "imagebot_clip")
+        names = _place_clip(names, cfg, job, bid)
         ctxs[bid] = ctx
         gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,
