@@ -11,6 +11,7 @@ The job goes through the real queue, GPU lock, voice, assembly and the Unlisted 
   - no mostly-black frame anywhere in the MP4 (one frame a second)
   - the forced beat (v.canary_rung) locked on that rung (custom_code), proving the new rung ran end to end
   - the job log ends on an explicit finish, and the log carries the CANARY trim line
+  - the YouTube drop profile was verified before the job ("YouTube drop profile: OK", harness rule 9)
 The record goes to canary_runs/<branch head sha>.json with the last 200 log lines (canary_runs/<sha>.log); the main guard
 (scripts/main_guard.py) lets main move only to a commit with a passed record. Exit 0 = pass, 1 = fail."""
 import argparse
@@ -86,6 +87,10 @@ def judge(job_dir, state, log=print):
         add(f"beat {bid} locked on {rung}", got == rung, f"locked on {got}: {str((cst.get(bid) or {}).get('why') or '')[:160]}")
     lines = (job_dir / "log.txt").read_text(encoding="utf-8", errors="replace").splitlines() if (job_dir / "log.txt").is_file() else []
     add("log has the CANARY trim line", any("CANARY: plan cut" in ln for ln in lines), "")
+    # Harness rule 9 (owner 12-30): the YouTube drop profile was verified (and repaired if needed) before the job
+    prof = [ln for ln in lines if "YouTube drop profile" in ln]
+    add("drop profile verified before the job", any("YouTube drop profile: OK" in ln for ln in prof),
+        (prof[0].split("] ", 1)[-1][:200] if prof else "no drop profile line in the log"))
     add("log ends on an explicit finish", any(ln.split("] ", 1)[-1].startswith("Finished.") for ln in lines[-60:]), lines[-1][:160] if lines else "")
     return all(ok for _, ok, _ in checks), checks, lines[-200:]
 

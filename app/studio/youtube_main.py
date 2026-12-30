@@ -278,6 +278,11 @@ def process(cfg, job_dir, log=None):
         return True   # refused twice for the same content: no spin (Grok 12-16); a rebuilt description or render tries again
     if drops and drops[-1].get("sig") == sig and not _gone(cfg, channel, job, drops[-1], say):
         return _relink(cfg, job_dir, job, channel, drops[-1], say)   # on the channel; its Short's Related link may still be missing
+    try:   # Harness rule 9 (12-30): a "Local State" lost mid-save is restored before every try, not only before a job
+        from . import drop_profile
+        fixed = drop_profile._live_ok(cfg) and drop_profile.repair_local_state(drop_profile.profile_dir(cfg))
+        if fixed: say(f"YouTube drop profile: Local State restored from {fixed.name}")
+    except Exception: pass
     try:
         published = _http(cfg, "/api/published")
         on_channel = _http(cfg, "/api/drops?" + urllib.parse.urlencode({"channel": channel, "job": job}))

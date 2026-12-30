@@ -1330,6 +1330,10 @@ class Studio:
             off = precheck.skips(bad)
             if off:
                 cfg = dict(cfg, **off)
+            try:   # Harness rule 9 (owner 12-30): the YouTube drop profile exists and works before every job (repaired here)
+                from . import drop_profile
+                drop_profile.preflight(cfg, log)
+            except Exception as e: log(f"YouTube drop profile check skipped ({str(e)[:100]})")
         if s.get("url") and not side:   # owner 2026-12-03: the whole YouTube source, fetched once in the background for local clips
             from . import source_visuals
             source_visuals.start_full_download(j.dir, s["url"], log, cfg)
