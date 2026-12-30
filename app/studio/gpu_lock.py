@@ -29,6 +29,15 @@ _YIELD = contextvars.ContextVar("gpu_yield", default=None)
 _GAVE = contextvars.ContextVar("gpu_gave_up", default=None)   # a list a beat watches: who gave up on the busy GPU
 
 
+TIMING_HOOK = None   # 2026-12-30 (Dot's spec B): fn(kind, desc, seconds) - the waterfall's GPU wait / hold; set per job by the pipeline
+
+
+def _timing(kind, desc, secs):
+    if TIMING_HOOK is not None and secs >= 1:
+        try: TIMING_HOOK(kind, desc, round(secs, 1))
+        except Exception: pass
+
+
 def watch_give_ups():
     """A fresh list (shared with this context's rung threads) that records every GPU-light give-up from now on."""
     box = []; _GAVE.set(box); return box
@@ -277,6 +286,7 @@ def acquire(desc="gpu", timeout=None, poll=0.5, on_wait=None, prio=None, owner=N
                 try: clear_want(owner)
                 except Exception: pass
         _fh, _owner, _depth, _desc, _since = fh, threading.get_ident(), 1, desc, time.time()
+        _timing("gpu_wait", desc, _since - t0)
         _write_meta({"pid": os.getpid(), "desc": desc, "t": _since, **({"prio": int(prio)} if prio is not None else {})})
         return True
     except Exception:
@@ -290,6 +300,7 @@ def release():
     _depth -= 1
     if _depth <= 0:
         fh = _fh
+        _timing("gpu_hold", _desc, time.time() - _since)
         _fh, _owner, _depth, _desc, _since = None, None, 0, "", 0.0
         try:
             _write_meta({})

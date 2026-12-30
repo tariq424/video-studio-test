@@ -542,7 +542,10 @@ class Job:
     def save(self, **kw):
         with _state_lock(self.dir):
             s = self.state; s.update(kw); s["updated"] = time.time()
-            if kw.get("status") == "finished": s["finished_at"] = s["updated"]   # the job list shows how long it took (owner, 2026-11-25)
+            if kw.get("status") == "finished":
+                s["finished_at"] = s["updated"]   # the job list shows how long it took (owner, 2026-11-25)
+                if s.get("error") and "error" not in kw:   # 12-30 (job 20261230_031429): a false watchdog flip left its error on a finished job
+                    s.setdefault("error_history", []).append({"error": s["error"], "cleared_at": s["updated"]}); s["error"] = ""
             p = self.dir / "state.json"; tmp = p.with_name(f"state.{threading.get_ident()}.tmp")
             tmp.write_text(json.dumps(s, indent=1), encoding="utf-8")
             for i in range(20):   # atomic swap (Windows refuses while a reader has the file open: retry)
@@ -1308,6 +1311,9 @@ class Studio:
         par = _PAR.get(jid) or {"thread": None, "err": []}
         gpu_held = False
         gpu_lock.set_yield(None)
+        if not side:   # Dot's spec B (2026-12-30): GPU wait and hold go to build/timing.jsonl for the waterfall
+            from . import timing
+            gpu_lock.TIMING_HOOK = timing.hook_for(j.dir)
 
         def release_gpu():
             nonlocal gpu_held
@@ -1842,6 +1848,13 @@ class Studio:
         except Exception as e: log(f"Stock Finder counts not reported ({str(e)[:100]})")
         j.save(status="finished", stage="done", prog={"out": "post", "stage": "done", "n": 0, "of": 0, "where": "done"})
         log("Finished." + (f" Post-assembly notes: {'; '.join(_left)}" if _left else ""))
+        try:   # Dot's spec B (2026-12-30): every finished job keeps its waterfall (output/waterfall.json)
+            from . import waterfall
+            _wf = waterfall.write(j.dir); _rt = _wf.get("rung_totals") or {}
+            log(f"Waterfall: {_wf['wall_s'] / 60:.1f} min wall; rung tries fired {_rt.get('fired', 0) / 60:.1f} / hand-off "
+                f"{_rt.get('handoff', 0) / 60:.1f} / timeout {_rt.get('timeout', 0) / 60:.1f} / failed {_rt.get('failed', 0) / 60:.1f} min; "
+                f"GPU wait {(_wf.get('gpu') or {}).get('gpu_wait', 0) / 60:.1f} min (output/waterfall.json)")
+        except Exception as e: log(f"Waterfall not written ({str(e)[:100]})")
         _backup(j, log)
         if j.state.get("trace"):
             debug.trace(j.dir, {"ev": "finished"}); p = debug.render_md(j.dir)
