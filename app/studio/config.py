@@ -174,6 +174,10 @@ DEFAULTS = {
     "conveyor_bible": True,            # recurring people / places / objects as reference sheets first (one Flow message)
     "conveyor_bible_max": None,
     "conveyor_makers_secs": 300,       # the shared picture ladder (Grok, Bing, ChatGPT, Unreal, Cloudflare ...) as one conveyor rung
+    "conveyor_stockfinder_secs": 330,   # Stock Finder: up to 300 s a call (its contract) + the frame check
+    "stockfinder_on": True,            # owner 2026-12-30: licensed open media for beats stock left empty (F:\\scripts\\stockfinder.pyz)
+    "stockfinder_max_calls": 8,        # searches per job (~2 min each); one per beat, never retried
+    "stockfinder_path": r"F:\scripts\stockfinder.pyz",
     "conveyor_seed_scene_share": 0.67, # share of single pictures rendered as a Three.js seed scene (the rest: a rigid camera move)
     "conveyor_gallery_max": None,      # beats a video that get a 3D scene-library template (carousel / curved wall / screen grid)
     "conveyor_pool_wait_secs": 300,

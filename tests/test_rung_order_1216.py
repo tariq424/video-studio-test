@@ -30,7 +30,8 @@ def test_count_caps_are_off_by_default_and_koda_generation_keeps_twelve():
 
 def test_made_chain_order():
     # owner 12-26: fastest first - fast makers, then STAGE and code-drawn, then the slow makers, then Flow
-    assert conveyor.CHAINS["made"] == ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage",
+    # owner 12-30: Stock Finder right after stock, for the beats stock left empty
+    assert conveyor.CHAINS["made"] == ["source", "stock", "stockfinder", "animated_still", "gallery", "makers", "animated_still_late", "stage",
                                      "custom_code", "makers_late", "flow", "stylized"]
     assert conveyor.CHAINS["specific"][:2] == ["source", "koda"]
     assert conveyor.MAKERS_ORDER == ("imagebot", "ai_image")   # owner 12-26: the fast makers (Cloudflare via ai_image, 15 s)

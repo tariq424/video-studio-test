@@ -102,7 +102,7 @@ def test_no_rung_passes_gives_the_card(tmp_path, monkeypatch):
 
 def test_gallery_rung_only_for_gallery_beats():
     assert "gallery" not in conveyor.chain({}, {})
-    assert conveyor.chain({}, {"gallery": ["a", "b", "c"]})[:4] == ["source", "stock", "animated_still", "gallery"]
+    assert conveyor.chain({}, {"gallery": ["a", "b", "c"]})[:5] == ["source", "stock", "stockfinder", "animated_still", "gallery"]
 
 
 def test_broll_is_a_file_check(tmp_path):

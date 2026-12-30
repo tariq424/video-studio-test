@@ -521,8 +521,40 @@ def rung_walk_fire(ctx, clip):
     return rung_walk._fire_picture(ctx, "imagebot", clip, None, "ImageBot clip (webhook)")
 
 
+def _place_stockfinder(names, cfg):
+    """owner 12-30: Stock Finder right after the beat's stock / archive rungs (only reached when they came up empty)."""
+    if not cfg.get("stockfinder_on", True) or "stockfinder" in names: return names
+    names = list(names)
+    heads = [k for k, n in enumerate(names) if n in ("stock", "archive", "source")]
+    names.insert(max(heads) + 1 if heads else 0, "stockfinder")
+    return names
+
+
+def _short_stockfinder(cfg, job, sd, section, bid, vo, ctx, selected, log):
+    """The Short's Stock Finder rung: one search, a frame check, the clip used whole with its credit. -> walk result."""
+    from . import stockfinder, conveyor
+    prompt = stockfinder.prompt_of(section.get("subject") or next((q for q in (section.get("queries") or []) if isinstance(q, str)), ""),
+                                   section.get("still_prompt") or section.get("template_prompt"), vo)
+    src, asset = stockfinder.find(cfg, job, bid, prompt, Path(job) / "short" / "stockfinder", log)
+    if not src: return "skipped" if "off" in str(asset) or "used its" in str(asset) else "failed", asset, None
+    frame = Path(job) / "short" / "stockfinder" / f"{bid}_f1.jpg"
+    try:
+        media.ff("-ss", max(0.0, min(2.0, (media.dur(src) or 2.0) / 2)), "-i", src, "-frames:v", 1, frame, timeout=60)
+    except Exception as e:
+        return "failed", f"Stock Finder clip has no readable frame ({str(e)[:80]})", None
+    ok, why = conveyor.check(cfg, frame, vo, prompt, time.time() + 90, True, log, need=int(cfg.get("made_real_media_need", 2)), meta={})
+    if not ok: return "failed", f"Stock Finder clip rejected: {why}", None
+    dest = Path(ctx["work"]) / f"stockfinder_{bid}.mp4"; shutil.copy2(src, dest)
+    cr = stockfinder.credit(asset)
+    selected["item"] = {"type": "video", "src": str(dest.relative_to(sd)).replace("\\", "/"), "rung": "stockfinder",
+                        "tag": "ARCHIVE · " + str(asset.get("license_label") or "open licence")[:40], "side_credit": cr,
+                        "secs": media.dur(dest), "rate": 1.0, "freeze": True}
+    stockfinder.note_used(job, bid)
+    return "fired", f"Stock Finder clip ({asset.get('license_label') or '?'}; {str(asset.get('title') or '')[:60]})", selected["item"]
+
+
 # rungs whose result already moves for real (or is the source / stock): a late ImageBot clip never replaces them
-REAL_MOTION = ("source", "snapshot", "stock", "archive", "imagebot_clip", "grok", "flow_veo", "video", "wangp", "meta_chain",
+REAL_MOTION = ("source", "snapshot", "stock", "archive", "stockfinder", "imagebot_clip", "grok", "flow_veo", "video", "wangp", "meta_chain",
                "unreal", "threejs", "stage", "blender", "custom_code", "physics_react")
 
 
@@ -711,6 +743,8 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
             selected["stock"] = got
             return "fired", f"{len(got)} checked {'archive' if archive else 'stock'} clip(s), searched on demand", None
         def attempt(name):
+            if name == "stockfinder":   # owner 12-30: licensed open media for a beat stock left empty
+                return _short_stockfinder(cfg, job, sd, section, bid, vo, ctx, selected, log)
             if name == "imagebot_clip":   # owner 12-29: a landed webhook clip beats any still or camera-move still
                 return _short_clip(cfg, job, bid, ctx, log)
             if name == "snapshot":   # the beat's backup, made before the walk
@@ -790,6 +824,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         names = short_flow_order(names, job, bid, flow_pics, cfg)
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
         names = _place_clip(names, cfg, job, bid)
+        names = _place_stockfinder(names, cfg)
         ctxs[bid] = ctx
         gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,

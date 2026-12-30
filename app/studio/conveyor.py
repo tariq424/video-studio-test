@@ -54,9 +54,9 @@ CHAIN = ["source", "koda", "gallery", "flow", "stock", "cloud", "stock_similar"]
 # owner 2026-12-26 ("best rung order with fastest render in mind"; 14 jobs measured, s per landed asset): stock 21, landed
 # picture + camera move 6-16, Cloudflare (ai_image) 15, code-drawn 53, STAGE 60, ChatGPT ~200, Unreal 93 by hand. The fast
 # makers (a landed ImageBot picture/clip, Cloudflare) come first; the slow ones (makers_late) only after STAGE and code-drawn.
-CHAINS = {"made": ["source", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage", "custom_code",
+CHAINS = {"made": ["source", "stock", "stockfinder", "animated_still", "gallery", "makers", "animated_still_late", "stage", "custom_code",
                    "makers_late", "flow", "stylized"],
-          "specific": ["source", "koda", "stock", "animated_still", "gallery", "makers", "animated_still_late", "stage",
+          "specific": ["source", "koda", "stock", "stockfinder", "animated_still", "gallery", "makers", "animated_still_late", "stage",
                        "custom_code", "makers_late", "flow", "stylized"]}
 MAKERS_ORDER = ("imagebot", "ai_image")   # fast: a landed webhook picture, Cloudflare 15 s ("cloud" reads an empty provider list here)
 MAKERS_LATE_ORDER = ("chatgpt_chain", "grok", "meta_chain", "unreal")   # slow (ChatGPT ~200 s); after STAGE and code-drawn
@@ -70,7 +70,7 @@ PROV = {"source": "source", "koda": "stock_exchange", "gallery": "threejs", "flo
         "cloud": "cloud", "stock_similar": "stock", "card": "card", "animated_still": "animated_still",
         "animated_still_late": "animated_still"}
 
-REAL_ORIGIN = {"source", "koda", "stock", "stock_similar"}   # licensed / own real footage
+REAL_ORIGIN = {"source", "koda", "stock", "stock_similar", "stockfinder"}   # licensed / own real footage
 
 
 def origin_of(rung, why=""):
@@ -1274,6 +1274,32 @@ def _trace_provenance(job, bid, prov, log=lambda *_: None):
         log(f"  {bid}: provenance not written ({str(e)[:80]})")
 
 
+def _r_stockfinder(c):
+    """owner 2026-12-30: Stock Finder (licensed open media) for a beat stock left empty. Its clip is unreviewed, so it gets the
+    same frame check as real stock; its licence and creator stay with the beat and show on screen."""
+    from . import stockfinder
+    row = c.get("pool") or {}
+    prompt = stockfinder.prompt_of(row.get("subject") or (queries_of(row, c["shot"]) or [""])[0], c["shot"], c["vo"])
+    src, asset = stockfinder.find(c["cfg"], c["job"], c["bid"], prompt, _dir(c["job"], "stockfinder"), c["log"])
+    if not src: return None, asset
+    frame = _dir(c["job"], "stockfinder") / f"{c['bid']}_f1.jpg"
+    try:
+        media.ff("-ss", max(0.0, min(2.0, (media.dur(src) or 2.0) / 2)), "-i", src, "-frames:v", 1, frame, timeout=60)
+    except Exception as e:
+        return None, f"Stock Finder clip has no readable frame ({str(e)[:80]})"
+    ok, why = check(c["cfg"], frame, c["vo"], fit_shot(c), c["deadline"] - 20, True, c["log"], **_real_media(c))
+    if not ok: return None, f"Stock Finder clip rejected: {why}"
+    still = still_clip(c["cfg"], src)
+    if still: return None, f"Stock Finder clip: {still}"
+    _, how = adapt_clip(src, c["secs"], c["out"], c["log"])
+    c["credit"] = stockfinder.credit(asset); c["short_credit"] = c["credit"]
+    c["prov"] = {"provider": "stockfinder", "page": asset.get("source_url") or "", "author": asset.get("creator") or "",
+                 "licence": asset.get("license_label") or asset.get("license") or "unknown", "query": prompt,
+                 "licence_status": asset.get("license_status") or ""}
+    stockfinder.note_used(c["job"], c["bid"])
+    return c["out"], f"Stock Finder clip ({asset.get('license_label') or '?'}; {str(asset.get('title') or '')[:60]}): {how}"
+
+
 def _r_cloud(c):
     from . import cloudgen
     pic = c["tmp"] / "cloud.jpg"
@@ -1534,12 +1560,13 @@ def _r_custom_code(c):
     return c["out"], f"{why}: {how}"
 
 
-RUNGS = {"source": _r_source, "koda": _r_koda, "recon": _r_recon, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
+RUNGS = {"source": _r_source, "koda": _r_koda, "stockfinder": _r_stockfinder, "recon": _r_recon, "gallery": _r_gallery, "flow": _r_flow, "stock": _r_stock, "cloud": _r_cloud,
          "stock_similar": _r_stock_similar, "makers": _r_makers, "makers_late": _r_makers_late, "stage": _r_stage, "stylized": _r_stylized,
          "animated_still": _r_animated_still, "animated_still_late": _r_animated_still_late, "custom_code": _r_custom_code}
 NAMES.update(NAMES_MORE)
-PROV.update({"makers": "picture_walk", "makers_late": "picture_walk", "stage": "stage_atlas", "stylized": "stylized", "custom_code": "custom_code"})
-CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs"}   # rungs with their own cap (the shared ladder walks several makers)
+NAMES["stockfinder"] = "Stock Finder clip (licensed open media)"
+PROV.update({"stockfinder": "stockfinder", "makers": "picture_walk", "makers_late": "picture_walk", "stage": "stage_atlas", "stylized": "stylized", "custom_code": "custom_code"})
+CAPS = {"makers": "conveyor_makers_secs", "stylized": "conveyor_stylized_secs", "stockfinder": "conveyor_stockfinder_secs"}   # rungs with their own cap (the shared ladder walks several makers)
 
 
 def _timed(fn, c, cap, name="rung"):

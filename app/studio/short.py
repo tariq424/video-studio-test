@@ -1361,6 +1361,7 @@ def _icons(cfg, sd, bid, words, gfx, d, log, extra_busy=()):
 
 def _credit_source(job, c, bg):
     """owner 2026-11-30: a clip of someone else's video carries a small side credit while it plays."""
+    if c.get("side_credit"): bg["side_credit"] = c["side_credit"]   # 12-30: a Stock Finder clip's creator and licence
     if c.get("rung") == "source" or str(c.get("tag") or "").startswith("SOURCE"):
         from . import source_visuals
         cr = source_visuals.side_credit(job)

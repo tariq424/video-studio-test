@@ -1833,6 +1833,9 @@ class Studio:
             _ib = imagebot_hook.report(cfg, j.dir, log)
             if _ib.get("calls") or _ib.get("failed"): j.save(imagebot_webhook={k: _ib[k] for k in ("stills", "clips", "failed")})
         except Exception as e: log(f"ImageBot webhook counts not reported ({str(e)[:100]})")
+        try:
+            from . import stockfinder; stockfinder.report(j.dir, log)
+        except Exception as e: log(f"Stock Finder counts not reported ({str(e)[:100]})")
         j.save(status="finished", stage="done", prog={"out": "post", "stage": "done", "n": 0, "of": 0, "where": "done"})
         log("Finished." + (f" Post-assembly notes: {'; '.join(_left)}" if _left else ""))
         _backup(j, log)
