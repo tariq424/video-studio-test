@@ -114,6 +114,25 @@ def _card(bg, beat):
             "g": {"kind": "headline", "text": title[:90], "kicker": "VIDEO STUDIO", "sub": ""}}
 
 
+def prep_clips(data, public_dir, log=print, workers=6):
+    """2026-12-30 (quick job 20261229_231457): re-key / faststart every clip BEFORE the decode check measures it. Re-keyed
+    after the measure, the clip's new duration gave the next build of the same timeline other hold times, the plan stage's
+    pre-drawn card no longer matched its slice, and the video lost it. -> number of clips re-keyed."""
+    root = Path(public_dir).resolve()
+    srcs = sorted({bg["src"] for beat in data.get("beats") or [] for bg in beat.get("bgs") or []
+                   if bg.get("type") == "video" and bg.get("src")})
+    def one(src):
+        p = (root / src).resolve()
+        if not p.is_file() or not p.is_relative_to(root): return False
+        rk = _needs_rekey(p) and _rekey(p, lambda *_: None)
+        if not rk and _moov_at_end(p): _faststart(p, lambda *_: None)
+        return bool(rk)
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+        n = sum(1 for r in ex.map(one, srcs) if r)
+    if n: log(f"  asset gate *: [render-timeout] {n} clip(s) re-keyed (a keyframe every second) before the decode check")
+    return n
+
+
 def gate(data, public_dir, log=print, workers=6):
     """-> [(beat id, catalog id, what was done)]. Changes `data` and the staged public files in place."""
     from .render_media import still_of_clip, _still_bg

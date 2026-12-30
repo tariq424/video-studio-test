@@ -56,6 +56,9 @@ def sanitize_timeline(data, public_dir, log, stop=lambda: False):
     """
     root = Path(public_dir).resolve()
     checked = {}
+    try:   # 2026-12-30: clips re-keyed before they are measured, so two builds of one timeline are identical
+        from . import asset_gate; asset_gate.prep_clips(data, public_dir, log)
+    except Exception as e: log(f"  clip re-key skipped ({str(e)[:120]})")
     try:
         dec = json.loads((root / "video_decoder.json").read_text(encoding="utf-8"))
         # 2026-12-06: an older run's "every clip" switch ({"decoder": "browser"}) is no longer obeyed - it put the whole AI
