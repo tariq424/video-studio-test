@@ -91,6 +91,26 @@ def shots(tl, plan_vo=None):
     return out
 
 
+OOM_WAIT_S = 20   # 2026-12-30: a full paging file is usually brief (a model loading); wait once, then retry
+
+
+def _grab(mp4, tt, img, log):
+    """One frame grab; a process that cannot start (OSError, e.g. WinError 1455 'paging file too small') is retried once
+    after OOM_WAIT_S. -> False only when it still cannot start: that shot stays unchecked, the rest of the check goes on
+    (job 20261230_135821 dropped all 65 shots on one failed grab)."""
+    for attempt in (1, 2):
+        try:
+            media.ff("-ss", f"{tt:.2f}", "-i", mp4, "-frames:v", 1, "-vf", "scale=640:-2", img, check=False, timeout=120)
+            return True
+        except OSError as e:
+            if attempt == 2:
+                log(f"  story QC: frame grab at {tt:.1f}s could not start twice ({str(e)[:80]}); that shot is unchecked")
+                return False
+            log(f"  story QC: frame grab at {tt:.1f}s could not start ({str(e)[:80]}); low memory - retrying in {OOM_WAIT_S}s")
+            time.sleep(OOM_WAIT_S)
+    return False
+
+
 def _script_cfg(cfg):
     c = dict(cfg)
     if c.get("script_provider") == "claude" and not c.get("anthropic_api_key"): c["script_provider"] = "deepseek" if c.get("deepseek_api_key") else "local"
@@ -131,7 +151,9 @@ def check(mp4, cfg, job_dir, log=print, vert=True, stop=lambda: False, only=None
                 seen, failed = [], ""
                 for m, tt in enumerate(s.get("ts") or [s["t"]]):
                     img = work / f"{mp4.stem[:24]}_{k:03}_{m}.jpg"
-                    media.ff("-ss", f"{tt:.2f}", "-i", mp4, "-frames:v", 1, "-vf", "scale=640:-2", img, check=False, timeout=120)
+                    if not _grab(mp4, tt, img, log):
+                        failed = failed or "out of memory: frame grab could not start (paging file full)"
+                        continue
                     if not img.exists(): continue
                     try:
                         raw = str(footage._vision(vcfg, img, DESCRIBE) or "")
