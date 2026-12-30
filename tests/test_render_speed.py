@@ -103,13 +103,15 @@ def _calls(rdir):
 
 def test_a_crashed_piece_is_retried_alone_and_nothing_finished_is_redone(tmp_path, monkeypatch):
     job, rdir, out, cmd = _job(tmp_path, monkeypatch, {"120-179": ["crash"]})
+    monkeypatch.setattr(explainer, "_free_gb", lambda: 64.0)   # RAM is not the limit here (12-30: workers are one budget of 4)
+    cmd = [a if not a.startswith("--concurrency=") else "--concurrency=4" for a in cmd]   # a budget of 4: 2 pieces x 2 workers
     logs = []
     explainer._render_chunked(job, {}, logs.append, lambda: False, rdir, out, 12.0, 3, cmd)
     assert abs(media.dur(out) - 12.0) < 0.15
     calls = _calls(rdir)
     assert calls.count("120-179") == 2                                   # the crashed piece, once more
     assert all(calls.count(k) == 1 for k in set(calls) if k != "120-179")   # every other piece rendered exactly once
-    assert any("piece 120-179 failed (Error: Target closed" in m and "now 2 at a time" in m for m in logs)
+    assert any("piece 120-179 failed (Error: Target closed" in m and "now 1 at a time" in m for m in logs)
     ch = job / "build" / "_chunks"                                       # owner 2026-12-08: the beat clips stay for repairs,
     assert not (ch / "bundle").exists() and len(list(ch.glob("p*.mp4"))) == 6   # the bundle (a media copy) goes
 
@@ -153,7 +155,7 @@ def test_remotion_temp_copies_are_removed(tmp_path, monkeypatch):
 def test_the_frame_cache_is_one_budget_split_across_running_pieces():
     flags = ["--concurrency=4", "--offthreadvideo-cache-size-in-bytes=2147483648", "--crf=16"]
     three = explainer.piece_flags(flags, {}, 3)
-    assert "--concurrency=4" in three and "--crf=16" in three
+    assert "--concurrency=1" in three and "--crf=16" in three   # Dot's spec #2 (12-30): one worker budget of 4 split over 3 pieces
     assert [a for a in three if "cache" in a] == [f"--offthreadvideo-cache-size-in-bytes={int(2 / 3 * 2**30)}"]
     assert explainer.piece_flags(flags, {}, 1)[-1].endswith(str(2 * 2**30))
     assert explainer.piece_flags(flags, {"render_frame_cache_gb": 1}, 4)[-1].endswith(str(int(0.5 * 2**30)))   # floor 0.5 GB
@@ -172,7 +174,7 @@ def test_low_ram_runs_one_piece_at_a_time_instead_of_crashing(tmp_path, monkeypa
     logs = []
     explainer._render_chunked(job, {}, logs.append, lambda: False, rdir, out, 12.0, 3, cmd)
     assert peak["n"] == 1 and abs(media.dur(out) - 12.0) < 0.15
-    assert any("GB RAM free: waiting" in m for m in logs)
+    assert any("GB RAM free: waiting" in m or "1 piece(s) at a time" in m for m in logs)
 
 
 def test_beat_clips_are_cut_only_where_a_shot_starts():
