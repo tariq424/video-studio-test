@@ -202,3 +202,22 @@ def test_late_clip_replaces_stills_and_camera_move_stills_not_real_motion(tmp_pa
     assert n == 3
     assert {b for b in bids if output[b][0]["rung"] == "imagebot_clip" and output[b][0].get("upgraded_from")} == {"b0", "b1", "b4"}
     assert output["b2"][0]["rung"] == "flow_batch" and chains["b0"]["uses"] == ["imagebot_clip"]
+
+
+def test_webhook_clip_fit_never_runs_real_esrgan(tmp_path, monkeypatch):
+    # quick job 20261229_194649 b5: a 480x832 webhook clip needed 2.25x, got x4 Real-ESRGAN on 145 frames (~3.7 s each),
+    # ran past the beat's 8-min budget and switched the clip rung off. Webhook clips fit with Lanczos (seconds).
+    from app.studio import grok_rung
+    cfg, job = _cfg(tmp_path), tmp_path / "j"
+    d = imagebot_hook.folder(cfg, job); d.mkdir(parents=True)
+    (d / "b5_clip.mp4").write_bytes(b"x" * 30000); old = time.time() - 10; os.utime(d / "b5_clip.mp4", (old, old))
+    monkeypatch.setattr(grok_rung, "ESRGAN", tmp_path / "realesrgan.exe"); (tmp_path / "realesrgan.exe").write_bytes(b"x")
+    monkeypatch.setattr(grok_rung, "_dims", lambda p: (480, 832, 24.0))
+    monkeypatch.setattr(grok_rung, "_frames", lambda p, fps: 145)
+    calls = []
+    monkeypatch.setattr(grok_rung.subprocess, "run", lambda *a, **k: calls.append("esrgan"))
+    monkeypatch.setattr(grok_rung.media, "ff", lambda *a, **k: calls.append("ff"))
+    fitted = {}
+    monkeypatch.setattr(grok_rung, "fit_frame", lambda src, out, log, W, H: (fitted.update(wh=(W, H)), Path(out).write_bytes(b"y" * 30000), True)[2])
+    assert ib.ready_clip(job, "b5", cfg, lambda *_: None, 1080, 1920)
+    assert fitted["wh"] == (1080, 1920) and calls == []

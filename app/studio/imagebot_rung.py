@@ -374,7 +374,10 @@ def ready_clip(job, bid, cfg=None, log=None, W=1920, H=1080):
         work = Path(job).joinpath(*CLIP_DIR) / "work" / f"{bid}_{W}x{H}"; work.mkdir(parents=True, exist_ok=True)
         local = work / "clip_raw.mp4"; local.write_bytes(got.read_bytes())
         part = work / "clip_fit.mp4"
-        if not grok_rung._finish(cfg or {}, local, part, work, log or (lambda *_: None), W, H, job): return None
+        # quick job 20261229_194649 b5: a 480x832 clip got x4 Real-ESRGAN on 145 frames (~3.7 s each) and ran past the beat's
+        # 8-min budget. Webhook clips are fitted with Lanczos over the blurred fill (seconds); stills keep Real-ESRGAN.
+        fcfg = dict(cfg or {}, grok_esrgan_min_factor=float((cfg or {}).get("imagebot_clip_esrgan_min_factor", 99.0)))
+        if not grok_rung._finish(fcfg, local, part, work, log or (lambda *_: None), W, H, job): return None
         part.replace(p)
         return p
     except Exception:
