@@ -100,6 +100,17 @@ def credit(asset):
     return " · ".join(b for b in bits if b)[:120]
 
 
+def _off(job, bid, rec, why):
+    """owner 12-31: the script failed - off for the rest of this job, one line in rung_postmortem.jsonl for downtime."""
+    with _LOCK:
+        st = load(job); st["calls"][bid] = rec; st["off"] = why; _save(job, st)
+    try:
+        from . import rung_guard
+        rung_guard._postmortem(str(job), "stockfinder", why)
+    except Exception:
+        pass
+
+
 def find(cfg, job, bid, prompt, dest, log, run=None):
     """-> (path, asset) for this beat's downloaded clip, or (None, why). Never raises."""
     if not cfg.get("stockfinder_on", True): return None, "Stock Finder is off (stockfinder_on)"
@@ -133,9 +144,8 @@ def find(cfg, job, bid, prompt, dest, log, run=None):
         if code == 2 or status in OFF_STATUSES or "quota" in (str(res.get("error") or "") + (err or "")).lower():
             why = str(res.get("error") or res.get("message") or (err or "").strip()[-160:] or status)
             rec["why"] = why[:200]
-            with _LOCK:
-                st = load(job); st["calls"][bid] = rec; st["off"] = f"{status}: {why[:120]}"; _save(job, st)
-            log(f"  Stock Finder: {status} ({why[:120]}) - off for the rest of this job, no retry")
+            _off(job, bid, rec, f"{status}: {why[:120]}")
+            log(f"  Stock Finder: {status} ({why[:120]}) - off for the rest of this job, no retry; marked for the postmortem")
             return None, f"Stock Finder {status}: {why[:100]}"
         if not assets:
             with _LOCK:
@@ -149,14 +159,13 @@ def find(cfg, job, bid, prompt, dest, log, run=None):
         return Path(a["path"]), rec["asset"]
     except subprocess.TimeoutExpired:
         rec.update(status="timeout", secs=round(time.time() - t0, 1))
-        with _LOCK:
-            st = load(job); st["calls"][bid] = rec; st["off"] = "timed out"; _save(job, st)
-        log("  Stock Finder: timed out - off for the rest of this job")
+        _off(job, bid, rec, "timed out")
+        log("  Stock Finder: timed out - off for the rest of this job; marked for the postmortem")
         return None, "Stock Finder timed out"
     except Exception as e:
         rec.update(status="error", why=str(e)[:200])
-        with _LOCK:
-            st = load(job); st["calls"][bid] = rec; _save(job, st)
+        _off(job, bid, rec, f"script failed: {str(e)[:120]}")   # owner 12-31: a failed script is not used again this job
+        log(f"  Stock Finder: script failed ({str(e)[:100]}) - off for the rest of this job; marked for the postmortem")
         return None, f"Stock Finder failed ({str(e)[:100]})"
 
 

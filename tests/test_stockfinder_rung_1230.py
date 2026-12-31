@@ -137,3 +137,15 @@ def test_both_walks_pass_the_koda_phrase(tmp_path, monkeypatch):
          "pool": {"subject": {"name": "dock workers"}}, "log": print, "deadline": 1e12}
     conveyor._r_stockfinder(c)
     assert seen == ['"dock workers unloading crates by hand"']
+
+
+def test_a_crashed_script_is_off_for_the_job_and_marked_for_the_postmortem(tmp_path, monkeypatch):
+    marks, calls = [], []
+    from app.studio import rung_guard
+    monkeypatch.setattr(rung_guard, "_postmortem", lambda j, n, w: marks.append((n, w)))
+    def run(prompt, dest, timeout):
+        calls.append(prompt); raise OSError("stockfinder.pyz missing")
+    job = tmp_path / "j"
+    assert stockfinder.find(_cfg(), job, "s1", '"ship"', tmp_path / "d", print, run=run)[0] is None
+    assert "off for this job" in stockfinder.find(_cfg(), job, "s2", '"port"', tmp_path / "d", print, run=run)[1]
+    assert len(calls) == 1 and marks and marks[0][0] == "stockfinder" and "script failed" in marks[0][1]
