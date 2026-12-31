@@ -92,13 +92,48 @@ def test_long_rung_checks_a_frame_and_keeps_the_credit(tmp_path, monkeypatch):
     assert conveyor._r_stockfinder(dict(c))[0] is None
 
 
-def test_a_long_phrase_with_no_candidates_is_narrowed_once(tmp_path):
-    # live 12-30: 'harbour cranes loading containers' -> 0 candidates in 1 s; 'cranes' -> 36
+def test_a_phrase_with_no_candidates_is_never_shortened(tmp_path):
+    # owner 12-31: "the local stock finder must not use short phrases" - one search, the whole phrase
     calls = []
     run = _runner(tmp_path, [{"status": "no_verified_match", "candidate_count": 0}, _ok()], calls)
-    p, _ = stockfinder.find(_cfg(), tmp_path / "j", "s1", "harbour cranes loading containers", tmp_path / "d", print, run=run)
-    assert p and calls == ["harbour cranes loading containers", "harbour cranes"]
-    calls2 = []
-    run2 = _runner(tmp_path, [{"status": "no_verified_match", "candidate_count": 0}, {"status": "not_found", "candidate_count": 0}], calls2)
-    assert stockfinder.find(_cfg(), tmp_path / "j", "s2", "dock workers at night", tmp_path / "d", print, run=run2)[0] is None
-    assert len(calls2) == 2   # never more than one narrower try
+    p, _ = stockfinder.find(_cfg(), tmp_path / "j", "s1", '"harbour cranes loading containers"', tmp_path / "d", print, run=run)
+    assert p is None and calls == ['"harbour cranes loading containers"']
+
+
+def _koda_ledger(job, reqs):
+    (job / "build").mkdir(parents=True, exist_ok=True)
+    (job / "build" / "stock_exchange.json").write_text(json.dumps({"requests": reqs, "sent": None}), encoding="utf-8")
+
+
+def test_it_searches_kodas_exact_phrase_in_quotes(tmp_path):
+    # live 12-31 (job 20261230_201234): Koda was asked "container ship at sea in 1950s grainy footage"; Stock Finder got
+    # "{'name': 'container ship', ...}" (a record's repr) on every beat
+    job = tmp_path / "20261230_201234"
+    _koda_ledger(job, {"20261230_201234_short_b4": {"query": "longshoremen loading sacks onto cargo ship"},
+                       "20261230_201234_short_b4_gen": {"query": "Busy 1950s harbor dock", "generate": True},
+                       "20261230_201234_b2": {"query": "container cranes at Port Newark at dusk"}})
+    rec = {"name": "container ship", "brand": "", "kind": "ship", "colors": []}
+    assert stockfinder.phrase_for(job, "short", "b4", rec, "shot", "vo") == '"longshoremen loading sacks onto cargo ship"'
+    assert stockfinder.phrase_for(job, "long", "b2", rec, "shot", "vo") == '"container cranes at Port Newark at dusk"'
+
+
+def test_no_koda_request_uses_the_phrase_her_request_would_carry(tmp_path):
+    from app.studio import stock_exchange
+    job = tmp_path / "j"
+    rec = {"name": "container ship", "brand": "", "kind": "ship", "colors": []}
+    q = stockfinder.phrase_for(job, "short", "b0", rec, "A container ship at sea", "vo")
+    assert q == '"container ship"' and "{" not in q
+    q2 = stockfinder.phrase_for(job, "short", "b1", None, "A rusting freighter, cinematic, 4k", "vo", ["rusting freighter at a quay"])
+    assert q2 == '"' + stock_exchange.compact("rusting freighter at a quay") + '"'
+    assert stockfinder.quoted('"already quoted"') == '"already quoted"' and stockfinder.quoted("") == ""
+
+
+def test_both_walks_pass_the_koda_phrase(tmp_path, monkeypatch):
+    job = tmp_path / "20261230_201234"
+    _koda_ledger(job, {"20261230_201234_b7": {"query": "dock workers unloading crates by hand"}})
+    seen = []
+    monkeypatch.setattr(stockfinder, "find", lambda cfg, j, bid, prompt, *a, **k: (seen.append(prompt), (None, "none"))[1])
+    c = {"cfg": _cfg(), "job": job, "bid": "b7", "shot": "Dock workers", "vo": "Men unloaded by hand.",
+         "pool": {"subject": {"name": "dock workers"}}, "log": print, "deadline": 1e12}
+    conveyor._r_stockfinder(c)
+    assert seen == ['"dock workers unloading crates by hand"']

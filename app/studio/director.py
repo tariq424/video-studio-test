@@ -578,8 +578,8 @@ def _place_stockfinder(names, cfg):
 def _short_stockfinder(cfg, job, sd, section, bid, vo, ctx, selected, log):
     """The Short's Stock Finder rung: one search, a frame check, the clip used whole with its credit. -> walk result."""
     from . import stockfinder, conveyor
-    prompt = stockfinder.prompt_of(section.get("subject") or next((q for q in (section.get("queries") or []) if isinstance(q, str)), ""),
-                                   section.get("still_prompt") or section.get("template_prompt"), vo)
+    prompt = stockfinder.phrase_for(job, "short", bid, section.get("subject"), section.get("still_prompt") or section.get("template_prompt"),
+                                    vo, section.get("queries") or [])
     src, asset = stockfinder.find(cfg, job, bid, prompt, Path(job) / "short" / "stockfinder", log)
     if not src: return "skipped" if "off" in str(asset) or "used its" in str(asset) else "failed", asset, None
     frame = Path(job) / "short" / "stockfinder" / f"{bid}_f1.jpg"

@@ -48,20 +48,48 @@ def _run(cfg, prompt, dest, timeout):
     return r.returncode, r.stdout, r.stderr
 
 
+def _text(x):
+    """A subject may be a record ({'name': 'container ship', 'kind': 'ship', ...}): its name, never its repr (12-31 bug:
+    every beat searched "{'name': 'container ship', ...}")."""
+    if isinstance(x, dict): x = x.get("name") or x.get("subject") or x.get("query") or ""
+    if isinstance(x, (list, tuple)): x = next((i for i in x if isinstance(i, str) and i.strip()), "")
+    return " ".join(str(x or "").split())
+
+
+def koda_phrase(job, kind, bid):
+    """The exact search phrase Koda was asked for on this beat, or "" (no stock request for it)."""
+    try:
+        from . import stock_exchange
+        job = Path(job); reqs = stock_exchange._read(job).get("requests") or {}
+        rid = stock_exchange._rid(job, kind, bid)
+        for k in (rid, rid + "_kind"):
+            e = reqs.get(k) or {}
+            if e.get("query") and not e.get("generate"): return _text(e["query"])
+    except Exception:
+        pass
+    return ""
+
+
+def phrase_for(job, kind, bid, subject, shot, vo, queries=()):
+    """owner 2026-12-31: Stock Finder searches the SAME phrase Koda was asked for, in quotes - never a shortened one.
+    No Koda request for the beat: the phrase her request would have carried (stock_exchange.compact of the same inputs)."""
+    from . import stock_exchange
+    q = koda_phrase(job, kind, bid)
+    if not q:
+        first = next((_text(x) for x in [subject, *(queries or [])] if _text(x)), "")
+        q = stock_exchange.compact(first or _text(shot)) or stock_exchange.compact(_text(vo))
+    return quoted(q)
+
+
+def quoted(q):
+    q = _text(q).strip('"\' ')
+    return f'"{q}"' if q else ""
+
+
 def prompt_of(subject, shot, vo):
     """A concise descriptive subject (the contract: 1-250 characters)."""
-    p = " ".join(str(subject or "").split()) or " ".join(str(shot or "").split()) or " ".join(str(vo or "").split())
+    p = _text(subject) or _text(shot) or _text(vo)
     return p[:120].rstrip(" ,.;:")
-
-
-_STOP = set("a an the of in on at to for from with and or by into over under its their this that these those is are was were "
-             "be being been as it his her our your some many more most very".split())
-
-
-def narrower(prompt, words=2):
-    """'harbour cranes loading containers' -> 'harbour cranes' (12-30: a long phrase found 0 candidates, 'cranes' found 36)."""
-    w = [x for x in str(prompt or "").split() if x.lower().strip(",.;:") not in _STOP]
-    return " ".join(w[:words]) if len(w) > words else ""
 
 
 def credit(asset):
@@ -97,12 +125,6 @@ def find(cfg, job, bid, prompt, dest, log, run=None):
         runner = run or (lambda p, d, t: _run(cfg, p, d, t))
         code, out, err = runner(prompt, dest, float(cfg.get("stockfinder_timeout_s", 300)))
         res = json.loads(out) if out and out.strip().startswith("{") else {}
-        short = narrower(prompt)
-        if code == 0 and not res.get("candidate_count") and not res.get("assets") and short:
-            # nothing at all for the long phrase (answers in ~1 s): ONE narrower search, never a loop
-            rec["narrowed"] = short
-            code, out, err = runner(short, dest, float(cfg.get("stockfinder_timeout_s", 300)))
-            res = json.loads(out) if out and out.strip().startswith("{") else {}
         status = str(res.get("status") or ("error" if code else "no answer"))
         rec.update(status=status, secs=round(time.time() - t0, 1), candidates=res.get("candidate_count"),
                    manifest=res.get("manifest"), leads=len(res.get("review_only") or []))

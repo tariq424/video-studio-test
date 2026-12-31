@@ -1279,7 +1279,8 @@ def _r_stockfinder(c):
     same frame check as real stock; its licence and creator stay with the beat and show on screen."""
     from . import stockfinder
     row = c.get("pool") or {}
-    prompt = stockfinder.prompt_of(row.get("subject") or (queries_of(row, c["shot"]) or [""])[0], c["shot"], c["vo"])
+    prompt = stockfinder.phrase_for(c["job"], c.get("kind") or "long", c["bid"], row.get("subject"), c["shot"], c["vo"],
+                                    queries_of(row, c["shot"]))
     src, asset = stockfinder.find(c["cfg"], c["job"], c["bid"], prompt, _dir(c["job"], "stockfinder"), c["log"])
     if not src: return None, asset
     frame = _dir(c["job"], "stockfinder") / f"{c['bid']}_f1.jpg"
