@@ -624,7 +624,8 @@ def send(cfg, job, log=print):
             rcap = max(0, int(cfg.get("koda_reconstruct_max", 6)) - rdone) if cfg.get("koda_reconstruct_on", True) else 0
             asked += recon[:rcap]; left += recon[rcap:]
             for e in left:
-                why = "duplicate search term" if not e.get("generate") else "over Koda's image-generation cap"
+                why = ("duplicate search term" if not e.get("generate") else "over Koda's image-generation cap"
+                       if cfg.get("koda_generate_on", True) else "picture asks are off (owner 12-19: Koda is asked for media only)")
                 e["closed"] = {"status": "not_asked", "why": why + "; its beat goes down the rungs", "at": time.time()}
             if left:
                 log(f"Stock requests: {len(left)} not asked - " + ", ".join(f"{e.get('beat')}: {e['closed']['why'].split(';')[0]}"
@@ -663,7 +664,7 @@ def send(cfg, job, log=print):
         ng = sum(1 for e in asked if e.get("generate"))
         log(f"Stock requests: {len(asked)} beat(s) to Muse in {len(files)} batch(es) ({len(asked) - ng} stock, {ng} picture(s) to make)"
             + (f"; {len(left)} more picture(s) to make left to the rungs (Koda generation cap {cfg.get('koda_max_per_job', 12)})"
-               if left else "")
+               if left and cfg.get("koda_generate_on", True) else "")
             + ("" if p.returncode == 0 else f" - committed, push failed ({(p.stderr or c.stderr)[:120]}); the next pull/push carries it"))
         return files[0]
     except Exception as e:

@@ -521,6 +521,51 @@ def rung_walk_fire(ctx, clip):
     return rung_walk._fire_picture(ctx, "imagebot", clip, None, "ImageBot clip (webhook)")
 
 
+def koda_wait_stock(cfg, job, bids, log, stop, sleep=time.sleep, clock=time.time):
+    """owner 12-30 ("koda should be the first call for stocks, then python scripts and then the rest"): before the Short's
+    beats are walked, the beats whose stock ask to Koda is out wait - once, together - until her answers are in or
+    koda_stock_wait_min has passed since the ask was sent (job 20261230_174929: asked 17:57, delivered 18:10-18:12, beats filled
+    with AI pictures by 18:07). The Flow batch keeps running beside the wait. -> seconds waited"""
+    from . import stock_exchange
+    lim = float(cfg.get("koda_stock_wait_min", 15)) * 60
+    if lim <= 0 or not bids: return 0
+    t0, first, rp = clock(), True, None
+    try: rp = stock_exchange.repo(cfg)
+    except Exception: pass
+    while True:
+        if rp is not None:
+            try: stock_exchange._pull(rp)
+            except Exception: pass
+        out = {}
+        for b in bids:
+            a = stock_exchange.pending(cfg, job, "short", b)
+            if a is not None and a < lim: out[b] = a
+        if not out: break
+        left = lim - min(out.values())
+        if first:
+            log(f"Short: waiting for Koda's stock for {len(out)} beat(s) ({', '.join(sorted(out))}) - up to {left / 60:.0f} more min; "
+                f"Stock Finder and the other rungs come after her")
+            first = False
+        if stop(): raise RuntimeError("cancelled")
+        sleep(max(1.0, min(15.0, left)))
+    w = clock() - t0
+    if not first: log(f"Short: Koda's stock wait over after {w:.0f}s")
+    return w
+
+
+STOCK_HEAD = ("stock", "stockfinder")
+
+
+def _stock_first(names, cfg, use=None):
+    """owner 12-30: stock order is Koda (the stock rung: her clip), then Stock Finder (the Python search), then every other rung;
+    only source evidence stays ahead. A beat the media plan marked "animate" (figures, diagrams) keeps its order."""
+    if not cfg.get("koda_stock_first", True) or use == "animate": return list(names)
+    head = [n for n in STOCK_HEAD if n in names]
+    rest = [n for n in names if n not in head]
+    at = rest.index("source") + 1 if "source" in rest else 0
+    return rest[:at] + head + rest[at:]
+
+
 def _place_stockfinder(names, cfg):
     """owner 12-30: Stock Finder right after the beat's stock / archive rungs (only reached when they came up empty)."""
     if not cfg.get("stockfinder_on", True) or "stockfinder" in names: return names
@@ -693,6 +738,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         except Exception as e:
             if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
             log(f"  Short Grok prebake skipped ({' '.join(str(e).split())[:120]})")
+    koda_wait_stock(cfg, job, [s_["id"] for s_ in spoken], log, stop)
     budget_s, spent = float(cfg.get("beat_budget_min", 8)) * 60, {}
     ctxs = {}   # bid -> its walk context (the late ImageBot clip pass checks a clip the same way)
     for section in flow_last(plan["sections"], fids, flow_done, flow_pics):
@@ -825,6 +871,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         if roadmap.backup(rmb, bid): names.insert(names.index("card") if "card" in names else len(names), "snapshot")
         names = _place_clip(names, cfg, job, bid)
         names = _place_stockfinder(names, cfg)
+        names = _stock_first(names, cfg, media_plan.planned_use(job, "short", bid))
         ctxs[bid] = ctx
         gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,
