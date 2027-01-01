@@ -1045,6 +1045,25 @@ def _render(job, comp, props, out, cfg, log, frames=None, scale=1.0, audio=True)
         raise RuntimeError("render failed: " + re.sub(r"\x1b\[[0-9;]*m", "", err or (p.stdout + p.stderr).strip()[-300:])[:300])
     return out
 
+def _fit_frames(seg, n, kf, log, tol=2):
+    """owner 2027-01-01 (job 20261231_213933: an FFmpeg segment one frame short sent a 0.3 s flash fix to a full Remotion render
+    and a whole-video re-encode - 16 min): a segment within `tol` frames of the slot is padded with its last frame (or trimmed)
+    by FFmpeg. -> True when the segment now has exactly n frames."""
+    got = _nframes(seg)
+    if got == n: return True
+    if got <= 0 or abs(got - n) > tol: return False
+    tmp = Path(seg).with_name(Path(seg).stem + "_fit.mp4")
+    try:
+        vf = f"tpad=stop_mode=clone:stop={n - got}" if got < n else "null"
+        media.ff("-i", seg, "-an", "-vf", vf, *ENC_S, "-frames:v", n, "-force_key_frames", kf, "-forced-idr", 1, tmp)
+        if _nframes(tmp) != n: return False
+        Path(tmp).replace(seg)
+        log(f"  ffmpeg segment had {got} frames, expected {n}; {'padded with its last frame' if got < n else 'trimmed'} by FFmpeg")
+        return True
+    except Exception as ex:
+        log(f"  frame fit failed ({str(ex)[:120]})"); return False
+
+
 def _nframes(p):
     o = subprocess.run([media._bin("ffprobe"), "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets",
                         "-of", "csv=p=0", str(p)], capture_output=True, text=True).stdout.strip()
@@ -1722,7 +1741,7 @@ def _apply_timeline(job, k, bid, sd, lay, cfg, log, hd):
             t_ff = time.time()
             seg = ffsplice.build_segment(tz=tz, bgs_abs=sbgs, pub=pub, outp=outp, a=a, e0=min(e0, e), e=e, fps=FPS_S, enc=ENC_S,
                                          seg_kf=_seg_kf(job, k, a, e), ed=ed, log=log, head=not any(g.get("user") for _, g in sbgs))
-            fs_ok = _nframes(seg) == n; renderer = "ffmpeg"
+            fs_ok = _fit_frames(seg, n, _seg_kf(job, k, a, e), log); renderer = "ffmpeg"
             if not fs_ok: log(f"  ffmpeg segment had {_nframes(seg)} frames, expected {n}; falling back to Remotion")
             else: log(f"  ffmpeg segment built in {time.time() - t_ff:.0f}s")
         else:
