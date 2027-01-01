@@ -126,6 +126,12 @@ def find(cfg, job, bid, prompt, dest, log, run=None):
             p = prev.get("path")
             if p and Path(p).is_file(): return Path(p), prev.get("asset") or {}
             return None, f"Stock Finder already searched this beat ({prev.get('status')})"
+        # owner 2027-01-01 (job 20261231_213933: b0 and b1 asked the same phrase; the repeat miss switched the rung off before
+        # the Koda beats were searched): a phrase another beat already searched and missed is not searched again, and the
+        # answer starts "no fit" so the guard counts it neither way
+        for ob, r in st["calls"].items():
+            if r.get("prompt") == prompt and r.get("status") not in ("running", None) and not r.get("path"):
+                return None, f"no fit: Stock Finder already searched this phrase for {ob} ({r.get('status')}); not asked again"
         cap = int(cfg.get("stockfinder_max_calls", 8))
         if len(st["calls"]) >= cap: return None, f"Stock Finder used its {cap} searches for this job"
         st["calls"][bid] = {"prompt": prompt, "status": "running", "t": time.strftime("%H:%M:%S")}
