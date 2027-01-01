@@ -133,8 +133,18 @@ def _read(path, default):
         return default
 
 
+_SAVE_LOCK = threading.RLock()
+
+
 def _save(path, value):
-    config._atomic_write(path, json.dumps(value, indent=2))
+    # 01-01: the Short's beats run side by side; a dict another beat is adding to is dumped again instead of crashing
+    with _SAVE_LOCK:
+        for k in range(5):
+            try: text = json.dumps(value, indent=2); break
+            except RuntimeError as e:
+                if "changed size" not in str(e) or k == 4: raise
+                time.sleep(0.05)
+        config._atomic_write(path, text)
 
 
 # 2026-12-09 (job 20261209_164758 crashed twice in b-roll): parallel beats did an unlocked read-add-save of the same
@@ -759,9 +769,15 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
     if kb: log(f"Short: {len(kb)} beat(s) held for Koda ({', '.join(sorted(kb))}); the other beats are walked first")
     budget_s, spent = float(cfg.get("beat_budget_min", 8)) * 60, {}
     ctxs = {}   # bid -> its walk context (the late ImageBot clip pass checks a clip the same way)
-    for section in koda_last(flow_last(plan["sections"], fids, flow_done, flow_pics), kb):
+    # owner 2027-01-01 (job 20261231_213933: the Short's 11 beats took 20 min one after another while the explainer's were
+    # made 3 at a time): the Short's beats are walked side by side too, each rung engine capped by director.LIMITS (the doors),
+    # Koda's beats still last in the queue (each waits only for its own answer)
+    _limited = engine_limits(cfg)
+    _order = list(koda_last(flow_last(plan["sections"], fids, flow_done, flow_pics), kb))
+
+    def _walk_one(section):
         if section.get("cta") or (only and section["id"] not in only):
-            continue
+            return
         if stop():
             raise RuntimeError("cancelled")
         if section["id"] in kb:
@@ -875,7 +891,7 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
             return rung_walk.production_attempt(name, ctx)
         def recorded(name):
             _t = time.time()
-            result = attempt(name)
+            result = _limited(attempt)(name)   # 01-01: one worker per open door (director.LIMITS)
             attempts.append({"rung": name, "status": result[0], "reason": result[1], "secs": round(time.time() - _t, 1)})
             return result
         names = roadmap.legal_head(rung_walk.walk_names(vo), job)
@@ -896,10 +912,11 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         gave = gpu_lock.watch_give_ups() if gpu_lock.yield_wait() is not None else None   # GPU-light: who skipped the GPU
         rung = rung_walk.climb(bid, vo, vo, roadmap.budgeted(rmb, bid, recorded, spent, budget_s), log, stop, names=names,
                                guard=rung_guard.for_job(job))
-        if gave and rung in (None, "card"):
-            revisit.add(bid); log(f"  {bid}: marked for a revisit when the GPU is free (skipped: {', '.join(sorted(set(gave)))[:120]})")
-        else: revisit.discard(bid)
-        _save(sd / "director" / "revisit.json", sorted(revisit))
+        with _SAVE_LOCK:   # 01-01: beats side by side share the revisit set
+            if gave and rung in (None, "card"):
+                revisit.add(bid); log(f"  {bid}: marked for a revisit when the GPU is free (skipped: {', '.join(sorted(set(gave)))[:120]})")
+            else: revisit.discard(bid)
+            _save(sd / "director" / "revisit.json", sorted(revisit))
         assets = []
         if "item" in selected:
             output[bid] = [selected["item"]]
@@ -950,6 +967,31 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         _save(folder / "chains.json", chains)
         if dbg and dbg.active():
             dbg.point({"bid": bid, "n": int(bid[1:]) + 1, "vo": vo, "uses": [rung], "failed": []})
+
+    _par = max(1, int(cfg.get("short_beat_parallel", 3) or 1))
+    if _par == 1 or len(_order) < 2:
+        for section in _order: _walk_one(section)
+    else:
+        import contextvars
+        from concurrent.futures import ThreadPoolExecutor
+        log(f"Short: beats walked {_par} at a time (one worker per open door)")
+        _owner = threading.get_ident() if gpu_lock.held_by_me() else None
+        _abort = []
+
+        def _one(section):
+            if _owner is not None: gpu_lock.lend_to_me(_owner)   # the Short's GPU hold is shared, never taken twice
+            try:
+                if _abort or stop(): return
+                _walk_one(section)
+            except BaseException as e:
+                _abort.append(e)
+            finally:
+                gpu_lock.unlend()
+        with ThreadPoolExecutor(max_workers=_par) as _pool:
+            _futs = [_pool.submit(contextvars.copy_context().run, _one, s_) for s_ in _order]   # GPU-light + made_with carry over
+            for f_ in _futs: f_.result()
+        if _abort: raise _abort[0]
+        if stop(): raise RuntimeError("cancelled")
     try:
         if short_late_clips(job, cfg, output, chains, ctxs, log):
             _save(sd / "fallback.json", output); _save(sd / "fallback" / "chains.json", chains)
