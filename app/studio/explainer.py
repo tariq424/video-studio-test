@@ -721,6 +721,8 @@ CHUNK_MIN_SECS = 240          # shorter videos render in one piece (bundling cos
 FPS = 30
 SEG_SECS = 120                # a crash costs at most this much video
 SEG_TRIES = 3
+BROWSER_EXTRA_TRIES = 2   # owner 2027-01-01: a browser-start flake gets two more tries, one piece at a time, after a pause
+BROWSER_PAUSE_S = 30
 SEG_STALL_SECS = 600
 RAM_GATE_GB = 3.0             # another piece starts only while this much RAM is free (one piece always runs)
 ERR_LINE = re.compile(r"(error|exception|failed|crash|target closed|out of memory|timed? ?out|ENOMEM|ENOSPC|killed)", re.I)
@@ -1006,14 +1008,17 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
                 tries[key] += 1
                 err = f"no new frame for {SEG_STALL_SECS // 60} min" if r["hung"] else first_error(r["tail"])
                 for f in files(a, r["sig"]): f.unlink(missing_ok=True)
-                if tries[key] >= SEG_TRIES:
+                flake = short.BROWSER_FLAKE in (err + "\n" + "\n".join(r["tail"]))
+                if tries[key] >= SEG_TRIES + (BROWSER_EXTRA_TRIES if flake else 0):
                     for x in running.values(): _kill_tree(x["p"])
                     for l in r["tail"][-8:]: log(f"  | {l[:200]}")
-                    raise RuntimeError(f"frames {a}-{b} failed {SEG_TRIES} times: {err} "
+                    raise RuntimeError(f"frames {a}-{b} failed {tries[key]} times: {err} "
                                        "(finished pieces are kept; Resume renders the rest)")
                 text = err + "\n" + "\n".join(r["tail"])
                 if fallback_failed_video(props, pub, text, log): how = "media recovered"
-                elif short.BROWSER_FLAKE in text: how = "browser start flake"
+                elif flake:   # Chrome did not come up in 25 s (Remotion's fixed launch wait): less at once, and a pause
+                    k_eff = 1; how = f"browser start flake; now 1 at a time after a {BROWSER_PAUSE_S:.0f}s pause"
+                    time.sleep(BROWSER_PAUSE_S)
                 elif k_eff > 1 and (tries[key] >= 2 or "Timeout" not in text):   # 2026-12-06: one load timeout is not overload
                     k_eff -= 1; how = f"now {k_eff} at a time"
                 else: how = "retrying as is"
