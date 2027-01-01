@@ -145,8 +145,9 @@ def test_bad_file_and_not_found_keep_fallback(tmp_path, exch, monkeypatch):
     monkeypatch.setattr(sx, "apply_one", lambda *a, **k: pytest.fail("must not splice"))
     _deliver(rp, e, sha="0" * 64)
     assert sx.poll(cfg, job.parent, log=lambda m: None) == 0
-    c = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][e["request_id"]]["closed"]
-    assert c["spliced"] is False and "sha256" in c["error"]
+    # DOTRECOVERY 01-01: a delivered file that does not match is not closed for good - it stays open and reconcile re-asks it
+    ent = json.loads((job / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][e["request_id"]]
+    assert not ent.get("closed") and not sx.verify(ent, json.loads((rp / "stock_results" / f"{e['request_id']}.json").read_text(encoding="utf-8")))[0]
 
     job2 = _job(tmp_path, "20261210_130000"); sx.note(job2, "long", "s1_4", "card", cfg=cfg); sx.send(cfg, job2, log=lambda m: None)
     e2 = json.loads((job2 / "build" / sx.LEDGER).read_text(encoding="utf-8"))["requests"][f"{job2.name}_s1_4"]

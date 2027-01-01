@@ -633,7 +633,8 @@ def send(cfg, job, log=print):
             if not (rp / ".git").exists():
                 log(f"Stock requests: the exchange repo is not at {rp}; {len(led['requests'])} request(s) kept for later")
                 return None
-            open_ = [e for e in led["requests"].values() if not e.get("closed") and not e.get("batch")]
+            open_ = [e for e in led["requests"].values() if not e.get("closed") and not e.get("batch")
+                     and not float(e.get("reask_at") or 0) > time.time()]   # 01-01: a re-ask waits out its backoff
             recon = [e for e in open_ if e.get("reconstruct")]   # Tariq 2026-12-20: reconstructions have their own cap
             gen = [e for e in open_ if e.get("generate") and not e.get("reconstruct")]; open_ = [e for e in open_ if not e.get("generate")]
             already = sum(1 for e in led["requests"].values() if e.get("batch") and not e.get("generate"))
@@ -981,6 +982,7 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
             ok, why = verify(e, res)
             if ok:
                 requeue_late(job, rid, e, res, log); continue   # spliced below, or on a later poll while a job runs
+            if FILE_WHY.search(why): continue   # 01-01: an ACK without a playable file stays open; reconcile re-asks it
             close = {"status": st, "at": time.time(), "spliced": False, "error": why}
             log(f"Stock results {job.name} {e['beat']}: delivered file rejected ({why}); the fallback stays")
         else:
@@ -1021,6 +1023,85 @@ def poll(cfg, jobs_dir, log=print, busy=lambda: False):
                 if rid in led["requests"]: led["requests"][rid]["closed"] = c
             _write(job, led)
     return done
+
+
+# DOTRECOVERY20270101T0150 (owner 2027-01-01, job 20261231_213933: Koda's 10 synthetic results said "delivered" with bytes and
+# sha256, but no file was ever written; the Studio closed them and never asked again). Only a verified playable file at
+# target_path is delivered. A delivered result without one - and, once Koda writes lease files (koda_leases_on), a request with
+# no result and no live lease - is re-asked under the SAME request_id with backoff (10 / 20 / 40 min), at most
+# koda_max_attempts, then closed "exhausted" with an alert in the job log and the postmortem list. A live lease is never
+# duplicated. Late results still splice only their beat.
+FILE_WHY = re.compile(r"not at target_path|byte count differs|sha256 differs|does not decode")
+BACKOFF_MIN = (10, 20, 40)
+_RECON = {}   # job -> last reconcile time
+
+
+def _jload(p):
+    try: return json.loads(Path(p).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError): return None
+
+
+def _job_log(job, msg):
+    try:
+        with open(Path(job) / "log.txt", "a", encoding="utf-8") as f: f.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+    except OSError: pass
+
+
+def reconcile(cfg, job, log=print, now=None, resend=None):
+    """-> {"reasked": [...], "exhausted": [...], "sent": bool}. Never raises."""
+    out = {"reasked": [], "exhausted": [], "sent": False}
+    try:
+        if not on(cfg): return out
+        job = Path(job); t = now or time.time(); rp = repo(cfg)
+        maxa = int(cfg.get("koda_max_attempts", 3)); leases = bool(cfg.get("koda_leases_on", False))
+        grace = float(cfg.get("koda_lease_grace_min", 10)) * 60
+        due = False; changed = False
+        with _lock:
+            led = _read(job)
+            for rid, e in (led.get("requests") or {}).items():
+                if e.get("closed"): continue
+                if not e.get("batch"):
+                    if e.get("reask_at") and t >= float(e["reask_at"]): due = True
+                    continue
+                res = _jload(rp / "stock_results" / f"{rid}.json")
+                if res and res.get("status") == "delivered":
+                    ok, w = verify(e, res)
+                    if ok or not FILE_WHY.search(w): continue   # verified, or a licence/path refusal (poll closes those)
+                    if t - float(e.setdefault("ack_seen_at", t)) < grace: changed = True; continue   # the file may still be copying
+                    why = f"delivered, but {w}"
+                elif res:
+                    continue   # not_found / failed: poll and chase handle those
+                elif leases:
+                    claim = _jload(rp / "stock_claims" / f"{rid}.json")
+                    if claim and float(claim.get("lease_until") or 0) > t: continue   # a live lease is never duplicated
+                    since = float((claim or {}).get("heartbeat_at") or e.get("sent_at") or t)
+                    if t - since < grace: continue
+                    why = "lease expired" if claim else "no claim and no result"
+                else:
+                    continue
+                att = int(e.get("attempt") or 1); changed = True
+                if att >= maxa:
+                    e["closed"] = {"status": "exhausted", "at": t, "spliced": False, "error": why, "attempts": att}
+                    out["exhausted"].append((e.get("beat"), why)); continue
+                e["attempt"] = att + 1; e.pop("batch", None); e.pop("ack_seen_at", None)
+                e["reask_at"] = t + BACKOFF_MIN[min(att - 1, len(BACKOFF_MIN) - 1)] * 60; e["reask_why"] = why
+                out["reasked"].append((e.get("beat"), why, e["attempt"]))
+            if changed: _write(job, led)
+        for b, why, a in out["reasked"]:
+            m = f"Stock reconcile {job.name} {b}: {why}; re-asked under the same id (attempt {a} of {maxa}) after a backoff"
+            log(m); _job_log(job, m)
+        for b, why in out["exhausted"]:
+            m = f"ALERT stock reconcile {job.name} {b}: {why}; {maxa} attempts used - closed, its beat keeps our own picture"
+            log(m); _job_log(job, m)
+            try:
+                from . import rung_guard
+                rung_guard._postmortem(str(job), "koda_stock", m)
+            except Exception: pass
+        if due:
+            (resend or (lambda: send(cfg, job, log)))(); out["sent"] = True
+    except Exception as x:
+        log(f"Stock reconcile {Path(job).name}: {type(x).__name__}: {str(x)[:120]}")
+    return out
 
 
 # owner 2026-12-10 ("sometimes koda may not respond because its helper may die ... try to start the helper"): Koda's PC
@@ -1140,6 +1221,15 @@ def watch(studio, cfg_load, jobs_dir_fn, every=60):
                         roll(cfg_load(), lp.parent.parent, log=lambda m: print(m, flush=True))
             except Exception as e:
                 print(f"Koda batch roll: {type(e).__name__}: {str(e)[:120]}", flush=True)
+            try:   # DOTRECOVERY 01-01: every koda_reconcile_min (10), every job with asks out
+                cfg_ = cfg_load(); every_r = float(cfg_.get("koda_reconcile_min", 10)) * 60
+                for lp in Path(jobs_dir_fn()).glob(f"*/build/{LEDGER}"):
+                    k = str(lp)
+                    if time.time() - _RECON.get(k, 0) < every_r: continue
+                    _RECON[k] = time.time()
+                    if (_read(lp.parent.parent).get("sent")): reconcile(cfg_, lp.parent.parent, log=lambda m: print(m, flush=True))
+            except Exception as e:
+                print(f"Stock reconcile: {type(e).__name__}: {str(e)[:120]}", flush=True)
             try:   # every pass: late clips are re-queued even while a job runs; poll splices only when idle
                 poll(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True), busy=lambda: not idle())
             except Exception as e:

@@ -194,6 +194,8 @@ DEFAULTS = {
     "koda_stock_max": None,   # 2026-12-16: Koda stock asks - no cap (owner: only image generation is limited)
     "koda_batch_size": 11,    # owner 12-31: 11 per batch, one batch out at a time (koda_rolling_batches)
     "koda_rolling_batches": True,
+    "koda_reconcile_min": 10, "koda_max_attempts": 3, "koda_lease_grace_min": 10,   # DOTRECOVERY 01-01: reconcile, bounded re-asks
+    "koda_leases_on": False,   # DOTRECOVERY 01-01: on once Koda writes stock_claims/<request_id>.json leases
     "koda_batch_timeout_min": 15,   # the next batch goes out when this one is answered, or after this long
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures
     "web_stock": True,   # owner 2026-12-10: stock clips found by a private-window search engine query (web_stock.py), then the APIs             # owner 2026-12-10: beat changes zoom / whip / rotate / flash / slide in over the old shot
