@@ -64,7 +64,7 @@ def test_failed_stock_goes_to_the_rung_loop_and_passed_stock_never_does(tmp_path
 def test_stock_loop_never_waits_for_the_rung_loop(tmp_path, monkeypatch):
     job, plan = _job(tmp_path, monkeypatch, n=6)
     calls = []; monkeypatch.setattr(conveyor, "beat", _fake(calls, fails={"s0_0", "s0_1"}, b_secs=0.5, a_secs=0.02))
-    conveyor.run({}, job, plan, lambda m: None)
+    conveyor.run({"conveyor_workers": 1}, job, plan, lambda m: None)   # one rung worker: the timing below assumes it
     a_end = max(c[3] for c in calls if c[0] == "A"); b_end = max(c[3] for c in calls if c[0] == "B")
     assert a_end < b_end - 0.4   # every stock search was done while the rung loop was still rendering the first failure
 
