@@ -1459,6 +1459,23 @@ def _person_photo(c):
     return None
 
 
+# owner 2026-12-31 ("knock on different rungs and if the door is open make them in parallel"): beats are walked
+# conveyor_workers at a time; each rung ("door") serves DOORS[rung] beats at once (default 1: one signed-in browser, one
+# ImageBot / Cloudflare walk, one code-drawn render), so the parallel beats spread over different doors.
+DOORS = {"source": 2, "stock": 2, "koda": 4, "flow": 4, "animated_still": 2, "animated_still_late": 2, "stage": 2, "gallery": 2,
+         "card": 4}
+_DOOR_SEMS = {}; _DOOR_LOCK = threading.Lock()
+
+
+def _door(cfg, rung):
+    n = max(1, int(dict(DOORS, **((cfg or {}).get("conveyor_doors") or {})).get(rung, 1)))
+    with _DOOR_LOCK:
+        sem = _DOOR_SEMS.get(rung)
+        if sem is None or sem[0] != n:
+            sem = _DOOR_SEMS[rung] = (n, threading.BoundedSemaphore(n))
+    return sem[1]
+
+
 _LAST_MOTION = {}   # job -> the move the last animated still used
 
 
@@ -1946,7 +1963,8 @@ def beat(cfg, job, plan, s, v, secs, pool_row, idx, prev, log, stop, named=(), l
         _tbo = tb_off(job, rung) if cfg.get("conveyor_timeout_breaker", True) else None
         if _tbo:
             tries.append({"rung": rung, "ok": False, "secs": 0.0, "why": f"off for this job ({_tbo})", "skipped": True}); continue
-        res, why = _timed(RUNGS[rung], c, float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap, rung)
+        with _door(cfg, rung):   # 12-31: one worker per door - beats walked side by side never share a maker at once
+            res, why = _timed(RUNGS[rung], c, float(cfg.get(CAPS[rung], 300)) if rung in CAPS else cap, rung)
         if cfg.get("conveyor_timeout_breaker", True): tb_record(job, rung, bool(res), why, log)
         dt = round(time.time() - t0, 1)
         tries.append({"rung": rung, "ok": bool(res), "secs": dt, "why": str(why)[:200],
@@ -2298,9 +2316,35 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
 
         ta = threading.Thread(target=contextvars.copy_context().run, args=(loop_a,), daemon=True, name=f"stock-loop-{job.name}")
         ta.start()
+        nw = max(1, int(cfg.get("conveyor_workers", 3) or 1))
+        owner_b = threading.get_ident() if _gl.held_by_me() else None
+        b_err, inflight = [], set()
+        from concurrent.futures import ThreadPoolExecutor, wait as _fwait, FIRST_COMPLETED
+
+        def walk_b(bid):
+            idx, s, v, row, pre, rest = ways[bid]
+            flow_wait(v)
+            running(bid)
+            rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, rungs=rest, floor=True)
+            rec["tries"] = prior.get(bid, []) + list(rec.get("tries") or [])
+            put(bid, rec)
+            fsq.done(bid)
+
+        def worker_b(bid):
+            if owner_b is not None: _gl.lend_to_me(owner_b)   # the beat shares the walk's GPU hold, like a rung worker
+            try:
+                if not b_err: walk_b(bid)
+            except BaseException as e_:
+                b_err.append(e_)
+            finally:
+                _gl.unlend()
+
+        pool_b = ThreadPoolExecutor(max_workers=nw, thread_name_prefix=f"conveyor-beat-{Path(job).name}") if nw > 1 else None
+        if pool_b: log(f"Conveyor: made beats walked {nw} at a time (one worker per open door)")
         try:
             while True:
                 if stop(): raise RuntimeError("cancelled")
+                if b_err: raise b_err[0]
                 try: bid = fq.get(timeout=5)
                 except _q.Empty: continue
                 if bid is None:   # the stock loop is done: whatever is still queued goes now, then the rung loop ends
@@ -2315,15 +2359,19 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
                 idx, s, v, row, pre, rest = ways[bid]
                 if locked(job, v, state): fsq.done(bid); continue
                 pause_between_beats(job, bid)
-                if cfg.get("conveyor_hand_over", True):   # 12-31: the job's other cut waits for the GPU - its turn now
+                if cfg.get("conveyor_hand_over", True) and (_gl.LOCAL_WANT - {threading.get_ident()}) and _gl.held_by_me():
+                    # 12-31: the job's other cut waits for the GPU - the beats in flight finish (they share our hold), then its turn
+                    if inflight: _fwait(inflight); inflight.clear()
                     _gl.hand_over(f"conveyor before {bid}", log)
-                flow_wait(v)
-                running(bid)
-                rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, rungs=rest, floor=True)
-                rec["tries"] = prior.get(bid, []) + list(rec.get("tries") or [])
-                put(bid, rec)
-                fsq.done(bid)
+                if pool_b is None:
+                    walk_b(bid); continue
+                while len(inflight) >= nw:
+                    done_, _ = _fwait(inflight, return_when=FIRST_COMPLETED); inflight.difference_update(done_)
+                inflight.add(pool_b.submit(contextvars.copy_context().run, worker_b, bid))
+            if inflight: _fwait(inflight)
+            if b_err: raise b_err[0]
         finally:
+            if pool_b: pool_b.shutdown(wait=True)
             ta.join()
         if a_err: raise a_err[0]
     try:   # Tariq 2026-12-20: parked beats (Koda still working) are collected now - every other beat is already walked
