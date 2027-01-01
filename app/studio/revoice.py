@@ -165,10 +165,26 @@ def short_beats(job, fixes, cfg, log=print, speak=None):
     done = [line(job, bid, text, cfg, log, speak) for bid, text in fixes.items()]
     with gpu_lock.holder(desc=f"re-voice:{job.name}:{len(done)} beat(s)"):
         audio(job, cfg, log)
-        ws = edit.workspace(job, "short"); batch = []
-        for r in done:
-            rv = edit.open_beat(job, r["bid"], cfg, log)
-            cur = list(((rv.get("beats") or {}).get(r["bid"]) or {}).get("current") or [])
-            if cur: batch.append((r["bid"], cur, "auto"))
-        if batch: edit.apply_batch(job, batch, cfg, log)
+        recut(job, [r["bid"] for r in done], cfg, log)
     return done
+
+
+def recut(job, bids, cfg, log=print):
+    """Re-cut these Short beats' frames (captions) with the pictures they already show, in ONE editor pass.
+    Owner 2027-01-01 (nickel): a job with both outputs edits the one in state 'edit_target'; the explainer splice had left it
+    'long', so open_beat looked for b0 in the explainer and raised. The Short is set as the target for this pass and the
+    previous target is put back after."""
+    from . import edit
+    from .pipeline import Job
+    job = Path(job); j = Job(job); was = j.state.get("edit_target")
+    j.save(edit_target="short")
+    try:
+        batch = []
+        for bid in bids:
+            rv = edit.open_beat(job, bid, cfg, log)
+            cur = list(((rv.get("beats") or {}).get(bid) or {}).get("current") or [])
+            if cur: batch.append((bid, cur, "auto"))
+        if batch: edit.apply_batch(job, batch, cfg, log)
+    finally:
+        if was and was != "short": Job(job).save(edit_target=was)
+    return len(bids)

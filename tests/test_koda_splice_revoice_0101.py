@@ -147,3 +147,20 @@ def test_line_updates_words_plan_and_track_of_that_beat_only(tmp_path, monkeypat
     p2 = json.loads((job / "short" / "plan.json").read_text(encoding="utf-8"))
     assert p2["sections"][1]["vo"] == "Nickel is element twenty-eight" and p2["sections"][0]["vo"] == "old"
     assert abs(revoice.media.dur(pub / "voice.wav") - 20.0) < 0.05 and r["tempo"] == 1.0
+
+
+def test_recut_edits_the_short_even_after_an_explainer_splice(tmp_path, monkeypatch):
+    """Nickel job: the explainer splice left edit_target=long; re-cutting b0 then looked in the explainer and raised KeyError."""
+    from app.studio.pipeline import Job
+    job = tmp_path / "job"; job.mkdir()
+    Job(job).save(edit_target="long")
+    seen = []
+    def fake_open(j, bid, cfg, log):
+        seen.append(Job(j).state.get("edit_target"))
+        return {"beats": {bid: {"current": ["c1"]}}}
+    monkeypatch.setattr(edit, "open_beat", fake_open)
+    got = []
+    monkeypatch.setattr(edit, "apply_batch", lambda j, batch, cfg, log: got.append((Job(j).state.get("edit_target"), batch)))
+    assert revoice.recut(job, ["b0", "b3"], {}, print) == 2
+    assert seen == ["short", "short"] and got == [("short", [("b0", ["c1"], "auto"), ("b3", ["c1"], "auto")])]
+    assert Job(job).state.get("edit_target") == "long"
