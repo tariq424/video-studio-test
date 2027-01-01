@@ -13,7 +13,7 @@ illustration clip's colour range differed.
 Media are hard-linked into build/public (no copies), audio = the narration with the same padding, loudness-normalised."""
 import json, os, re, shutil, subprocess, time
 from pathlib import Path
-from . import media, config, captions as C
+from . import media, config, gpu_lock, captions as C
 
 LEAD, TAIL, END_SECS = 0.4, 0.8, 5.0
 TITLE_SECS = 3.0   # owner 2026-11-29: the title card is on screen ~3 s, then the hook's own pictures (it used to fill a hook slot)
@@ -957,9 +957,10 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
             from . import procs
             bt = float(cfg.get("remotion_bundle_timeout_s", 1500)); tb = time.time()
             try:
-                r = procs.run_tree([short._npx(), "remotion", "bundle", "src/Root.tsx", f"--public-dir={pub}", f"--out-dir={bundle}"],
-                                   bt, cwd=rdir, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                with gpu_lock.off_gpu("render", log, "the pieces are bundled"):   # a folder copy: the other cut may use the GPU
+                    r = procs.run_tree([short._npx(), "remotion", "bundle", "src/Root.tsx", f"--public-dir={pub}", f"--out-dir={bundle}"],
+                                       bt, cwd=rdir, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired:
                 raise RuntimeError(f"bundle timed out after {bt:.0f}s (its processes were stopped)")
             if r.returncode != 0: raise RuntimeError("bundle failed: " + ((r.stdout or "") + (r.stderr or ""))[-300:])

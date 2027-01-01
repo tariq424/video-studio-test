@@ -352,6 +352,28 @@ def hand_over(desc="gpu", log=None, settle=0.3):
     return True
 
 
+@contextlib.contextmanager
+def off_gpu(desc="gpu", log=None, what="a stretch with no GPU work"):
+    """Owner 2027-01-01 (job 20270101_024353: the Short's pre-render held the GPU 47 min, 19.5 of them a Remotion bundle copy,
+    while the explainer's conveyor waited 2818 s): around work that needs no GPU, when another thread of this process waits for
+    the GPU we hold, it takes the GPU for the stretch and we take it back (blocking) afterwards. -> yields True when lent."""
+    me = threading.get_ident()
+    if _owner != me or not (LOCAL_WANT - {me}):
+        yield False
+        return
+    if log:
+        try: log(f"  GPU lent to the other cut of this job while {what} (no GPU work)")
+        except Exception: pass
+    d = _desc or desc
+    n = release_all()
+    try:
+        yield True
+    finally:
+        LOCAL_WANT.add(me)
+        try: reacquire(n, desc=d)
+        finally: LOCAL_WANT.discard(me)
+
+
 def held_by_me():
     return _owner == threading.get_ident() or _borrowed()
 
