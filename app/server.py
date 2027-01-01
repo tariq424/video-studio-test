@@ -714,6 +714,17 @@ def act(jid, action):
     if action == "stop": return jsonify(ok=True, state=studio.cancel_job(jid))   # Stop video: next safe point
     {"approve": studio.approve, "resume": studio.resume}[action](jid); return jsonify(ok=True)
 
+@app.get("/api/jobs/<jid>/breadcrumbs")
+def job_breadcrumbs(jid):
+    """owner 2027-01-01: the breadcrumbs (per beat: every attempt, its media, provider and prompt) in the job's run window."""
+    from studio import breadcrumbs
+    j = studio.job(jid)
+    if not j.dir.exists(): abort(404)
+    return jsonify(breadcrumbs.snapshot(j.dir))
+
+@app.get("/breadcrumbs")
+def breadcrumbs_page(): return send_from_directory(app.static_folder, "breadcrumbs.html")
+
 @app.get("/files/<jid>/<path:p>")
 def files(jid, p):
     d = studio.job(jid).dir.resolve(); f = (d / p).resolve()

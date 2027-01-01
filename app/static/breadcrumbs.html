@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Job breadcrumbs</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f7f5f0; --card:#fff; --ink:#222; --mute:#777; --line:#e3dfd6; --pass:#1a7f37; --fail:#c62828; --skip:#8a6d00; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1d1c1a; --card:#2a2926; --ink:#eee; --mute:#9a978f; --line:#3b3a36; } }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { position:sticky; top:0; background:var(--bg); padding:10px 16px; border-bottom:1px solid var(--line); z-index:2; }
+  header h1 { font-size:16px; margin:0; } header .sub { color:var(--mute); font-size:12px; }
+  main { display:grid; grid-template-columns: minmax(380px, 1fr) 2fr; gap:12px; padding:12px 16px; }
+  #crumbs { font:12px/1.5 ui-monospace, Consolas, monospace; background:var(--card); border:1px solid var(--line); border-radius:8px;
+            padding:8px 10px; height:calc(100vh - 70px); overflow:auto; white-space:pre-wrap; }
+  #crumbs .stage { font-weight:700; margin-top:6px; } #crumbs .pass { color:var(--pass); } #crumbs .fail { color:var(--fail); }
+  #crumbs .off { color:var(--fail); font-weight:600; }
+  #beats { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:10px; align-content:start; grid-auto-rows:max-content;
+           height:calc(100vh - 70px); overflow:auto; grid-auto-rows:max-content; }
+  .cut { grid-column:1/-1; font-weight:700; margin:4px 0 -4px; }
+  .beat { background:var(--card); border:1px solid var(--line); border-radius:8px; overflow:hidden; cursor:pointer; }
+  .beat:hover { outline:2px solid #4a7dd8; }
+  .beat .img { aspect-ratio:16/9; background:#0003 center/cover no-repeat; display:flex; align-items:center; justify-content:center; color:var(--mute); font-size:12px; }
+  .beat.short .img { aspect-ratio:9/16; }
+  .beat .meta { padding:6px 8px; } .beat .id { font-weight:700; } .beat .rung { color:var(--pass); }
+  .beat .pending { color:var(--skip); } .beat .ph { color:var(--mute); font-size:12px; margin-top:2px; }
+  dialog { width:min(1100px, 95vw); border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); padding:14px; }
+  dialog::backdrop { background:#0008; }
+  dialog .row { display:grid; grid-template-columns: 1fr 1.2fr; gap:14px; } dialog .row > div:last-child { max-height:75vh; overflow:auto; }
+  .th { width:84px; border-radius:4px; cursor:pointer; margin:0 4px 4px 0; border:2px solid transparent; } .th:hover { border-color:#4a7dd8; }
+  .pr { color:var(--mute); font-size:11px; font-style:italic; max-height:90px; overflow:auto; margin-top:2px; }
+  dialog video { width:100%; max-height:70vh; background:#000; border-radius:6px; }
+  dialog table { width:100%; border-collapse:collapse; font-size:12px; } dialog td { border-top:1px solid var(--line); padding:4px; vertical-align:top; }
+  .v-PASS { color:var(--pass); font-weight:700; } .v-FAIL, .v-FAIL\ \(timed\ out\), .v-FAIL\ \(error\) { color:var(--fail); font-weight:700; }
+  .close { float:right; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } #crumbs, #beats { height:auto; max-height:60vh; }
+    dialog .row { grid-template-columns: 1fr; } dialog .row > div:last-child { max-height:none; } }
+</style></head>
+<body>
+<header><h1 id="title">Job breadcrumbs</h1><div class="sub" id="sub"></div></header>
+<main><div id="crumbs"></div><div id="beats"></div></main>
+<dialog id="dlg"><button class="close" onclick="dlg.close()">Close</button><h2 id="dt" style="margin:0 0 8px;font-size:16px"></h2>
+  <div class="row"><div><video id="vid" controls preload="metadata"></video><img id="pic" style="display:none;width:100%;max-height:70vh;object-fit:contain;background:#000;border-radius:6px">
+    <div id="nowp" style="margin-top:6px;font-weight:600"></div><div id="made" class="ph"></div></div>
+  <div><table id="att"></table></div></div></dialog>
+<script>
+const JID = new URLSearchParams(location.search).get("job") || "";
+const F = p => p ? `/files/${encodeURIComponent(JID)}/${p}` : "";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const dur = t => t == null ? "" : (t >= 60 ? `${Math.floor(t/60)}m${String(t%60).padStart(2,"0")}s` : `${t}s`);
+let shown = 0, beats = {}, cards = {};
+function crumbClass(l) { if (l.includes("▶ STAGE")) return "stage"; if (l.includes("RUNG OFF")) return "off";
+  if (l.includes("→ PASS") || l.includes("■")) return "pass"; if (l.includes("→ FAIL")) return "fail"; return ""; }
+function card(b) {
+  const ph = Object.entries(b.phrases || {}).map(([k, v]) => `${esc(k)}: “${esc(v)}”`).join("<br>");
+  const last = b.attempts.length ? b.attempts[b.attempts.length - 1] : null;
+  const status = b.rung ? `<span class="rung">${esc(b.provider || b.rung)}</span> · ${dur(b.secs)}`
+                        : `<span class="pending">working… ${last ? esc(last.rung) + " " + esc(last.verdict) : ""}</span>`;
+  return `<div class="img" style="${b.thumb ? `background-image:url('${esc(F(b.thumb))}?v=${esc(b.done)}')` : ""}">${b.thumb ? "" : (b.rung ? "no preview" : "…")}</div>
+    <div class="meta"><span class="id">${esc(b.beat)}</span> · ${status}<div class="ph">${ph}</div></div>`;
+}
+function show(path, label) {
+  const isImg = /\.(jpe?g|png|webp)$/i.test(path || "");
+  vid.style.display = path && !isImg ? "" : "none"; pic.style.display = path && isImg ? "" : "none";
+  path = F(path);
+  if (isImg) { pic.src = path; vid.removeAttribute("src"); vid.load(); } else if (path) { vid.src = path; }
+  nowp.textContent = label || "";
+}
+function open_(k) {
+  const b = beats[k]; if (!b) return;
+  dt.textContent = `${b.cut} ${b.beat} — ${b.rung ? "done with " + (b.provider || b.rung) + " in " + dur(b.secs) + " of work" + (b.waited ? ` (+${dur(b.waited)} queued)` : "") : "still working"}`;
+  show(b.asset, b.asset ? "Final: " + (b.provider || b.rung) : "");
+  made.textContent = "";
+  att.innerHTML = "<tr><td><b>time</b></td><td><b>media</b></td><td><b>tried · source · prompt</b></td><td><b>result</b></td><td><b>took</b></td></tr>" +
+    b.attempts.map((a, i) => {
+      const th = (a.media || []).map(m => m.thumb ? `<img class="th" src="${esc(F(m.thumb))}" data-p="${esc(m.path)}" data-l="${esc(a.provider)} (${esc(a.verdict)})">`
+                                                 : `<a href="#" data-p="${esc(m.path)}" data-l="${esc(a.provider)}">file</a>`).join("")
+               || (a.qc || []).map(q => `<img class="th" src="${esc(F(q))}" data-p="${esc(q)}" data-l="QC frame of ${esc(a.provider)}">`).join("")
+               || '<span class="ph">no file</span>';
+      return `<tr><td>${esc(a.t)}</td><td>${th}</td>
+        <td><b>${esc(a.rung)}</b><br>${esc(a.provider || "")}${a.prompt ? `<div class="pr">“${esc(a.prompt)}”</div>` : ""}</td>
+        <td class="v-${esc(a.verdict)}">${esc(a.verdict)}<br><span class="ph">${esc(a.why)}</span></td><td>${dur(a.secs)}</td></tr>`;
+    }).join("");
+  att.querySelectorAll("[data-p]").forEach(el => el.onclick = e => { e.preventDefault(); show(el.dataset.p, el.dataset.l); });
+  dlg.showModal();
+}
+async function tick() {
+  let s; try { s = await (await fetch(`/api/jobs/${encodeURIComponent(JID)}/breadcrumbs`, {cache: "no-store"})).json(); } catch (e) { return; }
+  document.title = `${s.status} · ${s.stage} · breadcrumbs`;
+  title.textContent = s.title || s.job; sub.textContent = `${s.job} · ${s.status} · stage ${s.stage} · updated ${s.updated}`;
+  const box = crumbs, atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  for (; shown < s.lines.length; shown++) {   // append only, never redraw (the owner's scroll is kept)
+    const d = document.createElement("div"); d.className = crumbClass(s.lines[shown]); d.textContent = s.lines[shown]; box.appendChild(d);
+  }
+  if (atEnd) box.scrollTop = box.scrollHeight;
+  for (const b of s.beats) {
+    const old = beats[b.key]; beats[b.key] = b;
+    const sig = JSON.stringify([b.rung, b.thumb, b.attempts.length, b.phrases]);
+    if (old && cards[b.key] && cards[b.key].dataset.sig === sig) continue;
+    let el = cards[b.key];
+    if (!el) {
+      let hdr = document.getElementById("cut-" + b.cut);
+      if (!hdr) { hdr = document.createElement("div"); hdr.className = "cut"; hdr.id = "cut-" + b.cut;
+        hdr.textContent = b.cut === "short" ? "Short" : "Explainer"; document.getElementById("beats").appendChild(hdr); }
+      el = cards[b.key] = document.createElement("div"); el.className = "beat " + b.cut; el.onclick = () => open_(b.key);
+      document.getElementById("beats").appendChild(el);
+    }
+    el.dataset.sig = sig; el.innerHTML = card(b);
+  }
+}
+tick(); setInterval(tick, 3000);
+</script></body></html>
