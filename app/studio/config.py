@@ -192,7 +192,9 @@ DEFAULTS = {
     "koda_qc_ferry": False,   # Tariq 2026-12-20 ABSTRACT-MEDIA-DELIVERY: no qc_* asks for our own candidates; Koda QCs her own deliveries
     "koda_spot_check": False,   # her delivered media is used on HER verdict (only deterministic checks: frozen / broken)
     "koda_stock_max": None,   # 2026-12-16: Koda stock asks - no cap (owner: only image generation is limited)
-    "koda_batch_size": 6,     # more than this -> several small batch files (one push)
+    "koda_batch_size": 11,    # owner 12-31: 11 per batch, one batch out at a time (koda_rolling_batches)
+    "koda_rolling_batches": True,
+    "koda_batch_timeout_min": 15,   # the next batch goes out when this one is answered, or after this long
     "stock_early": True,   # owner 2026-12-10: stock footage right after the source moment, before STAGE / Flow / AI pictures
     "web_stock": True,   # owner 2026-12-10: stock clips found by a private-window search engine query (web_stock.py), then the APIs             # owner 2026-12-10: beat changes zoom / whip / rotate / flash / slide in over the old shot
     "camera_energy": 1.6,             # owner 2026-12-10 "just slow pan zoom": rigid still moves travel this much faster / further

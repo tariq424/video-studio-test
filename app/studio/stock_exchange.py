@@ -320,6 +320,8 @@ def pending(cfg, job, kind, bid, suffix="", now=None):
     yet, not closed), else None. A request never sent, or already answered / closed, is not pending."""
     try:
         job = Path(job); led = _read(job); e = led["requests"].get(_rid(job, kind, bid) + suffix)
+        if e and not e.get("closed") and not e.get("batch") and e.get("queued_at"):
+            return 0.0   # 12-31: queued for her next batch - still hers, its clock starts when that batch is sent
         if not e or e.get("closed") or not e.get("batch") or not led.get("sent"): return None
         rp = repo(cfg)
         if (rp / "stock_results" / f"{e['request_id']}.json").is_file(): return None
@@ -594,6 +596,29 @@ def _pick(reqs, cap):
     return asked, [r for r in reqs if not any(r is a for a in asked)]
 
 
+def roll(cfg, job, log=print, now=None):
+    """owner 2026-12-31: Koda's next batch goes out as soon as her current one is answered (or koda_batch_timeout_min has
+    passed) - polled, never waited on. -> the batch file sent, or None."""
+    try:
+        if not on(cfg): return None
+        job = Path(job); led = _read(job)
+        reqs = list((led.get("requests") or {}).values())
+        queued = [e for e in reqs if not e.get("closed") and not e.get("batch") and e.get("queued_at")]
+        if not queued or not led.get("sent"): return None
+        rp = repo(cfg); _pull(rp)
+        out = [e for e in reqs if e.get("batch") and not e.get("closed")
+               and not (rp / "stock_results" / f"{e['request_id']}.json").is_file()]
+        lim = float(cfg.get("koda_batch_timeout_min", 15)) * 60
+        t = now or time.time()
+        if out and t - min(float(e.get("sent_at") or t) for e in out) < lim: return None
+        log(f"Stock requests: Koda's batch is {'answered' if not out else 'past its ' + str(int(lim // 60)) + ' min'}; "
+            f"the next {min(len(queued), int(cfg.get('koda_batch_size', 11)))} go out now")
+        return send(cfg, job, log)
+    except Exception as e:
+        log(f"Stock requests: next batch not sent ({type(e).__name__}: {str(e)[:120]})")
+        return None
+
+
 def send(cfg, job, log=print):
     """The job's batch request(s): at most koda_max_per_job requests, split into files of koda_batch_size, written to
     stock_requests/ and pushed in one push. -> the first batch file, or None. Never raises."""
@@ -633,8 +658,18 @@ def send(cfg, job, log=print):
             if not asked:
                 _write(job, led)
                 return None
-            size = max(1, int(cfg.get("koda_batch_size", 6)))
+            size = max(1, int(cfg.get("koda_batch_size", 11)))
+            held = []
+            if cfg.get("koda_rolling_batches", True) and len(asked) > size:
+                # owner 2026-12-31 (job 20261231_155900: 22 asks pushed at once, all answered 33-50 min later, after every
+                # beat was filled): ONE batch of koda_batch_size now; the rest wait in the ledger (queued, still Koda's - no
+                # rung walks them) and go out as the next batch when this one is answered or koda_batch_timeout_min passes
+                asked.sort(key=lambda e: e.get("kind") != "short")
+                asked, held = asked[:size], asked[size:]
+                for e in held: e.setdefault("queued_at", time.time())
             stamp = time.strftime('%H%M%S')
+            nth = len((led.get("sent") or {}).get("batches") or [])
+            if nth: stamp += f"_r{nth + 1}"   # 12-31: a rolled batch never reuses an earlier batch's file name
             batch_specs = []
             for n in range(0, len(asked), size):
                 bid = f"{job.name}_{stamp}" + (f"_{n // size + 1}" if len(asked) > size else "")
@@ -662,6 +697,7 @@ def send(cfg, job, log=print):
                            "at": time.time(), "file": str(files[0]), "pushed": p.returncode == 0}
             _write(job, led)
         ng = sum(1 for e in asked if e.get("generate"))
+        if held: log(f"Stock requests: {len(held)} more beat(s) queued for Koda's next batch (sent when this one is answered)")
         log(f"Stock requests: {len(asked)} beat(s) to Muse in {len(files)} batch(es) ({len(asked) - ng} stock, {ng} picture(s) to make)"
             + (f"; {len(left)} more picture(s) to make left to the rungs (Koda generation cap {cfg.get('koda_max_per_job', 12)})"
                if left and cfg.get("koda_generate_on", True) else "")
@@ -1096,6 +1132,14 @@ def watch(studio, cfg_load, jobs_dir_fn, every=60):
                 chase(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True))
             except Exception as e:
                 print(f"Stock not_found chase: {type(e).__name__}: {str(e)[:120]}", flush=True)
+            try:   # 12-31: Koda's next batch for every job that has one queued
+                for lp in Path(jobs_dir_fn()).glob(f"*/build/{LEDGER}"):
+                    try: st = json.loads((lp.parent.parent / "state.json").read_text(encoding="utf-8")).get("status")
+                    except (OSError, ValueError): continue
+                    if st in ("running", "queued"):   # a finished job's queued asks stay unsent
+                        roll(cfg_load(), lp.parent.parent, log=lambda m: print(m, flush=True))
+            except Exception as e:
+                print(f"Koda batch roll: {type(e).__name__}: {str(e)[:120]}", flush=True)
             try:   # every pass: late clips are re-queued even while a job runs; poll splices only when idle
                 poll(cfg_load(), jobs_dir_fn(), log=lambda m: print(m, flush=True), busy=lambda: not idle())
             except Exception as e:

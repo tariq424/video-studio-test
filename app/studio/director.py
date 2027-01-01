@@ -521,6 +521,18 @@ def rung_walk_fire(ctx, clip):
     return rung_walk._fire_picture(ctx, "imagebot", clip, None, "ImageBot clip (webhook)")
 
 
+def koda_beats(cfg, job, bids):
+    """The Short's beats whose stock ask is with Koda (sent or queued for her next batch)."""
+    from . import stock_exchange
+    return {b for b in bids if stock_exchange.pending(cfg, job, "short", b) is not None}
+
+
+def koda_last(sections, kb):
+    """Walk order: beats Koda doesn't have first (story order kept), hers last. -> list"""
+    secs = list(sections)
+    return [x for x in secs if x.get("id") not in kb] + [x for x in secs if x.get("id") in kb]
+
+
 def koda_wait_stock(cfg, job, bids, log, stop, sleep=time.sleep, clock=time.time):
     """owner 12-30 ("koda should be the first call for stocks, then python scripts and then the rest"): before the Short's
     beats are walked, the beats whose stock ask to Koda is out wait - once, together - until her answers are in or
@@ -536,6 +548,8 @@ def koda_wait_stock(cfg, job, bids, log, stop, sleep=time.sleep, clock=time.time
         if rp is not None:
             try: stock_exchange._pull(rp)
             except Exception: pass
+        try: stock_exchange.roll(cfg, job, log)   # 12-31: her next batch as soon as this one is answered
+        except Exception: pass
         out = {}
         for b in bids:
             a = stock_exchange.pending(cfg, job, "short", b)
@@ -738,14 +752,20 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
         except Exception as e:
             if str(e) == "cancelled" or type(e).__name__ == "Paused": raise
             log(f"  Short Grok prebake skipped ({' '.join(str(e).split())[:120]})")
-    koda_wait_stock(cfg, job, [s_["id"] for s_ in spoken], log, stop)
+    # owner 2026-12-31: no hard wait for Koda before the walk. The beats NOT asked of her are walked first (our own media);
+    # the beats she has are walked last, each waiting (polled) only for its own answer, capped at koda_stock_wait_min from
+    # when her batch went out - so her time overlaps our work.
+    kb = koda_beats(cfg, job, [s_["id"] for s_ in spoken])
+    if kb: log(f"Short: {len(kb)} beat(s) held for Koda ({', '.join(sorted(kb))}); the other beats are walked first")
     budget_s, spent = float(cfg.get("beat_budget_min", 8)) * 60, {}
     ctxs = {}   # bid -> its walk context (the late ImageBot clip pass checks a clip the same way)
-    for section in flow_last(plan["sections"], fids, flow_done, flow_pics):
+    for section in koda_last(flow_last(plan["sections"], fids, flow_done, flow_pics), kb):
         if section.get("cta") or (only and section["id"] not in only):
             continue
         if stop():
             raise RuntimeError("cancelled")
+        if section["id"] in kb:
+            koda_wait_stock(cfg, job, [section["id"]], log, stop)
         if dbg:
             dbg.manual("short_fallback: Director beat")
         bid, vo = section["id"], section["vo"]

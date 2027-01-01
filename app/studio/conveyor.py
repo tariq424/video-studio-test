@@ -2245,7 +2245,7 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
         log(f"Conveyor: two loops - {len(a_list)} beat(s) to the stock loop, {fq.qsize()} straight to the rung loop"
             + (f" ({len([b for b in owed if b in ways])} owed from the on-disk queue)" if owed else ""))
         a_err = []
-        from . import gpu_lock as _gl
+        from . import gpu_lock as _gl, stock_exchange
         owner = threading.get_ident() if _gl.held_by_me() else None
 
         def stock_try(bid, allow_pend=True):
@@ -2275,16 +2275,22 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
                     if stock_try(bid) == "wait": deferred[bid] = time.time()
                 if deferred:
                     log(f"Conveyor stock loop: {len(deferred)} beat(s) wait for Koda ({', '.join(list(deferred)[:8])}); looked at "
-                        f"again every {int(cfg.get('stock_loop_retry_s', 30))} s, at most {int(cfg.get('stock_loop_wait_s', 600)) // 60} min")
+                        f"again every {int(cfg.get('stock_loop_retry_s', 30))} s, at most {int(cfg.get('stock_loop_wait_s', 900)) // 60} min after her batch went out")
                 rounds = 0
                 while deferred and not stop():
                     time.sleep(float(cfg.get("stock_loop_retry_s", 30))); rounds += 1
+                    try: stock_exchange.roll(cfg, job, log)   # 12-31: Koda's next batch the moment this one is answered
+                    except Exception: pass
                     for bid in list(deferred):
                         if stop(): break
-                        late = time.time() - deferred[bid] >= float(cfg.get("stock_loop_wait_s", 600))
+                        # 12-31: the wait counts from when HER batch went out (a beat queued for her next batch is still
+                        # hers), not from our first look
+                        age = stock_exchange.pending(cfg, job, "long", bid)
+                        late = (age is None and time.time() - deferred[bid] >= float(cfg.get("stock_loop_wait_s", 900))) \
+                            or (age is not None and age >= float(cfg.get("stock_loop_wait_s", 900)))
                         if stock_try(bid, allow_pend=not late) == "done":
                             deferred.pop(bid)
-                            if late: log(f"  {bid}: no Koda clip after {int(cfg.get('stock_loop_wait_s', 600)) // 60} min - to the rung loop")
+                            if late: log(f"  {bid}: no Koda clip after {int(cfg.get('stock_loop_wait_s', 900)) // 60} min - to the rung loop")
             except BaseException as e:
                 a_err.append(e)
             finally:
