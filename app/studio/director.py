@@ -582,7 +582,7 @@ def _koda_wait_loop(cfg, job, bids, log, stop, sleep, clock, lim, t0, rp, stock_
             first = False
         if stop(): raise RuntimeError("cancelled")
         sleep(max(1.0, min(15.0, left)))
-    w = clock() - t0
+    w = (clock() - t0) if not first else 0   # no ask was out: no wait at all
     if not first: log(f"Short: Koda's stock wait over after {w:.0f}s")
     return w
 
