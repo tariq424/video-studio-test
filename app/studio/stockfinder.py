@@ -111,6 +111,23 @@ def _off(job, bid, rec, why):
         pass
 
 
+def failure_kind(status, leads=0, candidates=0):
+    """DOTRECOVERY 01-01: blocked (leads found, none may be downloaded) / no match (nothing fits) / download failed."""
+    st = str(status or "")
+    if st == "download_failed": return "download failed"
+    if st == "review_required" or (leads and st not in ("no_verified_match", "not_found")): return "blocked"
+    return "no match"
+
+
+def failure_text(status, leads=0, candidates=0):
+    k = failure_kind(status, leads, candidates)
+    if k == "blocked":
+        return f"Stock Finder blocked: {leads} lead(s) found, none with an authorized direct download ({status})"
+    if k == "download failed":
+        return f"Stock Finder download failed: {candidates or 0} candidate(s), the download did not complete ({status})"
+    return f"Stock Finder found no downloadable clip: no match ({status}; {leads} lead(s) left for review)"
+
+
 def find(cfg, job, bid, prompt, dest, log, run=None):
     """-> (path, asset) for this beat's downloaded clip, or (None, why). Never raises."""
     if not cfg.get("stockfinder_on", True): return None, "Stock Finder is off (stockfinder_on)"
@@ -156,7 +173,7 @@ def find(cfg, job, bid, prompt, dest, log, run=None):
         if not assets:
             with _LOCK:
                 st = load(job); st["calls"][bid] = rec; _save(job, st)
-            return None, f"Stock Finder found no downloadable clip ({status}; {rec['leads']} lead(s) left for review)"
+            return None, failure_text(status, rec["leads"], res.get("candidate_count"))
         a = assets[0]
         rec.update(path=a["path"], asset={k: a.get(k) for k in ("path", "title", "source_url", "creator", "license", "license_label",
                                                                  "license_status", "duration_seconds", "width", "height", "modifications")})
