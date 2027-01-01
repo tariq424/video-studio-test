@@ -1837,6 +1837,16 @@ class Studio:
                 log(f"Smoke repair: {sum(len(v) for v in smoke.values())} flagged beat(s)")
                 smoke_repair.repair(j.dir, cfg, log, ps_.stop)
             else: log("  nothing flagged" if not smoke else "  smoke repair off")
+        if cfg.get("drop_before_checks", True) and not stop():
+            # owner 2027-01-01 (job 20261231_213933: 2 h for a 2:28 Short, 42 min of it checks after the videos were built): the
+            # videos drop as soon as the smoke repair is done; the picture checks run after, and a fix they splice in is
+            # dropped again by the edit (same file = no new upload; newest two drops kept)
+            try:
+                from . import youtube_main
+                youtube_main.queue(j.dir, delay=60)
+                log("Dropping on the main YouTube channel now (Unlisted, newest two kept), before the picture checks; "
+                    "a fix they make is dropped again")
+            except Exception as e: log(f"Early drop not queued ({type(e).__name__}: {str(e)[:120]})")
         with PostStage(j, "video_qc", log, stop, cfg, 3, _npost):   # owner 2026-12-16: Koda checks clips; enforce gates in the conveyor
             from . import video_qc
             if video_qc.mode_of(cfg) == "shadow" and not stop():
