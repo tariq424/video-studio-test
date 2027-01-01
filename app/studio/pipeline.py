@@ -88,6 +88,23 @@ def start_preflight(cfg, j, log, mode):
     return t
 
 
+def changed_spans(job_dir, mp4, smoke):
+    """DOTRECOVERY 01-01 (job 20261231_213933: 22 min of frame QC re-checked beats the conveyor had checked when it locked them):
+    -> [(a, b)] spans of the beats the smoke test flagged (re-spliced or left), [] when nothing changed, None (= check it all)
+    when a flagged beat cannot be placed on the timeline."""
+    ids = list((smoke or {}).get(Path(mp4).name) or [])
+    if not ids: return []
+    tj = Path(job_dir) / ("short" if "short" in Path(mp4).stem.lower() else "build") / "public" / "teaser.json"
+    try: beats = {str(b.get("id")): b for b in json.loads(tj.read_text(encoding="utf-8")).get("beats") or []}
+    except (OSError, ValueError): return None
+    out = []
+    for i in ids:
+        b = beats.get(str(i))
+        if not b: return None
+        a = float(b.get("start") or 0); out.append((a, a + float(b.get("dur") or 0)))
+    return out
+
+
 def _asset_preflight(cfg, j, log, mode):
     """Spec 12-19 item 3: login / service / source preflight before the FIRST beat of either cut (idempotent, never fatal)."""
     t = _PREFLIGHT.get(str(j.dir))
@@ -1889,10 +1906,14 @@ class Studio:
                     for mp4 in sorted((j.dir / "output").glob("*.mp4")):
                         if _qcs.stop(): break
                         vert = "short" in mp4.stem.lower() or "9_16" in mp4.stem
-                        log(f"Quality check: {mp4.name}")
+                        _sp = changed_spans(j.dir, mp4, smoke) if cfg.get("final_qc_changed_only", True) else None
+                        if _sp == []:
+                            log(f"Quality check: {mp4.name} - nothing changed after the conveyor checked every beat; skipped")
+                            continue
+                        log(f"Quality check: {mp4.name}" + (f" - only the {len(_sp)} span(s) changed after assembly" if _sp else ""))
                         fix = str(cfg.get("qc_mode", "report")).strip().lower() == "fix"
                         # fix: qc.py only marks (report mode); qc_repair replaces each marked span from the ladder (MSG 007)
-                        qc.qc_part(mp4, dict(cfg, qc_mode="report") if fix else cfg, log, every=4.0 if vert else 6.0, label=mp4.stem[:30], kind="short" if vert else "documentary")
+                        qc.qc_part(mp4, dict(cfg, qc_mode="report") if fix else cfg, log, every=4.0 if vert else 6.0, label=mp4.stem[:30], kind="short" if vert else "documentary", spans=_sp)
                         if fix:
                             from . import qc_repair
                             qc_repair.repair(mp4, cfg, j.dir, log, _qcs.stop, vert=vert)
@@ -1903,7 +1924,7 @@ class Studio:
                             # shots after one repair cost 14 min of the 27). storyqc.rounds.
                             storyqc.rounds(mp4, cfg, j.dir, log, _qcs.stop, vert, fix,
                                            lambda mk: qc_repair.repair(mp4, cfg, j.dir, log, _qcs.stop, vert=vert, marks=mk),
-                                           lambda open_: j.save(story_qc_open=open_))
+                                           lambda open_: j.save(story_qc_open=open_), first_only=_sp)
                         qc.qc_final(mp4, cfg, j.dir / "qc", log, every=10.0 if vert else 30.0)
                 else: log("Quality check skipped (the local vision model isn't running)")
             except Exception as e:

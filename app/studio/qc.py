@@ -368,7 +368,7 @@ def _mode(cfg):
     return m if m in ("report", "fix") else "report"
 
 
-def qc_part(path, cfg, log=print, every=4.0, label="", kind="documentary"):
+def qc_part(path, cfg, log=print, every=4.0, label="", kind="documentary", spans=None):
     """Owner, 2026-10-24: check every piece before it is stitched in. A frame every `every` seconds goes to the local vision
     model (twice, if the first check flags it); a confirmed HARD fault that persists across samples (+/- 2 s) is replaced,
     under the same sound, by a still: the frame turned right side up when it was upside down, else the nearest clean frame
@@ -384,6 +384,9 @@ def qc_part(path, cfg, log=print, every=4.0, label="", kind="documentary"):
     if d < 1.5: return path
     tmp = path.with_suffix(""); tmp.mkdir(exist_ok=True)
     times = [min(d - 0.3, 1.0 + k * every) for k in range(int(max(0.0, d - 1.0) // every) + 1)]
+    if spans is not None:   # DOTRECOVERY 01-01: only the spans changed after the conveyor's own checks
+        times = sorted({min(d - 0.3, max(0.0, t)) for a, b in spans for t in [a + 0.5] + [a + 0.5 + k * every for k in range(1, int(max(0.0, b - a - 1.0) // every) + 1)]})
+        if not times: return path
     samples = []
     for k, t in enumerate(times):
         img = tmp / f"qc{k:03}.jpg"

@@ -237,12 +237,13 @@ def marks(flagged):
     return out
 
 
-def rounds(mp4, cfg, job_dir, log, stop, vert, fix, repair, keep_open, n_repairs=2):
+def rounds(mp4, cfg, job_dir, log, stop, vert, fix, repair, keep_open, n_repairs=2, first_only=None):
     """Story QC after assembly: ONE pass over every shot, then each repair is verified by checking ONLY the spans it replaced
     (owner 2026-12-26: the conveyor already checked each beat at generation; 12-25 a second full pass after a single repair
     cost 14 of the frame QC's 27 minutes). Spans still off-story after n_repairs repairs go to the beat editor (keep_open).
     repair(marks) replaces spans; stop() is the frame-QC budget. -> the shots still off-story ([] when clean)."""
-    only, bad = None, []
+    only, bad = first_only, []   # DOTRECOVERY 01-01: first_only = the spans changed after the conveyor checked each beat
+    if only is not None and not only: return []
     for rnd in range(n_repairs + 1):
         if stop(): log("  story QC: frame-QC budget spent; what is left goes to the beat editor"); break
         bad = check(mp4, cfg, job_dir, log, vert=vert, stop=stop, only=only)

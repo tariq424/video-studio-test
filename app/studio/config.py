@@ -203,6 +203,7 @@ DEFAULTS = {
     "repair_by_clips": True,          # owner 2026-12-08: a repair re-renders only the changed beat clips and joins again (no splice)
     "card_over_picture": True,        # owner 2026-12-08: the worst case is the card over a picture, never a black card
     "open_fill_jit": False,           # owner 2026-12-08: round 2 open media is gathered in the plan; nothing fetched at render time
+    "final_qc_changed_only": True,    # DOTRECOVERY 01-01: frame/story QC only on beats changed after assembly
     "short_beat_parallel": 3,         # owner 2027-01-01: the Short's beats side by side too (same doors: director.LIMITS)
     "beat_parallel": 3,               # owner 2026-12-08: the planning stage makes this many beats side by side (engine limits: director.LIMITS)
     "render_parallel": 3,             # long videos render as this many chunks at once (1 = one piece); falls back to one piece on failure (one Chrome per render is serial; explainer.py)
