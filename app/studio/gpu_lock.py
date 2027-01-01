@@ -327,6 +327,30 @@ def reacquire(n, desc="gpu", timeout=None):
     return True
 
 
+# owner 2026-12-31 (job 20261231_155900: the Short's media was done at 16:47 and it sat ~64 min behind the explainer's
+# 82-min conveyor, which held the GPU for its whole stage): threads of THIS process waiting for the GPU (the job's two cuts
+# side by side). A long stage hands the GPU over at its safe points (hand_over) when the other cut is waiting.
+LOCAL_WANT = set()
+
+
+def hand_over(desc="gpu", log=None, settle=0.3):
+    """At a safe point (between beats): when another thread of this process waits for the GPU we hold, let it take the GPU
+    and wait to get it back (blocking - the caller's work needs the GPU, never runs without it). -> True when handed over."""
+    me = threading.get_ident()
+    if _owner != me or not (LOCAL_WANT - {me}): return False
+    if log:
+        try: log(f"  GPU handed to the other cut of this job between beats ({desc} waits for it back)")
+        except Exception: pass
+    LOCAL_WANT.add(me)
+    try:
+        n = release_all()
+        time.sleep(settle)
+        reacquire(n, desc=desc)
+    finally:
+        LOCAL_WANT.discard(me)
+    return True
+
+
 def held_by_me():
     return _owner == threading.get_ident() or _borrowed()
 

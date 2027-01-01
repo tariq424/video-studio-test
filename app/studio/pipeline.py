@@ -72,8 +72,31 @@ POST_STAGES = [("smoke", "smoke test", 900), ("smoke_repair", "smoke repair (re-
                ("qc", "frame QC", 1800)]
 
 
+_PREFLIGHT = {}   # job dir -> the background preflight thread (12-31: started beside the script)
+
+
+def start_preflight(cfg, j, log, mode):
+    """owner 2026-12-31 (job 20261231_155900: the 4-min login / service check ran after the script): the preflight runs in the
+    background while the script is written; the first asset stage joins it."""
+    if not cfg.get("preflight_beside_script", True): return None
+    k = str(j.dir)
+    t = _PREFLIGHT.get(k)
+    if t is not None: return t
+    t = threading.Thread(target=contextvars.copy_context().run, args=(_asset_preflight_now, cfg, j, log, mode), daemon=True,
+                         name=f"preflight-{j.dir.name}")
+    _PREFLIGHT[k] = t; t.start()
+    return t
+
+
 def _asset_preflight(cfg, j, log, mode):
     """Spec 12-19 item 3: login / service / source preflight before the FIRST beat of either cut (idempotent, never fatal)."""
+    t = _PREFLIGHT.get(str(j.dir))
+    if t is not None and t is not threading.current_thread():
+        t.join(float(cfg.get("preflight_join_s", 600)))   # started beside the script: usually done by now
+    _asset_preflight_now(cfg, j, log, mode)
+
+
+def _asset_preflight_now(cfg, j, log, mode):
     try:
         from . import plan_manifest as _pm
         _pm.preflight_services(cfg, j.dir, log, mode=mode)
@@ -1421,7 +1444,7 @@ class Studio:
                 gpu_held = False
             if gpu_held and st not in GPU_STAGES:
                 release_gpu()
-            if gpu_held and par["thread"] is not None and par.get("want", set()) - {threading.get_ident()}:
+            if gpu_held and par["thread"] is not None and (par.get("want", set()) | gpu_lock.LOCAL_WANT) - {threading.get_ident()}:
                 # the Short and the explainer side by side: a thread holds the GPU across its GPU stages, so at every stage
                 # boundary it hands the GPU over when this job's other video is waiting for it (they take turns, stage by stage)
                 release_gpu(); time.sleep(1.0)
@@ -1461,9 +1484,9 @@ class Studio:
                         _pr = {"prio": _sch.job_class(j.state)}
                         _sch.vram_admit(float(cfg.get("scheduler_vram_min_gb", 6)), float(cfg.get("scheduler_vram_wait_s", 120)), log)
                     _me = threading.get_ident()
-                    if not light: par.setdefault("want", set()).add(_me)
+                    if not light: par.setdefault("want", set()).add(_me); gpu_lock.LOCAL_WANT.add(_me)
                     try: _got = gpu_lock.acquire(desc=f"job:{jid}:{st}", timeout=wait_s if light else None, on_wait=None if light else _waiting, **_pr)
-                    finally: par.get("want", set()).discard(_me)
+                    finally: par.get("want", set()).discard(_me); gpu_lock.LOCAL_WANT.discard(_me)
                     if _got:
                         gpu_held = True
                     else:
@@ -1535,6 +1558,7 @@ class Studio:
                         log(f"  YouTube analysis failed ({str(e)[:120]}); the script uses the transcript only")
                 j.save(title=meta.get("title", "") or j.state.get("title", ""))   # never blank a readable title
             elif st == "script":
+                start_preflight(cfg, j, log, mode)   # 12-31: beside the script, not after it
                 if s.get("provider"): cfg["script_provider"] = s["provider"]
                 prov = cfg.get("script_provider", "claude")
                 if prov == "claude" and not cfg.get("anthropic_api_key"): raise RuntimeError("Add your Anthropic API key in Settings (or pick another Script AI).")
@@ -1587,10 +1611,10 @@ class Studio:
                     short.do_stock(j.dir, sp, cfg, log, stop); _plan_long_stock(j, mode, cfg, log, stop)
                     if "short_voice" not in j.state.get("done", []):
                         log("Footage done while the GPU was busy; the narration waits for the GPU")
-                        _me = threading.get_ident(); par.setdefault("want", set()).add(_me)
+                        _me = threading.get_ident(); par.setdefault("want", set()).add(_me); gpu_lock.LOCAL_WANT.add(_me)
                         try: gpu_lock.acquire(desc=f"job:{jid}:short_voice",
                                               on_wait=lambda m: log(f"Waiting: GPU busy ({(m or {}).get('desc') or 'another job'}) before the narration"))
-                        finally: par.get("want", set()).discard(_me)
+                        finally: par.get("want", set()).discard(_me); gpu_lock.LOCAL_WANT.discard(_me)
                         gpu_held = True
                         _need_tts(wg, cfg); short.do_voice(j.dir, sp, cfg, wg, log, stop)
                         j.mark_done("short_voice")

@@ -2315,6 +2315,8 @@ def _run(cfg, job, plan, log=print, stop=lambda: False, save=None, inv_done=None
                 idx, s, v, row, pre, rest = ways[bid]
                 if locked(job, v, state): fsq.done(bid); continue
                 pause_between_beats(job, bid)
+                if cfg.get("conveyor_hand_over", True):   # 12-31: the job's other cut waits for the GPU - its turn now
+                    _gl.hand_over(f"conveyor before {bid}", log)
                 flow_wait(v)
                 running(bid)
                 rec = beat(cfg, job, plan, s, v, secs_for(v), row, idx, prev, log, stop, named, legal, rungs=rest, floor=True)
