@@ -9,19 +9,35 @@ _IMG_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 _MOTIONS = ("push_in", "pull_back", "pan", "dolly", "crane")
 
 
-def pick_motion(text):
-    """Deterministic motion from shot + narration context."""
-    t = str(text or "").lower()
+def _keyword_motion(t):
     if re.search(r"\b(pull\s*back|pull away|zoom\s*out|reveal|widen)\b", t):
         return "pull_back"
     if re.search(r"\b(pan|across|left to right|right to left|horizontal|skyline|horizon)\b", t):
         return "pan"
     if re.search(r"\b(dolly|tracking|track along|drift)\b", t):
         return "dolly"
-    if re.search(r"\b(crane|rising|rise up|aerial|overhead|bird.?s eye|looking down)\b", t):
+    if re.search(r"\b(crane|rising|rise up|aerial|overhead|bird.?s eye|looking down|top[- ]down)\b", t):
         return "crane"
     if re.search(r"\b(push\s*in|zoom\s*in|closer|close[- ]?up)\b", t):
         return "push_in"
+    return ""
+
+
+def pick_motion(text, seed="", avoid=None):
+    """The camera move for one still. A camera word in the shot decides; otherwise (owner 2026-12-31: "what happened to
+    other camera shots like overhead shot, crane shot, dolly shots") the move is chosen per beat from all five - stable for
+    the same beat (seed) and never the same as the previous beat's (avoid)."""
+    t = str(text or "").lower()
+    k = _keyword_motion(t)
+    if k:
+        return k
+    import hashlib
+    order = ("dolly", "crane", "pan", "push_in", "pull_back")
+    i = int(hashlib.md5(f"{seed}|{t}".encode("utf-8")).hexdigest(), 16) % len(order)
+    for j in range(len(order)):
+        m = order[(i + j) % len(order)]
+        if m != avoid:
+            return m
     return "push_in"
 
 
@@ -36,8 +52,10 @@ def _landed_candidate(p):
     """Beat still on disk, not a QA frame or vision-check grab."""
     if not _ok(p):
         return False
-    n = p.name.lower()
+    n = Path(p).name.lower()
     if "_qa." in n or n.endswith("_qa") or "checkframe" in n:
+        return False
+    if n.startswith(("chip_", "_gate_", "snippet")):   # 12-31: a credit label / gate grab / snippet frame is never a beat still
         return False
     return True
 
@@ -48,7 +66,11 @@ MAKERS = ("cloudflare", "imagebot", "chatgpt", "gemini", "bing", "grok", "meta",
 def maker_of(p):
     """owner 2026-12-29 ("if it was AI generated, we should tell the source ... which rung? google flow, three.js, cloudflare"):
     a still landed by the makers names the maker that drew it - from its file or folder name - never just "makers"."""
-    for d in (Path(p).parent, Path(p).parent.parent):   # the makers walk writes who drew it (conveyor._r_makers)
+    ups = []
+    for d in list(Path(p).parents)[:4]:   # up to the beat's work folder (makers/<maker>/x.jpg -> work/<bid>/maker_name.txt)
+        ups.append(d)
+        if d.parent.name == "work": break
+    for d in ups:   # the makers walk writes who drew it (conveyor._r_makers)
         try:
             n = (d / "maker_name.txt").read_text(encoding="utf-8").strip()
             if n: return f"makers ({'Cloudflare FLUX' if n.lower() in ('cloudflare', 'flux') else n})"
@@ -76,14 +98,24 @@ def find_landed_image(job, bid, cfg=None, log=None):
     except Exception:
         pass
 
+    # 12-31 (job 20261231_155900): the work folder also holds the source snippet's credit label (chip_*.png), other rungs'
+    # rejected renders (stage.jpg, custom_code.jpg) and check frames - the old "first image in the folder" took the label
+    # (s5_1 zoomed it for 32 s). Only what a maker wrote counts: the still it recorded, its makers/ folder, its maker.jpg.
     work = job / "build" / "conveyor" / "work" / bid
     if work.is_dir():
-        for root in (work / "makers", work):
-            if not root.is_dir():
-                continue
-            for p in sorted(root.iterdir()):
+        try:
+            rec = Path((work / "landed_still.txt").read_text(encoding="utf-8").strip())
+            if _landed_candidate(rec):
+                return rec, maker_of(rec)
+        except (OSError, ValueError):
+            pass
+        mk = work / "makers"
+        if mk.is_dir():
+            for p in sorted(mk.rglob("*")):
                 if _landed_candidate(p):
                     return p, maker_of(p)
+        if _landed_candidate(work / "maker.jpg"):
+            return work / "maker.jpg", maker_of(work / "maker.jpg")
 
     kodagen = job / "assets" / f"{bid}_kodagen.jpg"
     if _landed_candidate(kodagen):
@@ -128,21 +160,23 @@ def _smooth(fr):
 
 
 def _zoompan(motion, fr):
+    # 12-31 (owner: "a barely perceptable push in ... a waste of animation time"): 30 % zoom / 17-20 % of the frame
+    # travelled over the beat, up from 12 % / 10 %
     e = _smooth(fr)
     cx, cy = "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"
     if motion == "pull_back":
-        return f"1.12-0.12*({e})", cx, cy
+        return f"1.30-0.30*({e})", cx, cy
     if motion == "pan":
-        return "1.10", f"(iw-iw/zoom)*({e})", cy
+        return "1.20", f"(iw-iw/zoom)*({e})", cy
     if motion == "dolly":
-        return f"1.05+0.1*({e})", f"(iw-iw/zoom)*0.12*({e})", cy
-    if motion == "crane":
-        return "1.10", cx, f"(ih-ih/zoom)*({e})"
-    return f"1+0.12*({e})", cx, cy
+        return f"1.08+0.18*({e})", f"(iw-iw/zoom)*0.5*({e})", cy
+    if motion == "crane":   # rises: the frame starts low and lifts to the top
+        return "1.20", cx, f"(ih-ih/zoom)*(1-({e}))"
+    return f"1+0.30*({e})", cx, cy
 
 
 # source pixels (on the 3840x2160 frame) each move travels from start to end - see _zoompan
-_TRAVEL = {"pan": 349, "crane": 196, "push_in": 206, "pull_back": 206, "dolly": 233}
+_TRAVEL = {"pan": 640, "crane": 360, "push_in": 443, "pull_back": 443, "dolly": 500}
 
 
 def render(image, secs, out, motion):

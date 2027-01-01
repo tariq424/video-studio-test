@@ -883,6 +883,9 @@ def still_clip(cfg, src):
     return f"near-still clip (motion {m:.2f} < {lo})" if m is not None and m < lo else ""
 
 
+TAIL_PUSH_MAX = 4.0   # 12-31: a clip's last frame is pushed for at most this long; a longer gap loops the clip
+
+
 def adapt_clip(src, secs, out, log=print):
     """Fit any legal clip to the beat (owner 2026-12-12: "use FFmpeg ... to crop or adapt it to fit the beat"):
       - near 16:9: cover-cropped to the frame; any other shape: the whole clip over a blurred, darker copy of itself (no heads cut);
@@ -909,6 +912,16 @@ def adapt_clip(src, secs, out, log=print):
             media.ff("-i", out, "-vf", f"tpad=stop_mode=clone:stop_duration={secs - d:.3f}", "-an", "-c:v", "libx264", "-preset",
                      "veryfast", "-crf", "16", held, timeout=120); held.replace(out)
         return out, f"{w}x{h} clip {'cropped' if not fc else 'fitted whole over a blurred fill'}, {play:.1f}s"
+    if secs - play > float(TAIL_PUSH_MAX):
+        # 12-31 (job 20261231_155900: code-drawn scenes of 12 s "then its last frame pushed in for 22.7s"; the smoke scan
+        # flagged them as held pictures): a long gap plays the clip again instead of pushing one frozen frame
+        n = int(-(-float(secs) // play)) + 1
+        lst = out.with_name(out.stem + "_list.txt")
+        lst.write_text("".join(f"file '{first.name}'\n" for _ in range(n)), encoding="utf-8")
+        media.ff("-f", "concat", "-safe", "0", "-i", lst, "-t", f"{float(secs):.3f}", "-c:v", "libx264", "-preset", "veryfast",
+                 "-crf", "16", "-pix_fmt", "yuv420p", "-r", str(FPS), out, timeout=300, cwd=str(out.parent))
+        for f in (first, lst): Path(f).unlink(missing_ok=True)
+        return out, f"{w}x{h} clip, {play:.1f}s at real speed, looped to {float(secs):.1f}s"
     # the last frame carries the rest of the beat with a rigid push that starts on the very same framing (no visible join)
     last = out.with_name(out.stem + "_last.jpg")
     media.ff("-sseof", "-0.08", "-i", first, "-frames:v", "1", "-q:v", "2", last, timeout=60)
@@ -1388,7 +1401,9 @@ def _r_makers(c):
             return None, f"{name} still rejected: {why3}"
         c["ai"] = True
         c["skip_revisit"] = True
-        try: (Path(c["tmp"]) / "maker_name.txt").write_text(str(name or ""), encoding="utf-8")   # 12-29: credit names the maker
+        try:
+            (Path(c["tmp"]) / "maker_name.txt").write_text(str(name or ""), encoding="utf-8")   # 12-29: credit names the maker
+            (Path(c["tmp"]) / "landed_still.txt").write_text(str(still), encoding="utf-8")   # 12-31: the exact file, never a guess
         except OSError: pass
         return None, f"makers landed a still ({name}); animated_still takes it"
     if not ok: return None, f"{name} picture rejected: {why2}"
@@ -1444,6 +1459,9 @@ def _person_photo(c):
     return None
 
 
+_LAST_MOTION = {}   # job -> the move the last animated still used
+
+
 def _run_animated_still(c, pic, source, *, late=False, check=True):
     from . import animated_still as ast
     key = _animated_still_key(pic)
@@ -1454,7 +1472,8 @@ def _run_animated_still(c, pic, source, *, late=False, check=True):
                                   avoid=_avoid(c)) if check else (True, "a licensed photo of the person the shot names"))
     if not ok:
         return None, f"landed still rejected: {why}"
-    motion = ast.pick_motion(f"{c['shot']} {c['vo']}")
+    motion = ast.pick_motion(f"{c['shot']} {c['vo']}", seed=c["bid"], avoid=_LAST_MOTION.get(str(c["job"])))
+    _LAST_MOTION[str(c["job"])] = motion   # 12-31: the next beat gets a different move
     try:
         ast.render(pic, c["secs"], c["out"], motion)
     except Exception as e:
@@ -1472,7 +1491,7 @@ def _run_animated_still(c, pic, source, *, late=False, check=True):
     c["animated_still_source"] = source
     c["animated_still_prompt"] = c["shot"]
     label = "stock still" if source == "stock" else source
-    return c["out"], f"animated still ({motion}) from {label}"
+    return c["out"], f"animated still ({motion}) from {label} [{Path(pic).name}]"   # 12-31: the file it moved, for the breadcrumbs
 
 
 def _r_animated_still(c):

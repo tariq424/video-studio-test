@@ -67,6 +67,10 @@ CLOSED = re.compile(r"not reachable|unreachable|\boffline\b|not answering|debug 
                     r"log ?in (required|expired)|unauthori[sz]ed|\b40[13]\b|quota|out of credits|no credits|not set up|"
                     r"not configured|no api key|api key (missing|invalid)|not installed|\bstills off\b|rung is off|"
                     r"\(\w+_on\)|ECONNREFUSED|connection refused", re.I)   # 12-26: an offline skip costs 0 s and must not switch ImageBot off for the job (a relaunch is picked up)
+# owner 2026-12-31: failures that say the rung itself can't deliver on this job (a search that finds nothing, a scene engine
+# that draws text instead of a scene) - twice in a row the same way and it is off. A picture that doesn't fit ONE beat
+# ("does not show the harbour") is not one of them: the next beat may fit (12-26 rule: the door stays open).
+TWICE = re.compile(r"found no downloadable|no_verified_match|no (usable )?results?\b|nothing found|\b0 candidates?\b|mostly text", re.I)
 RETRY_IF_UNDER = 120.0
 TIMED_OUT = re.compile(r"timed? ?out|timeout|passed the \d+ ?s cap", re.I)
 
@@ -77,6 +81,7 @@ def norm(why):
     s = re.sub(r"[a-z]:\\[^\s)'\"]*|/[^\s)'\"]+/[^\s)'\"]*", "<path>", s)
     s = re.sub(r"\d+(\.\d+)?", "#", s)
     s = re.sub(r"['\"].*?['\"]", "<q>", s)
+    s = re.sub(r"\([^()]*\)", "(..)", s)   # 12-31: the per-beat description in brackets ("mostly text (A laptop...)") is not the reason
     return re.sub(r"\s+", " ", s).strip()[:90]
 
 
@@ -95,6 +100,8 @@ class Guard:
         self.off = {}
         self.qstreak = Counter()        # quality-gate rejections in a row (never mixed with breakdowns)
         self.closed = {}                # rung -> why its door was closed this job (the postmortem list)
+        self.last_key = {}              # 12-31: the last failure reason per rung, to spot the same failure twice in a row
+        self.same_run = Counter()
 
     def blocked(self, name):
         with self.lock:
@@ -115,6 +122,7 @@ class Guard:
                 return f"  RUNG OFF: {name} -> {reason}; the next rungs take over for the rest of this job"
             if ok:
                 self.fired[name] += 1; self.streak[name] = 0; self.streak_secs[name] = 0; self.qstreak[name] = 0
+                self.same_run[name] = 0; self.last_key.pop(name, None)
                 return None
             if DECLINED.search(str(why or "")):
                 return None   # counted neither way: the streak of real failures stays where it was
@@ -135,7 +143,11 @@ class Guard:
             if name in NEVER_OFF or name in self.off:
                 return None
             key = norm(why); self.fails[name][key] += 1; n = self.fails[name][key]
+            self.same_run[name] = self.same_run[name] + 1 if self.last_key.get(name) == key else 1
+            self.last_key[name] = key
             reason = None
+            # owner 2026-12-31 (job 20261231_155900: Stock Finder missed 4 times, STAGE "mostly text" again and again): a rung
+            # that failed twice in a row the same way is off for the job
             if str(why or "").startswith("runaway") and n >= 2:
                 reason = f"{n} runaways (each stopped at its time budget)"
             elif SYSTEMIC.search(str(why or "")) and n >= 2:
@@ -144,6 +156,8 @@ class Guard:
                 # Grok 12-16 (job 141425: physics "no physical motion to model" 4 times before it switched off): the SAME
                 # "nothing here for this rung" reason twice, and the rung never fired this job
                 reason = f"{n} identical 'nothing to make' failures and no success this job: {str(why)[:100]}"
+            elif self.same_run[name] >= 2 and TWICE.search(str(why or "")):
+                reason = f"failed twice in a row the same way: {str(why)[:100]}"
             elif n >= 4 and not self.fired[name]:
                 reason = f"{n} identical failures and no success this job: {str(why)[:100]}"
             elif self.fail_secs[name] >= SPIN_SECS and not self.fired[name]:

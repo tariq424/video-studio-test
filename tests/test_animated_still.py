@@ -31,7 +31,7 @@ def test_pick_motion_and_eased_expressions():
     assert ast.pick_motion("push in close on the face") == "push_in"
     for motion in ("push_in", "pull_back", "pan", "dolly", "crane"):
         z, x, y = ast._zoompan(motion, 90)
-        assert "pow(on/" in z or (motion in ("pan", "crane") and z == "1.10")
+        assert "pow(on/" in z or (motion in ("pan", "crane") and z == "1.20")
         moving = x if motion in ("pan", "dolly") else y if motion == "crane" else z
         assert "pow(on/" in moving
 
