@@ -554,6 +554,16 @@ def koda_wait_stock(cfg, job, bids, log, stop, sleep=time.sleep, clock=time.time
     t0, first, rp = clock(), True, None
     try: rp = stock_exchange.repo(cfg)
     except Exception: pass
+    from . import gpu_lock as _gl
+    _gl.NO_GPU_WAIT.add(threading.get_ident())   # DOTRECOVERY 01-01: this wait needs no GPU; the Short may hand it over
+    try:
+        return _koda_wait_loop(cfg, job, bids, log, stop, sleep, clock, lim, t0, rp, stock_exchange)
+    finally:
+        _gl.NO_GPU_WAIT.discard(threading.get_ident())
+
+
+def _koda_wait_loop(cfg, job, bids, log, stop, sleep, clock, lim, t0, rp, stock_exchange):
+    first = True
     while True:
         if rp is not None:
             try: stock_exchange._pull(rp)
@@ -987,9 +997,18 @@ def short_fallback(job, plan, cfg, wg, log, stop, dbg=None, only=None):
                 _abort.append(e)
             finally:
                 gpu_lock.unlend()
+        from concurrent.futures import wait as _fwait
         with ThreadPoolExecutor(max_workers=_par) as _pool:
             _futs = [_pool.submit(contextvars.copy_context().run, _one, s_) for s_ in _order]   # GPU-light + made_with carry over
-            for f_ in _futs: f_.result()
+            _left = set(_futs)
+            while _left:
+                _, _left = _fwait(_left, timeout=2.0)
+                # DOTRECOVERY 01-01: every running worker only waits for Koda (network) while the explainer wants the GPU:
+                # hand it over and take it back (the waits need no GPU)
+                _running = min(_par, len(_left))
+                if (_left and gpu_lock.held_by_me() and (gpu_lock.LOCAL_WANT - {threading.get_ident()})
+                        and len(gpu_lock.NO_GPU_WAIT) >= _running):
+                    gpu_lock.hand_over("Short: beats waiting for Koda", log)
         if _abort: raise _abort[0]
         if stop(): raise RuntimeError("cancelled")
     try:

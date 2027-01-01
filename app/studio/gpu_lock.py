@@ -331,6 +331,7 @@ def reacquire(n, desc="gpu", timeout=None):
 # 82-min conveyor, which held the GPU for its whole stage): threads of THIS process waiting for the GPU (the job's two cuts
 # side by side). A long stage hands the GPU over at its safe points (hand_over) when the other cut is waiting.
 LOCAL_WANT = set()
+NO_GPU_WAIT = set()   # DOTRECOVERY 01-01: threads of this process only waiting on the network (Koda's stock), no GPU work
 
 
 def hand_over(desc="gpu", log=None, settle=0.3):
