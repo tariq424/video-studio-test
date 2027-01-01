@@ -88,7 +88,22 @@ def analyse(job):
             "critical_lane": max(tot, key=tot.get) if tot else "main",
             "rungs": {k: {kk: {"n": vv[0], "secs": vv[1]} for kk, vv in v.items()} for k, v in rungs.items()},
             "rung_totals": {k: sum(v[k][1] for v in rungs.values()) for k in ("fired", "handoff", "timeout", "failed")},
-            "gpu": dict(gpu), "sinks": sinks}
+            "gpu": dict(gpu), "sinks": sinks, "critical_path": critical_path(lanes, t_end - t0)}
+
+
+def critical_path(lanes, wall):
+    """DOTRECOVERY 01-01: the wall clock split into NON-overlapping pieces - each second goes to the one stage (of any lane)
+    that is running then and ends last (the one holding the job open). -> [{lane, stage, secs}], largest first; sums to the
+    covered wall time, with the uncovered rest as "(between stages)"."""
+    iv = [(float(r["start_s"]), float(r["start_s"]) + float(r["secs"]), lane, r["stage"]) for lane, rows in (lanes or {}).items()
+          for r in rows if float(r.get("secs") or 0) > 0]
+    cuts = sorted({0.0, float(wall)} | {x for a, b, _, _ in iv for x in (a, b) if 0 <= x <= wall})
+    tot = defaultdict(float)
+    for a, b in zip(cuts, cuts[1:]):
+        m = (a + b) / 2; on = [x for x in iv if x[0] <= m < x[1]]
+        k = max(on, key=lambda x: (round(x[1]), x[2] != "main"))[2:] if on else ("-", "(between stages)")   # a tie: the lane doing the work
+        tot[k] += b - a
+    return [{"lane": k[0], "stage": k[1], "secs": round(v, 1)} for k, v in sorted(tot.items(), key=lambda kv: -kv[1])]
 
 
 def text(a, top=10):
@@ -100,6 +115,9 @@ def text(a, top=10):
     rt = a.get("rung_totals") or {}
     if rt: out.append("  rung tries: " + ", ".join(f"{k} {v / 60:.1f} min" for k, v in rt.items()))
     if a.get("gpu"): out.append("  GPU: " + ", ".join(f"{k} {v / 60:.1f} min" for k, v in a["gpu"].items()))
+    if a.get("critical_path"):
+        out.append("  critical path (non-overlapping): " + ", ".join(f"{c['lane']}:{c['stage']} {c['secs'] / 60:.1f}"
+                                                                   for c in a["critical_path"][:8]) + " min")
     out.append(f"  top {top} sinks:")
     out += [f"    {s['secs']:6.0f}s  {s['kind']}" + (f" ({s['media_s']}s of media)" if "media_s" in s else "") for s in a["sinks"][:top]]
     return "\n".join(out)
