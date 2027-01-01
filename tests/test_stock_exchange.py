@@ -120,8 +120,9 @@ def test_delivered_splices_only_that_beat_with_provenance(tmp_path, exch, monkey
     monkeypatch.setattr(edit, "kind", lambda j: "explainer")
     monkeypatch.setattr(edit, "workspace", lambda j, k=None: Path(j) / "longedit")
     monkeypatch.setattr(edit, "open_beat", lambda j, b, c, l: calls.append(("open", b)))
-    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l: calls.append(("supply", b, src, tag)) or "c9")
+    monkeypatch.setattr(review, "supply", lambda ws, b, src, tag, c, l, **k: calls.append(("supply", b, src, tag)) or "c9")
     monkeypatch.setattr(edit, "apply_batch", lambda j, items, c, l: calls.append(("apply", [(b, cids) for b, cids, _ in items])))
+    monkeypatch.setattr(edit, "slot_for", lambda j, b, k=None: b)   # 01-01: shot id -> editor slot (identity here)
     monkeypatch.setattr(gpu_lock, "holder", lambda **k: contextlib.nullcontext())
     _deliver(rp, e)
     assert sx.poll(cfg, job.parent, log=lambda m: None, busy=lambda: True) == 0 and not calls   # never during a job

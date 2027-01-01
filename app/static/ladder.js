@@ -8,7 +8,7 @@
     chatgpt_chain: 'ChatGPT', unreal: 'Unreal Engine', blender: 'STAGE scene', video: 'AI video', cloud: 'Cloud video', marble: 'Marble 3D world',
     local_i2v_own_frame: 'Own frame, animated', wangp: 'WanGP', static_image: 'Still image', studio3d: '3D studio', physics: 'Physics',
     motion: 'Motion graphics', hyperframes: 'HyperFrames', threejs: 'three.js', illustration: 'Illustration', card: 'Headline card',
-    chart: 'Chart', flow: 'Google Flow' };
+    chart: 'Chart', flow: 'Google Flow', koda: 'Koda (late clip)' };
   const nice = (r) => RUNG[r] || String(r || 'picture').replace(/_/g, ' ');
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const short = (s, n = 140) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -37,7 +37,7 @@
     if (box.dataset.id === id && !box.hidden) { box.hidden = true; return; }
     box.dataset.id = id; box.hidden = false; box.innerHTML = store[id] || '';
   };
-  const reason = (why) => { const m = String(why || '').match(/^(failed|skipped):\s*(.*)$/s); return m ? [m[1], m[2]] : ['failed', String(why || '')]; };
+  const reason = (why) => { const m = String(why || '').match(/^(failed|skipped|replaced):\s*(.*)$/s); return m ? [m[1], m[2]] : ['failed', String(why || '')]; };
 
   window.ladderHtml = (b) => {
     if (!b) return '<div class="mut">Scrub to a beat to see its visual ladder.</div>';
@@ -45,11 +45,11 @@
     const beatN = b.n || (String(b.label || '').match(/^Beat (\d+)/) || [])[1] || '';
     if (!L.length) return '<div class="mut">No ladder record for this beat.</div>';
     return L.map((sl) => {
-      const fails = [], skips = [];
+      const fails = [], skips = [], repl = [];
       for (const f of sl.failed || []) {
         const [r, why, full] = f; const [st, txt] = reason(why); const [, fullTxt] = reason(full || why);
         const det = `<b>${esc(nice(r))}</b> — ${st}\n${esc(fullTxt || txt)}`;
-        (st === 'skipped' ? skips : fails).push(link('', nice(r) || 'note', short(txt), det));
+        (st === 'skipped' ? skips : st === 'replaced' ? repl : fails).push(link('', nice(r) || 'note', short(txt), det));
       }
       const pic = b.pic || sl.slot || '';
       let fired;
@@ -59,12 +59,13 @@
         if (typeof sl.used === 'object') sl = { ...sl, rung: sl.rung || sl.used.rung, used: sl.used.reason || sl.used.rung || '' };
         else { const m = String(sl.used).match(/^\{\s*'rung':\s*'([^']*)'.*?'reason':\s*'([^']*)'/s);
                if (m) sl = { ...sl, rung: sl.rung || m[1], used: m[2] }; }
-        const how = sl.rung ? nice(sl.rung) : String(sl.used).replace(/^[\w_]+:\s*/, '');
+        // owner 2027-01-01: the exact maker, not just the rung ("AI image" -> "AI image (Cloudflare FLUX)")
+        const how = (sl.rung ? nice(sl.rung) : String(sl.used).replace(/^[\w_]+:\s*/, '')) + (sl.provider && !String(sl.rung ? nice(sl.rung) : '').toLowerCase().includes(String(sl.provider).toLowerCase()) ? ' (' + sl.provider + ')' : '');
         const tip = short(String(sl.used).replace(/^[\w_]+:\s*/, ''), 200);
         const det = `<b>${esc(sl.rung ? nice(sl.rung) : 'Picture')}</b> — fired\n${esc(sl.used_full || sl.used)}`;
         fired = `<div class="lad2-ok">✓ ${sl.rung ? 'Fired' : 'Used'}: ${beatN ? 'Beat ' + esc(beatN) + ' · ' : ''}Source: ${link('', how, tip, det)}${pic ? ' · picture ' + esc(String(pic).replace(/^#/, '')) : ''}</div>`;
       } else fired = `<div class="lad2-fail"><b>Nothing fired</b>${pic ? ' · picture ' + esc(pic) : ''}</div>`;
-      return `<div class="lad2-slot">${fails.length ? `<div class="lad2-fail">✗ Failed: ${fails.join(', ')}</div>` : ''}${skips.length ? `<div class="lad2-skip">– Skipped: ${skips.join(', ')}</div>` : ''}${fired}</div>`;
+      return `<div class="lad2-slot">${fails.length ? `<div class="lad2-fail">✗ Failed: ${fails.join(', ')}</div>` : ''}${skips.length ? `<div class="lad2-skip">– Skipped: ${skips.join(', ')}</div>` : ''}${repl.length ? `<div class="lad2-skip">↺ Replaced: ${repl.join(', ')}</div>` : ''}${fired}</div>`;
     }).join('');
   };
 })();

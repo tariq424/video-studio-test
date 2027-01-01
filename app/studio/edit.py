@@ -347,6 +347,34 @@ def short_frames(tz):
         out.append((b["id"], a, e))
     return out, total
 
+def slot_for(job, bid, k=None):
+    """owner 2027-01-01 (job 20270101_063244): the editor slot that shows a beat a maker worked on. Shorts: the beat itself.
+    Explainers: the conveyor / plan shot id (s1_11) -> the slot whose picture came from that shot (vid/s1_11.mp4,
+    vid/s1_11_loop.mp4, or the lit card charts/_lit_s1_11.jpg drawn where it failed) -> e.g. "s1_4"; a slot id is returned as
+    it is. None when the shot is not in the finished cut."""
+    k = k or kind(job)
+    if k == "short": return bid
+    try: tz = _tl_json(job, "explainer")
+    except (OSError, ValueError): return None
+    sec = str(bid).split("_")[0]
+    rx = re.compile(rf"(?:^|_lit_){re.escape(str(bid))}(?:_loop|_\d+)?$")
+    for b in tz.get("beats") or []:
+        if b.get("id") != sec or b.get("insert"): continue
+        for sl, idx in _slots(b):
+            for i in idx:
+                stem = re.sub(r"\.\w+$", "", str(b["bgs"][i].get("src") or "").split("/")[-1])
+                if rx.search(stem): return f"{sec}_{sl}"
+    try:   # a conveyor shot with no picture in the cut is NOT the editor slot of the same name (another picture)
+        cs = json.loads((Path(job) / "build" / "conveyor" / "state.json").read_text(encoding="utf-8"))
+        if any(x == bid or str(x).startswith(f"{bid}#") for x in cs): return None
+    except (OSError, ValueError):
+        pass
+    try:
+        if any(x["id"] == bid for x in long_layout(job)): return bid
+    except Exception:
+        pass
+    return None
+
 def long_layout(job):
     """Sections and visual slots of a long video: [{id, sid, vi, start, dur, label, vo}] (start/dur in seconds of the output)."""
     if _long_kind(job) == "explainer": return explainer_layout(job)
@@ -554,7 +582,9 @@ def ladder(job, bid, k=None, visual=None):
             failed = [[str(x.get("rung") or ""), _clean(f"{st(x)}: {x.get('reason') or ''}" + (f" ({x['secs']:.0f}s)" if x.get("secs") else ""), 160)]
                       for x in rows if x is not won and not (x.get("status") == "skipped" and "already fired" in str(x.get("reason") or ""))]
             used = _clean(f"{won.get('rung')}: {won.get('reason') or ''}", 90) if won else None
-            return _bubble([{"slot": "#1", "used": used, "failed": failed, **({"rung": won.get("rung")} if won else {})}])
+            pv = (won.get("provider") or provider_of(won.get("reason"))) if won else ""
+            return _bubble([{"slot": "#1", "used": used, "failed": failed, **({"rung": won.get("rung")} if won else {}),
+                             **({"provider": pv} if pv else {})}])
         for i, line in enumerate(rows):
             line = _ANSI.sub("", str(line))
             m = re.match(r"^(.*?)  \((.*)\)$", line, re.S)
@@ -578,7 +608,9 @@ def ladder(job, bid, k=None, visual=None):
             if rung in sl["_walk"]:   # owner 2026-11-29: the ladder ran again (a resume): show only the latest walk
                 sl.update(used=None, failed=[], _walk=set(), _won=None, rung=None, used_full=None)
             sl["_walk"].add(rung)
-            if status == "fired": sl["used"] = _clean(f"{rung}: {why}", 90); sl["_won"] = sl["used"]; sl["rung"] = rung; sl["used_full"] = _clean(why, 2000)
+            if status == "fired":
+                sl["used"] = _clean(f"{rung}: {why}", 90); sl["_won"] = sl["used"]; sl["rung"] = rung; sl["used_full"] = _clean(why, 2000)
+                sl["provider"] = "Koda" if rung == "koda" else provider_of(why)
             else: sl["failed"].append([rung, _clean(f"{status}: {why}"), _clean(f"{status}: {why}", 2000)])
         elif _FAILWORD.search(msg): sl["failed"].append(["", msg, _clean(m.group(2), 2000)])
         else: sl["used"] = (sl["_won"] + " · " if sl.get("_won") else "") + _clean(msg, 90)   # the rung first, then where it was placed
@@ -590,6 +622,28 @@ def ladder(job, bid, k=None, visual=None):
         if not sl["used"]: sl["used"] = _planned(visual) or None
     for sl in slots.values(): sl.pop("_walk", None); sl.pop("_won", None)
     return _bubble(list(slots.values()))
+
+
+# owner 2027-01-01 ("Source: AI image. from what grok, cloudflare, flow, three.js, atlas? why no detail?"): the ladder names
+# the exact maker, read from the fired record ("AI image (cloudflare) -> image-to-video").
+PROVIDERS = [("cloudflare", "Cloudflare FLUX"), ("imagebot", "ImageBot"), ("grok", "Grok"), ("flow", "Google Flow"),
+             ("bing", "Bing Image Creator"), ("chatgpt", "ChatGPT"), ("meta", "Meta AI"), ("gemini", "Gemini"),
+             ("koda", "Koda"), ("pexels", "Pexels"), ("pixabay", "Pixabay"), ("openverse", "Openverse"),
+             ("wikimedia", "Wikimedia Commons"), ("commons", "Wikimedia Commons"), ("archive.org", "Internet Archive"),
+             ("stock finder", "Stock Finder"), ("stockfinder", "Stock Finder"), ("atlas", "Atlas STAGE (three.js)"),
+             ("three.js", "STAGE (three.js)"), ("stage", "STAGE (three.js)"), ("blender", "Blender"), ("unreal", "Unreal"),
+             ("rapier", "Rapier physics"), ("hyperframes", "HyperFrames"), ("remotion", "Remotion graphics"), ("wangp", "WanGP"),
+             ("flux", "FLUX"), ("dvids", "DVIDS")]
+
+
+def provider_of(why):
+    """The maker named in a ladder record's reason (first one it mentions), else ""."""
+    t = str(why or "").lower()
+    best = None
+    for key, name in PROVIDERS:
+        m = re.search(rf"(?<![a-z]){re.escape(key)}(?![a-z])", t)
+        if m and (best is None or m.start() < best[0]): best = (m.start(), name)
+    return best[1] if best else ""
 
 
 def _prompt_of(P, bid):
@@ -746,7 +800,8 @@ def open_beat(job, bid, cfg, log):
                 if not b["auto"]: b["auto"] = cur
         else:
             _long_workspace(job, cfg)
-            lb = next(x for x in long_layout(job) if x["id"] == bid)
+            lb = next((x for x in long_layout(job) if x["id"] == bid), None)
+            if lb is None: raise KeyError(f"no picture slot {bid} in this video's timeline")
             sec = {"id": bid, "vo": lb["vo"], "backdrop": {"kind": "headline", "kicker": "", "text": lb["label"][:60], "sub": ""}}
             b = rv["beats"].setdefault(bid, {"vo": lb["vo"], "secs": lb["dur"], "auto": [], "cands": [], "decision": "auto", "chosen": [],
                                              "uncertain": False, "why": "", "history": [], "busy": "", "msg": "", "notes": []})
