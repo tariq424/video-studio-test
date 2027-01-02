@@ -896,6 +896,50 @@ def _free_gb():
         return 99.0
 
 
+SLOW_FPM = 150      # owner 2027-01-01: idle PC draws the nickel pieces at 470 frames/min; the job got 60 (51 min)
+_SLOW = {"got": 0, "t": 0.0, "said": 0.0}
+
+
+def busiest(n=5):
+    """-> "name CPU%" of the n busiest processes, and the GPU load (nvidia-smi), for the slow-render note."""
+    import psutil
+    from collections import Counter
+    procs = list(psutil.process_iter(["name"]))
+    for p in procs:
+        try: p.cpu_percent(None)
+        except Exception: pass
+    time.sleep(1.0)
+    use = []
+    for p in procs:
+        try: use.append((p.cpu_percent(None), p.info["name"] or "?"))
+        except Exception: pass
+    agg = Counter()
+    for c, nm in use: agg[nm] += c
+    top = ", ".join(f"{nm} {c:.0f}%" for nm, c in agg.most_common(n) if c >= 1)
+    gpu = ""
+    try:
+        o = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+        u, mu, mt = (x.strip() for x in o.split("\n")[0].split(","))
+        gpu = f"; GPU {u}% busy, {int(mu) / 1024:.1f}/{int(mt) / 1024:.0f} GB"
+    except Exception: pass
+    return (top or "nothing busy") + gpu
+
+
+def slow_probe(got, running, cfg, log):
+    """Called once a minute while pieces render: below render_slow_fpm frames/min (with a piece running) the log names what
+    else is using the PC, at most every 5 min, so a slow render says why instead of just taking 51 min."""
+    now = time.time(); last_got, last_t = _SLOW["got"], _SLOW["t"]; _SLOW["got"], _SLOW["t"] = got, now
+    if not running or not last_t or got < last_got or now - last_t > 600: return None
+    fpm = (got - last_got) / max(1.0, now - last_t) * 60
+    if fpm >= float(cfg.get("render_slow_fpm", SLOW_FPM)) or now - _SLOW["said"] < 300: return None
+    _SLOW["said"] = now
+    try: who = busiest()
+    except Exception as e: who = f"(could not read the process list: {str(e)[:80]})"
+    log(f"  SLOW RENDER: {fpm:.0f} frames/min in the last minute (an idle PC draws ~470); busiest: {who}")
+    return fpm
+
+
 PIECE_GB = 2.5   # free RAM one running piece (its headless Chrome + frame cache share) needs to start without thrashing
 
 
@@ -974,7 +1018,9 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
     kept = sum(done(a, b, cur[(a, b)]) for a, b in parts)
     if kept: log(f"  {kept} of {len(parts)} piece(s) already rendered (kept)")
     t_start = time.time(); tries = Counter(); rendered = 0
-    k_eff, _per = split_workers(_concurrency(cmd) or 4, k)
+    # owner 2027-01-01 (render speed): one piece left to draw still got half the workers (the split assumed k pieces at once)
+    n_todo = sum(not done(a, b, cur[(a, b)]) for a, b in parts)
+    k_eff, _per = split_workers(_concurrency(cmd) or 4, min(k, max(1, n_todo)))
     if k_eff < k: log(f"  render workers: {k_eff} piece(s) at a time x {_per} worker(s) (one budget of {_concurrency(cmd) or 4}; free RAM {_free_gb():.1f} GB)")
     flags = [a for a in cmd[6:] if not a.startswith(("--public-dir=", "--log="))]
     bundle = cdir / "bundle"; stamp = cdir / "bundle.stamp"
@@ -1012,6 +1058,7 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
         # when the last one's browser is up (its first frame, or LAUNCH_GAP_S), and after a flake the count climbs back one
         # piece per clean finish.
         k_max = k_eff; clean = 0
+        _SLOW.update(got=0, t=0.0, said=0.0)
         rendered = 0; t_start = time.time()   # progress counts THIS round (2026-11-30: a second round logged 39138/7131)
         while pending or running:
             if stop():
@@ -1076,6 +1123,7 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
                 pending.insert(0, key)
             if time.time() - t_log > 60:
                 got = rendered + sum(r["n"] for r in running.values()); want = sum(b - a + 1 for a, b in todo)
+                slow_probe(got, running, cfg, log)
                 el = time.time() - t_start; rate = got / el * 60 if el > 0 else 0
                 log(f"  Rendered {got}/{want} frames ({len(running)} piece(s) running), {rate:.0f} frames/min"
                     + (f", about {(want - got) / rate:.0f} min left" if rate > 0 else ""))
