@@ -136,7 +136,7 @@ def _late_setup(tmp_path, monkeypatch):
 def test_late_clip_is_requeued_while_busy_then_spliced(tmp_path, monkeypatch):
     job, rid = _late_setup(tmp_path, monkeypatch)
     spliced = []
-    monkeypatch.setattr(sx, "apply_job", lambda cfg, j, items, log: spliced.append([e["beat"] for e, _ in items]))
+    monkeypatch.setattr(sx, "apply_job", lambda cfg, j, items, log: spliced.append([e["beat"] for e, _ in items]) or len(items))   # -> beats spliced (01-01)
     lines = []
     assert sx.poll({}, tmp_path / "jobs", log=lines.append, busy=lambda: True) == 0
     assert sx.late_pending_count() == 1 and sx.LATE["event"].is_set() and not spliced

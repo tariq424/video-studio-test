@@ -71,6 +71,9 @@ CLOSED = re.compile(r"not reachable|unreachable|\boffline\b|not answering|debug 
 # that draws text instead of a scene) - twice in a row the same way and it is off. A picture that doesn't fit ONE beat
 # ("does not show the harbour") is not one of them: the next beat may fit (12-26 rule: the door stays open).
 TWICE = re.compile(r"found no downloadable|no_verified_match|no (usable )?results?\b|nothing found|\b0 candidates?\b|mostly text", re.I)
+QUICK_MISS_S = 30.0
+PER_PHRASE = {"stockfinder", "stock_exchange"}
+NOMATCH = re.compile(r"found no downloadable|no_verified_match|no match|nothing found|\b0 candidates?\b", re.I)
 RETRY_IF_UNDER = 120.0
 TIMED_OUT = re.compile(r"timed? ?out|timeout|passed the \d+ ?s cap", re.I)
 
@@ -156,7 +159,11 @@ class Guard:
                 # Grok 12-16 (job 141425: physics "no physical motion to model" 4 times before it switched off): the SAME
                 # "nothing here for this rung" reason twice, and the rung never fired this job
                 reason = f"{n} identical 'nothing to make' failures and no success this job: {str(why)[:100]}"
-            elif self.same_run[name] >= 2 and TWICE.search(str(why or "")):
+            elif self.same_run[name] >= 2 and TWICE.search(str(why or "")) and not (
+                    name in PER_PHRASE and NOMATCH.search(str(why or "")) and float(secs or 0) < QUICK_MISS_S):
+                # owner 12-31 rule kept for misses that cost time. 2027-01-01 (nickel): two QUICK no-matches (70 s, then 4.5 s)
+                # switched the Stock Finder off for the whole Short and 7 beats never asked; a quick no-match is that phrase's
+                # answer, not a broken rung (the per-job call cap still bounds it)
                 reason = f"failed twice in a row the same way: {str(why)[:100]}"
             elif n >= 4 and not self.fired[name]:
                 reason = f"{n} identical failures and no success this job: {str(why)[:100]}"

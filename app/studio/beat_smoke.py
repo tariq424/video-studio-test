@@ -681,7 +681,11 @@ def measure(diffs, lumas, a, e, bg):
             probs.append(("stutter", f"{reps:.0%} of frames repeat while the picture moves"))
     # 2026-12-10 G2/G3/G4 (owner: "glitchy transitional jumps ... pauses of more than a second as if the video froze")
     tag = str(bg.get("tag") or "").upper()
-    if bg.get("type") != "graphic" and "CARD" not in tag:
+    # owner 2027-01-01 postmortem (nickel): a chart laid over its backdrop (_lit_<beat>.jpg) or the title card is still on
+    # purpose - its text has to be read - yet every scan flagged it "camera-hold", and the repair swapped charts for pictures
+    nm = str(bg.get("src") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    chart = bg.get("fit") == "still" and (nm.startswith(("_lit_", "_title_card", "_end_card")) or "chart" in nm)
+    if bg.get("type") != "graphic" and "CARD" not in tag and not chart:
         run = best = 0
         for x in d:
             run = run + 1 if x < HELD_DIFF else 0; best = max(best, run)

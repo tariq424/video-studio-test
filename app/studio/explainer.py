@@ -724,6 +724,40 @@ SEG_TRIES = 3
 BROWSER_EXTRA_TRIES = 2   # owner 2027-01-01: a browser-start flake gets two more tries, one piece at a time, after a pause
 BROWSER_PAUSE_S = 30
 SEG_STALL_SECS = 600
+def link_public(bundle, pub):
+    """owner 2027-01-01 postmortem: Remotion's bundle copied the whole public folder (the nickel Short: 906 s for 195 MB; the
+    code alone bundles in ~90 s). The bundle is made with an empty public folder and its public/ becomes a junction (a
+    symlink off Windows) to the job's media, so the renders read the files in place."""
+    import os
+    dst = Path(bundle) / "public"
+    if dst.exists() or os.path.islink(dst):
+        if _is_link(dst): os.rmdir(dst) if os.name == "nt" else os.unlink(dst)
+        else: shutil.rmtree(dst)
+    if os.name == "nt":
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(dst), str(Path(pub).resolve())], capture_output=True, text=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0: raise RuntimeError(f"could not link the bundle's media folder: {(r.stdout + r.stderr)[-200:]}")
+    else:
+        os.symlink(Path(pub).resolve(), dst, target_is_directory=True)
+
+
+def _is_link(p):
+    import os
+    p = Path(p)
+    try: return os.path.islink(p) or bool(getattr(os.path, "isjunction", lambda x: False)(p))
+    except OSError: return False
+
+
+def drop_bundle(bundle):
+    """Delete a bundle folder WITHOUT following its public/ link into the job's media."""
+    import os
+    dst = Path(bundle) / "public"
+    if _is_link(dst):
+        os.rmdir(dst) if os.name == "nt" else os.unlink(dst)
+    shutil.rmtree(bundle, ignore_errors=True)
+
+
+LAUNCH_GAP_S = 20   # 01-01: seconds a new piece waits for the previous piece's browser to come up
 RAM_GATE_GB = 3.0             # another piece starts only while this much RAM is free (one piece always runs)
 ERR_LINE = re.compile(r"(error|exception|failed|crash|target closed|out of memory|timed? ?out|ENOMEM|ENOSPC|killed)", re.I)
 
@@ -950,7 +984,7 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
         if not todo: break
         want_stamp = _public_stamp(pub, props)
         if not (bundle / "index.html").exists() or (stamp.read_text() if stamp.exists() else "") != want_stamp:
-            shutil.rmtree(bundle, ignore_errors=True)
+            drop_bundle(bundle)
             log(f"  bundling once for {len(todo)} piece(s)...")
             # C1 12-30: the bundle copies the whole public folder (1-12 min measured) and had no deadline; past it the node
             # tree it started is killed (procs.run_tree) and the stage fails over like any render error
@@ -958,23 +992,34 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
             bt = float(cfg.get("remotion_bundle_timeout_s", 1500)); tb = time.time()
             try:
                 with gpu_lock.off_gpu("render", log, "the pieces are bundled"):   # a folder copy: the other cut may use the GPU
-                    r = procs.run_tree([short._npx(), "remotion", "bundle", "src/Root.tsx", f"--public-dir={pub}", f"--out-dir={bundle}"],
+                    linked = cfg.get("bundle_link_public", True)
+                    if linked: (cdir / "_empty_public").mkdir(exist_ok=True)
+                    r = procs.run_tree([short._npx(), "remotion", "bundle", "src/Root.tsx",
+                                        f"--public-dir={(cdir / '_empty_public') if linked else pub}", f"--out-dir={bundle}"],
                                        bt, cwd=rdir, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired:
                 raise RuntimeError(f"bundle timed out after {bt:.0f}s (its processes were stopped)")
             if r.returncode != 0: raise RuntimeError("bundle failed: " + ((r.stdout or "") + (r.stderr or ""))[-300:])
-            log(f"  bundled in {time.time() - tb:.0f}s")
+            if linked: link_public(bundle, pub)
+            log(f"  bundled in {time.time() - tb:.0f}s" + (" (media linked, not copied)" if linked else ""))
             stamp.write_text(want_stamp)
         log(f"  rendering {len(todo)} piece(s), up to {k_eff} at a time: " + ", ".join(f"{a}-{b}" for a, b in todo[:6])
             + (" ..." if len(todo) > 6 else ""))
         pending = list(todo); running = {}; t_log = time.time(); ram_note = 0.0
+        # owner 2027-01-01 postmortem (nickel Short pre-render: 1979 frames in 51 min): pieces started together, three Chrome
+        # launches missed Remotion's fixed 25 s wait, and the render dropped to ONE piece for good. Now a piece starts only
+        # when the last one's browser is up (its first frame, or LAUNCH_GAP_S), and after a flake the count climbs back one
+        # piece per clean finish.
+        k_max = k_eff; clean = 0
         rendered = 0; t_start = time.time()   # progress counts THIS round (2026-11-30: a second round logged 39138/7131)
         while pending or running:
             if stop():
                 for r in running.values(): _kill_tree(r["p"])
                 raise RuntimeError("cancelled")
             while pending and len(running) < k_eff:
+                if any(x["n"] == 0 and time.time() - x["t0"] < LAUNCH_GAP_S for x in running.values()):
+                    break   # the previous piece's browser is still starting
                 if running and _free_gb() < RAM_GATE_GB:   # wait for a piece to finish instead of crashing one
                     if time.time() - ram_note > 300:
                         log(f"  only {_free_gb():.1f} GB RAM free: waiting for a running piece before starting another"); ram_note = time.time()
@@ -984,7 +1029,7 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
                      f"--separate-audio-to={w}", "--log=info"]
                 p = subprocess.Popen(c, cwd=rdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                      errors="replace")
-                r = {"p": p, "a": a, "b": b, "sig": sig, "tail": [], "n": 0, "moved": time.time(), "hung": False}
+                r = {"p": p, "a": a, "b": b, "sig": sig, "tail": [], "n": 0, "moved": time.time(), "hung": False, "t0": time.time()}
 
                 def pump(r=r):
                     for line in r["p"].stdout:
@@ -1005,7 +1050,11 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
                 r["th"].join(timeout=10); del running[key]
                 a, b = key
                 if r["p"].returncode == 0 and done(a, b, r["sig"]):
-                    rendered += b - a + 1; continue
+                    rendered += b - a + 1; clean += 1
+                    if k_eff < k_max and clean >= 1:
+                        k_eff += 1; clean = 0; log(f"  piece {a}-{b} finished cleanly: now {k_eff} at a time again")
+                    continue
+                clean = 0
                 tries[key] += 1
                 err = f"no new frame for {SEG_STALL_SECS // 60} min" if r["hung"] else first_error(r["tail"])
                 for f in files(a, r["sig"]): f.unlink(missing_ok=True)
@@ -1043,7 +1092,7 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
             o = cdir / f"only_{a0:06}_{b0:06}.mp4"
             media.ff("-f", "concat", "-safe", 0, "-i", lst, "-c", "copy", o, timeout=1800); lst.unlink(missing_ok=True)
             out[(a0, b0)] = o
-        shutil.rmtree(cdir / "bundle", ignore_errors=True); stamp.unlink(missing_ok=True)
+        drop_bundle(cdir / "bundle"); stamp.unlink(missing_ok=True)
         cleanup_remotion_temp(t_start - 120, log)
         return out
     vl, al = cdir / "v.txt", cdir / "a.txt"
@@ -1057,7 +1106,7 @@ def _render_chunked(job, cfg, log, stop, rdir, tmp, total, k, cmd, pub=None, cdi
         + (f" (rendered at {rendered / el * 60:.0f} frames/min)" if rendered else ""))
     # owner 2026-12-08: the beat clips stay (a repair re-renders only the clips whose shots changed, then joins again); the
     # bundle (a copy of every media file) goes
-    shutil.rmtree(cdir / "bundle", ignore_errors=True); stamp.unlink(missing_ok=True)
+    drop_bundle(cdir / "bundle"); stamp.unlink(missing_ok=True)
     for f in (vl, al): f.unlink(missing_ok=True)
     cleanup_remotion_temp(t_start - 120, log)
 

@@ -359,7 +359,7 @@ def process(cfg, job_dir, log=None):
         return False   # retried later under the same drop number (resume)
     lp, led = _ledger(job_dir)
     led.setdefault("drops", []).append(dict(n=n, sig=sig, at=time.time(), channel=channel, **rows))
-    led.pop("pending_drop", None); led.pop("drop_failed", None); led.pop("last_refusal", None)
+    led.pop("pending_drop", None); led.pop("drop_failed", None); led.pop("last_refusal", None); led.pop("drop_requested", None)
     lp.write_text(json.dumps(led, indent=1), encoding="utf-8")
     _clear_upload_failure(job_dir, say)
     if long_d is None and rows.get("short", {}).get("video_id"):   # a Short-only job: its Related video is a sibling job's explainer
@@ -539,9 +539,41 @@ def _link_only(cfg, mine, say):
     return ok
 
 
+SERVER = False   # set by server.py: only the Studio server's process keeps a drop worker alive
+
+
+def _hand_to_server(job_dir, delay):
+    """owner 2027-01-01 (nickel job): the editor ran from a repair script; its queue() thread died with the script and the
+    edited cuts were not dropped until the next restart's sweep (115th of 116). Outside the server, the drop is handed to the
+    running server; if it does not answer, the job is marked so the next start's sweep takes it first. -> how"""
+    import os
+    jd = Path(job_dir)
+    if os.environ.get("PYTEST_CURRENT_TEST"): return "test"
+    try:
+        import requests
+        r = requests.post(f"http://127.0.0.1:{os.environ.get('VS_PORT', '42020')}/api/jobs/{jd.name}/main_drop",
+                          json={"delay": delay}, timeout=10)
+        if r.ok and (r.json() or {}).get("ok"): return "server"
+    except Exception:
+        pass
+    _mark_requested(jd)
+    return "marked"
+
+
+def _mark_requested(jd):
+    lp, led = _ledger(jd)
+    try:
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        led["drop_requested"] = time.time(); lp.write_text(json.dumps(led, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def queue(job_dir, log=None, delay=0):
     """Ask the worker to save this job (after `delay` s; a later queue of the same job moves the time)."""
     global _thread
+    if not SERVER:
+        return _hand_to_server(job_dir, delay)
     with _cv:
         _due[str(job_dir)] = (time.time() + delay, log)
         if _thread is None or not _thread.is_alive():
@@ -631,7 +663,7 @@ def sweep(jobs_dir):
     n = 0
     jobs = sorted(Path(jobs_dir).iterdir()) if Path(jobs_dir).is_dir() else []
     # 2026-12-10: an upload a restart cut short ("pending_drop" in its ledger) goes first, not an hour behind ~60 done jobs
-    jobs.sort(key=lambda d: not _ledger(d)[1].get("pending_drop"))   # stable: oldest first otherwise
+    jobs.sort(key=lambda d: not (_ledger(d)[1].get("pending_drop") or _ledger(d)[1].get("drop_requested")))   # stable: oldest first otherwise
     for d in jobs:
         if (d / "state.json").is_file() and outputs(d) and finished_time(d) >= SINCE:
             queue(d, delay=180 + 60 * n); n += 1

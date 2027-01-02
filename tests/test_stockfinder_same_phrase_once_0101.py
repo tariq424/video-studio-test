@@ -35,8 +35,8 @@ def test_the_repeat_never_switches_the_rung_off(tmp_path):
         else:
             assert g.record("stockfinder", False, why, 0.1) is None
     assert not g.blocked("stockfinder")
-    # two DIFFERENT phrases missing the same way still switch it off (the 12-31 rule)
+    # two DIFFERENT phrases missing the same way and SLOWLY still switch it off (the 12-31 rule; quick misses don't, 01-01)
     for bid, q in (("b2", '"data center corridor"'), ("b3", '"electrical switchgear room"')):
         _, why = stockfinder.find(_cfg(), job, bid, q, tmp_path / "d", print, run=run)
-        g.record("stockfinder", False, why, 2.0)
+        g.record("stockfinder", False, why, 60.0)
     assert g.blocked("stockfinder")

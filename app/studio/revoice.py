@@ -49,6 +49,24 @@ def _speak(cfg, text, out, log):
     if not ok or not media.ok(out): raise RuntimeError("the narrator could not read the new line")
 
 
+def read_all(job, fixes, cfg, log=print):
+    """Every new line read in ONE narrator batch (the nickel re-voice loaded VoiceStudio's 4.6 GB model five times, ~80 s
+    each). -> speak(text, out) that hands back the line already read."""
+    import shutil, tempfile
+    from . import tts
+    wd = Path(tempfile.mkdtemp(prefix="revoice_", dir=str(Path(job) / "short" / "voice") if (Path(job) / "short" / "voice").is_dir() else None))
+    made = {text: wd / f"{bid}.wav" for bid, text in fixes.items()}
+    items = [(tts.speakable(tts.ascii_text(t), cfg), str(o)) for t, o in made.items()]
+    ok = tts.try_narration(_narrator(job, cfg), items, log, "re-voice", lambda: False)
+    if not ok: raise RuntimeError("the narrator could not read the new lines")
+
+    def speak(text, out):
+        src = made.get(text)
+        if src is None or not media.ok(src): raise RuntimeError("the narrator could not read the new line")
+        shutil.copy2(src, out)
+    return speak
+
+
 def _words(wav, text):
     from . import captions
     return [[w, round(float(a), 3), round(float(b), 3)] for w, a, b in captions.word_times(wav, text)]
@@ -162,6 +180,8 @@ def short_beats(job, fixes, cfg, log=print, speak=None):
     beats' frames (their captions) with the pictures they already show. -> [line() results]"""
     from . import edit, review, gpu_lock
     job = Path(job)
+    if speak is None and len(fixes) > 1:
+        speak = read_all(job, fixes, cfg, log)   # 01-01: one narrator load for every line (it was ~80 s per line)
     done = [line(job, bid, text, cfg, log, speak) for bid, text in fixes.items()]
     with gpu_lock.holder(desc=f"re-voice:{job.name}:{len(done)} beat(s)"):
         audio(job, cfg, log)

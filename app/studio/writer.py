@@ -542,7 +542,10 @@ def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
             plan["sections"].append({"title": s["title"], "vo": j["vo"], "visuals": vis, **({"covered": True} if cov else {})})
         thread, llm.thread = llm.thread, None   # the script chat ends here; the edit passes below are calls of their own
         plan = normalize(plan)
-        cap = int(words * (SANITY if flex else 1.0))   # the whole script, jokes and takes included, stays under this
+        # owner 2027-01-01 postmortem (nickel: 8-min target, 1095-word body, the takes and researched commentary took it to
+        # 1568 words = 9.7 min): SANITY (x1.67) is for not TRIMMING a long body; what the voice step ADDS stays within
+        # explainer_voice_cap (+10%) of the target
+        cap = int(words * (float(cfg.get("explainer_voice_cap", 1.10)) if flex else 1.0))   # jokes and takes included
         fit_length(llm, plan, secs, words, cfg, log, stop, ceil=None if flex else 1.0)
         log("Checking the script against the transcript (names, attributions, claims)...")
         plan = fact_check(llm, plan, meta, transcript, log, stop, cfg)
@@ -554,6 +557,7 @@ def write_plan(cfg, meta, transcript, minutes, log, stop=None, workdir=None):
         plan = normalize(plan)
         punch_up_long(cfg, plan, log, stop, cap=cap)
         plan = normalize(plan)
+        check_added_lines(llm, plan, transcript, log, stop, cfg)   # 01-01: the takes came after the fact check
         plan = fresh_hook(llm, plan, log)   # owner, 2026-11-19: the opening line must not repeat a later one
         plan = ensure_hook(llm, plan, log, cfg)   # owner, 2026-11-20: detect a hook; add one when there is none
         plan = proofread(llm, plan, log)   # owner, 2026-11-20: spell check before the voice records it
@@ -1145,9 +1149,11 @@ def short_commentary(cfg, plan, log, budget=None):
                     log(f"  commentary: stopped at {s['id']} (the Short would pass its {budget}-word budget)"); break
                 i = plan["sections"].index(s)
                 nb = _neighbor_narration(plan["sections"], i)
-                try: com = research_commentary(llm, c, plan.get("title", ""), s["vo"], log, "short", s["id"], neighbors=nb)
+                kept = {}
+                try: com = research_commentary(llm, c, plan.get("title", ""), s["vo"], log, "short", s["id"], neighbors=nb, keep=kept)
                 except Exception as e:
                     log(f"  commentary {s['id']} skipped ({str(e)[:120]})"); continue
+                if com and kept.get("research"): s["commentary_research"] = kept["research"]
                 if not com: continue
                 s["vo"] = order_commentary_beat_joke(s["vo"], com, _joke_span(s))
                 s["commentary"] = com; done += 1
@@ -1271,7 +1277,7 @@ def _nums(text):
     return {x.replace(",", "") for x in re.findall(r"\d(?:[\d,.]*\d)?", text or "")}
 
 
-def research_commentary(llm, cfg, title, vo, log, kind="long", sid="", neighbors=""):
+def research_commentary(llm, cfg, title, vo, log, kind="long", sid="", neighbors="", keep=None):
     """owner, 2026-11-18: deeper commentary before each joke - a little research on the section's topic (websearch.light:
     Wikipedia, then DuckDuckGo), then a tidbit / summary / opinion from it. -> the commentary, or "" (nothing found or no
     usable answer: the caller falls back to the plain take). A number in it must appear in the research or the section."""
@@ -1298,6 +1304,7 @@ def research_commentary(llm, cfg, title, vo, log, kind="long", sid="", neighbors
             max_tokens=500, check=chk)["commentary"]).strip()
     if t[-1:] not in ".!?": t += "."
     log(f"  commentary {sid} (research via {route}: \"{q}\"): {t}")
+    if keep is not None: keep["research"] = research
     return t
 
 
@@ -1311,6 +1318,61 @@ def _insert_after(vo, frac, line):
     if len(ss) < 2: return vo.rstrip() + " " + line
     k = max(1, min(len(ss) - 1, round(len(ss) * frac)))
     return " ".join(ss[:k] + [line] + ss[k:])
+
+
+ADDED_CHECK = """You check ONE line that was added to a video's narration after the script was fact-checked.
+LINE: "{line}"
+It sits in this narration: "{vo}"
+What supports it - RESEARCH (web snippets) and SOURCE (the video's own source text):
+RESEARCH:
+{research}
+SOURCE:
+{source}
+
+Every factual claim in LINE (a number, a date, a name doing something, a cause, a ranking, a "first/only/most") must be
+supported by RESEARCH, SOURCE or the narration around it. Opinion, analysis and humour are fine as long as they assert no
+unsupported fact.
+Reply with JSON only: {{"supported": true|false, "line": "<LINE unchanged if supported; else the same thought with every
+unsupported claim removed or softened so it asserts nothing new; empty string if nothing is left>", "why": "<short>"}}"""
+
+
+def check_added_lines(llm, plan, transcript, log, stop=None, cfg=None):
+    """owner 2027-01-01 postmortem (nickel job): the explainer's takes and researched commentary were added AFTER the
+    fact check, so their claims were never checked. Each added line is checked against its research and the source; an
+    unsupported claim is softened or the line dropped. Logs 'Added-line check:' (health_check needs it). -> counts"""
+    from collections import Counter
+    words = (transcript or "").split(); n = Counter()
+    if not (cfg or {}).get("check_added_lines", True): return n
+    for s in plan.get("sections") or []:
+        if stop and stop(): raise RuntimeError("stopped")
+        line = str(s.get("commentary") or s.get("take") or "").strip()
+        if not line or line not in (s.get("vo") or ""): continue
+        n["checked"] += 1
+        src = _passages(words, line, n=2, size=700) if words else "(none)"
+        def chk(j):
+            if not isinstance(j.get("supported"), bool) or not isinstance(j.get("line"), str): raise ValueError("supported + line")
+        try:
+            j = llm.trace(f"added-line {s.get('id') or ''}").chat_json(
+                "You are a careful fact checker. Reply with JSON only.",
+                ADDED_CHECK.format(line=line.replace('"', "'"), vo=str(s["vo"]).replace('"', "'")[:2500],
+                                   research=str(s.get("commentary_research") or "(none)")[:2500], source=src),
+                max_tokens=400, check=chk)
+        except Exception as e:
+            if str(e) == "stopped": raise
+            n["unchecked"] += 1; log(f"  added-line check {s.get('id') or ''}: could not check ({str(e)[:80]}); line dropped")
+            j = {"supported": False, "line": "", "why": "could not be checked"}
+        if j["supported"]: continue
+        new = " ".join(j["line"].split())
+        if new and new[-1:] not in ".!?": new += "."
+        s["vo"] = " ".join(s["vo"].replace(line, new).split())
+        for k in ("commentary", "take"):
+            if s.get(k) == line:
+                if new: s[k] = new
+                else: s.pop(k, None)
+        n["fixed" if new else "dropped"] += 1
+        log(f"  added-line check {s.get('id') or ''}: {'softened' if new else 'dropped'} ({str(j.get('why') or '')[:100]}): {line[:120]}")
+    log(f"Added-line check: {n['checked']} line(s) checked, {n['fixed']} softened, {n['dropped']} dropped")
+    return n
 
 
 def punch_up_long(cfg, plan, log, stop=None, cap=None):
@@ -1344,7 +1406,10 @@ def punch_up_long(cfg, plan, log, stop=None, cap=None):
                 if room() < 10:
                     skipped += 1; continue
                 if cfg.get("research_commentary", False) and not s.get("commentary") and room() >= 40:   # researched tidbit + summary + opinion, before the joke
-                    try: com = research_commentary(llm, cfg, plan.get("title", ""), vo, log, "long", sid, neighbors=nb)
+                    kept = {}
+                    try:
+                        com = research_commentary(llm, cfg, plan.get("title", ""), vo, log, "long", sid, neighbors=nb, keep=kept)
+                        if com and kept.get("research"): s["commentary_research"] = kept["research"]
                     except Exception as e:
                         if str(e) == "stopped": raise
                         log(f"  commentary {sid} skipped ({str(e)[:120]})")

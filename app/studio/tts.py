@@ -447,6 +447,7 @@ def _voicestudio_up(cfg, start=True, wait=120):
     exe = Path(cfg.get("voicestudio_exe") or _localappdata() / "Programs/VoiceStudio/VoiceStudio.exe")
     if not exe.is_file(): return False
     subprocess.Popen([str(exe)], close_fds=True, creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    _VS_OPENED["by_us"] = True   # 01-01: we opened it, so we close it after the narration
     t0 = time.time()
     while time.time() - t0 < wait:
         time.sleep(3)
@@ -529,6 +530,40 @@ def cloned_ready(cfg, start=True):
     if not (narrator_cache(cfg) / "models" / "melo" / "checkpoint.pth").is_file(): return f"the American Narrator model cache is missing ({narrator_cache(cfg)})"
     if not narrator_ref(cfg).is_file(): return f"your voice sample is missing ({narrator_ref(cfg)})"
     return ""
+
+
+_VS_LATER = {}
+_VS_OPENED = {}
+
+
+def _vs_close(log):
+    """owner 2027-01-01 ("voicestudio is a compute hog. it must not stay open"): after the narration VoiceStudio is closed
+    - its app and its backend on the API port - when Studio opened it. One the owner opened by hand is left alone."""
+    if not _VS_OPENED.pop("by_us", False): return
+    if os.name != "nt": return
+    try:
+        ps = ("$p = (Get-NetTCPConnection -LocalPort 3900 -State Listen -ErrorAction SilentlyContinue).OwningProcess;"
+              "$all = @(); if ($p) { $all += $p; $all += (Get-CimInstance Win32_Process -Filter \"ProcessId=$p\").ParentProcessId };"
+              "$all += (Get-Process VoiceStudio -ErrorAction SilentlyContinue).Id;"
+              "$all | Where-Object { $_ } | ForEach-Object { Stop-Process -Id $_ -ErrorAction SilentlyContinue }")
+        subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], capture_output=True, timeout=60,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        log("  VoiceStudio closed after the narration (it is not left running)")
+    except Exception as ex:
+        log(f"  VoiceStudio not closed ({str(ex)[:100]})")
+
+
+def _vs_unload_later(cfg, log, secs):
+    """Keep the model for the job's next narration; unloaded after secs if none comes (owner: no model stays loaded)."""
+    import threading
+    _vs_cancel_later()
+    t = threading.Timer(secs, lambda: (_vs_unload(cfg, log), _vs_close(log))); t.daemon = True; t.start(); _VS_LATER["t"] = t
+    log(f"  VoiceStudio model kept for this job's other narration (unloaded in {secs / 60:.0f} min if it is not needed)")
+
+
+def _vs_cancel_later():
+    t = _VS_LATER.pop("t", None)
+    if t is not None: t.cancel()
 
 
 def _vs_unload(cfg, log):
@@ -634,7 +669,10 @@ def cloned_batch(cfg, items, log, tag="voice", stop=lambda: False):
                 for r in raws: r.unlink(missing_ok=True)
                 if i % 10 == 0: log(f"  {tag}: {i}/{len(todo)} part(s) in your original voice")
         finally:
-            _vs_unload(cfg, log)
+            if cfg.get("voicestudio_keep_for_next"):   # 01-01: the job's other cut reads next - one model load for both
+                _vs_unload_later(cfg, log, float(cfg.get("voicestudio_keep_s", 900)))
+            else:
+                _vs_cancel_later(); _vs_unload(cfg, log); _vs_close(log)
     else:
         ref = Path(tempfile.gettempdir()) / f"studio_voice_ref_{os.getpid()}.wav"
         media.ff("-i", narrator_ref(cfg), "-map", "0:a:0", "-ac", 1, "-c:a", "pcm_s16le", ref)

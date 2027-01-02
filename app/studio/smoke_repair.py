@@ -199,7 +199,9 @@ def repair(job, cfg, log=print, stop=lambda: False):
     cap = limits.cap(cfg, "smoke_repair_max")   # owner 2026-12-16: None = every flagged beat; the time budget stays
     before = st.get("edit_target")
     for name, flagged in sorted(smoke.items(), key=lambda kv: "short" not in kv[0].lower()):   # the Short first (Grok 12-16)
-        if stop() or time.monotonic() > deadline:
+        # owner 2027-01-01 postmortem (nickel): 7 s before the budget ran out the explainer was re-scanned (2.5 min) only to
+        # stop with "budget spent" - no re-scan unless the time left covers at least one re-render
+        if stop() or time.monotonic() + float(cfg.get("smoke_repair_secs_per_beat", 200)) > deadline:
             log(f"  smoke repair: budget spent before {name}; {len(flagged)} beat(s) left for the beat editor"); continue
         k = "short" if "short" in name.lower() else "long"
         pub = job / ("short" if k == "short" else "build") / "public"

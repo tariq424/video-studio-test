@@ -111,6 +111,18 @@ def scheduler_state():
     return jsonify(on=k is not None, tasks=k.views() if k else [], summary=k.summary() if k else {},
                    gpu=gpu_lock.status(), wants=gpu_lock.wants())
 
+@app.post("/api/jobs/<jid>/main_drop")
+def job_main_drop(jid):
+    """Drop this job's edited cuts on the main channel (Unlisted) after `delay` s: an edit made outside the server (a repair
+    script) hands its drop here, because its own worker thread would die with it."""
+    from studio import youtube_main
+    b = request.get_json(silent=True) or {}
+    j = studio.job(jid)
+    if not (j.dir / "state.json").exists(): return jsonify(ok=False, msg="no such job"), 404
+    youtube_main.queue(j.dir, delay=max(0.0, min(3600.0, float(b.get("delay") or 0))))
+    return jsonify(ok=True)
+
+
 @app.post("/api/jobs/<jid>/priority")
 def job_priority(jid):
     """W-010: set a job's class (urgent | normal | background | maintenance) and optional soft deadline (minutes from now)."""
@@ -875,6 +887,7 @@ if __name__ == "__main__":
             print(f"Google Photos backup sweep skipped: {e}", flush=True)
         try:   # owner, 2026-11-12: every finished video (and its linked Short) is saved Private on the main channel
             from studio import youtube_main
+            youtube_main.SERVER = True
             n = youtube_main.sweep(config.load()["jobs_dir"])
             if n: print(f"Main channel save: {n} finished job(s) queued", flush=True)
         except Exception as e:

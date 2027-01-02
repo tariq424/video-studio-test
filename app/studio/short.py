@@ -381,6 +381,8 @@ def write_short(cfg, meta, transcript, secs, mode, long_title, log, stop, srcdir
             if plan.get("editorial_warnings"):
                 jargon_check(llm, plan, cfg, log, source_notes=notes)   # the review gave up: explanations still go in (protected)
         punch_up(cfg, plan, log, force=smoke, budget=None if smoke else int(total * 1.05))   # smoke: every beat gets its joke here; otherwise only beats still without one; extra asides only while the budget allows
+        from .writer import check_added_lines
+        check_added_lines(llm, plan, transcript, log, stop, cfg)   # 01-01: takes and commentary came after the fact check
         if not smoke:
             from .writer import fresh_hook, ensure_hook, proofread
             plan = fresh_hook(llm, plan, log)   # owner, 2026-11-19: the opening line must not repeat a later one

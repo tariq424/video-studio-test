@@ -843,6 +843,27 @@ def _framed(src, out, W, H, keep):
         return None
 
 
+LOW_FPS = 20.0
+# repeated frames out (mpdecimate keeps the timing), then motion-compensated in-betweens back to 30 fps
+SMOOTH = "mpdecimate=hi=64*4:lo=64:frac=0.33,minterpolate=fps=30:mi_mode=mci:mc_mode=aobmc:vsbmc=1"
+
+
+def true_fps(src, secs=10.0):
+    """Distinct pictures per second over the clip's first `secs` (a clip tagged 30 fps that holds each picture 2-3 frames
+    plays at 10-15). 30.0 when it can't be measured."""
+    import subprocess
+    from . import media
+    try:
+        r = subprocess.run(["ffmpeg", "-v", "info", "-t", f"{float(secs):.2f}", "-i", str(src), "-an", "-vf",
+                            "mpdecimate=hi=64*4:lo=64:frac=0.33", "-f", "null", "-"], capture_output=True, text=True, timeout=120)
+        import re as _re
+        n = [int(x) for x in _re.findall(r"frame=\s*(\d+)", r.stderr)]
+        d = min(float(secs), float(media.dur(src) or 0))
+        return n[-1] / d if n and d > 0.5 else 30.0
+    except Exception:
+        return 30.0
+
+
 def _fit(cfg, job, k, entry, secs, log, licence=""):
     """A delivered clip smaller than the frame: the beat's stretch of it, Real-ESRGAN (Lanczos when that can't run),
     whole over a blurred fill - never a crop of an archival 4:3 picture. A full-size clip is used as it is.
@@ -861,11 +882,21 @@ def _fit(cfg, job, k, entry, secs, log, licence=""):
                 f"({w}x{h}) in a framed window, not upscaled or cropped")
             return out
         raise RuntimeError("could not frame the clip without changing it")
+    low = w and true_fps(src, keep) < LOW_FPS   # owner 2027-01-01: Koda's clips say 30 fps but hold each picture 2-3 frames
     if not w or (w >= W and h >= H) or (k == "short" and h >= H) or (k != "short" and w >= W):
-        return src
+        if not low: return src
+        work.mkdir(parents=True, exist_ok=True)
+        out = work / "smooth.mp4"
+        media.ff("-i", src, "-t", f"{keep:.2f}", "-an", "-vf", SMOOTH, "-c:v", "libx264", "-crf", 16, "-pix_fmt", "yuv420p",
+                 out, timeout=600)
+        log(f"  stock exchange {entry['beat']}: clip repeats its frames (about {true_fps(src, keep):.0f} real fps): "
+            f"frames blended to a smooth 30 fps")
+        return out
     work.mkdir(parents=True, exist_ok=True)
     cut = work / "cut.mp4"
-    media.ff("-i", src, "-t", f"{keep:.2f}", "-an", "-c:v", "libx264", "-crf", 16, "-pix_fmt", "yuv420p", cut, timeout=300)
+    media.ff("-i", src, "-t", f"{keep:.2f}", "-an", *(["-vf", SMOOTH] if low else []), "-c:v", "libx264", "-crf", 16,
+             "-pix_fmt", "yuv420p", cut, timeout=600)
+    if low: log(f"  stock exchange {entry['beat']}: clip repeats its frames: frames blended to a smooth 30 fps")
     up = grok_rung.upscale(cfg, cut, work, log, W=W, H=H, job=job) or cut
     out = work / "fit.mp4"
     if grok_rung.fit_frame(up, out, log, W=W, H=H):
@@ -1116,6 +1147,10 @@ def reconcile(cfg, job, log=print, now=None, resend=None):
         maxa = int(cfg.get("koda_max_attempts", 3)); leases = bool(cfg.get("koda_leases_on", False))
         grace = float(cfg.get("koda_lease_grace_min", 10)) * 60
         due = False; changed = False
+        # owner 2027-01-01 postmortem: reconcile re-asked Koda for jobs that had long finished. A finished job is never
+        # re-asked (no attempt used, nothing sent); a clip she still delivers is spliced late by poll as before.
+        try: live = json.loads((job / "state.json").read_text(encoding="utf-8")).get("status") in ("running", "queued")
+        except (OSError, ValueError): live = True
         with _lock:
             led = _read(job)
             for rid, e in (led.get("requests") or {}).items():
@@ -1139,6 +1174,7 @@ def reconcile(cfg, job, log=print, now=None, resend=None):
                     why = "lease expired" if claim else "no claim and no result"
                 else:
                     continue
+                if not live: continue   # finished job: no re-ask
                 att = int(e.get("attempt") or 1); changed = True
                 if att >= maxa:
                     e["closed"] = {"status": "exhausted", "at": t, "spliced": False, "error": why, "attempts": att}
@@ -1157,7 +1193,7 @@ def reconcile(cfg, job, log=print, now=None, resend=None):
                 from . import rung_guard
                 rung_guard._postmortem(str(job), "koda_stock", m)
             except Exception: pass
-        if due:
+        if due and live:
             (resend or (lambda: send(cfg, job, log)))(); out["sent"] = True
     except Exception as x:
         log(f"Stock reconcile {Path(job).name}: {type(x).__name__}: {str(x)[:120]}")

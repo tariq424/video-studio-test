@@ -7,9 +7,13 @@ from app.studio import rung_guard
 def test_stock_finder_is_off_after_two_identical_misses():
     g = rung_guard.Guard()
     why = "Stock Finder found no downloadable clip (no_verified_match; 0 lead(s) left for review)"
-    assert g.record("stockfinder", False, why, 2) is None
-    line = g.record("stockfinder", False, why, 2)
+    assert g.record("stockfinder", False, why, 60) is None
+    line = g.record("stockfinder", False, why, 60)
     assert line and "RUNG OFF" in line and g.blocked("stockfinder")
+    # 2027-01-01: quick no-matches (each under 30 s) are that phrase's answer - the rung stays on
+    q = rung_guard.Guard()
+    assert q.record("stockfinder", False, why, 4) is None and q.record("stockfinder", False, why, 3) is None
+    assert not q.blocked("stockfinder")
 
 
 def test_stage_mostly_text_twice_is_off_even_after_an_earlier_success():

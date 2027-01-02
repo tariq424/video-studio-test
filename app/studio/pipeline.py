@@ -195,6 +195,7 @@ SMOKE_SECS = 30.0   # "smoke test" Shorts: about 75 words of narration including
 # rung that needs the GPU takes it itself, gives up after gpu_light_wait_s and the next rung runs; the beats it could not serve
 # are revisited (conveyor.revisit) as soon as this job gets the GPU. broll is GPU-light only when it is the conveyor's file check.
 GPU_LIGHT = {"conveyor", "broll", "short_stock", "short_fallback"}   # short_stock: the footage search goes first, the narration waits for the GPU
+SHARE_GPU_STAGES = {"premake", "short_premake"}   # 01-01: pre-renders never block the job's other cut
 GPU_STAGES = {"charts", "voice", "captions", "conveyor", "presenter", "motion", "stills", "premake", "assemble", "broll", "short_premake",
               "short_stock", "short_voice", "short_fallback", "short_review", "short_render"}   # every render stage (Claude: the draft left out short_render/assemble/charts)
 
@@ -548,6 +549,12 @@ def _premake_check(j, log):
     miss = man.get("missing") or []
     log("B-roll: premake's " + (f"{len(man.get('timeline_media') or [])} timeline file(s) all on disk" if not miss
                                 else f"timeline is missing {len(miss)} file(s): {', '.join(map(str, miss[:6]))}"))
+
+
+def _keep_vs(j, cfg, mode):
+    """01-01: the Short's narration keeps VoiceStudio's model loaded when this job's explainer still has to be read."""
+    if mode == "short" or "voice" in j.state.get("done", []): return cfg
+    return dict(cfg, voicestudio_keep_for_next=True)
 
 
 def _conveyed(j, cfg):
@@ -1476,7 +1483,16 @@ class Studio:
                     if self._wait_editor_reservation(j, s, log, jid):
                         release_gpu()
                         return
-                if not gpu_held:
+                # owner 2027-01-01 postmortem (nickel job): the Short's pre-render (Remotion pieces, ANGLE: light on the GPU)
+                # held the lock 54 min while the explainer's presenter waited 35 min. While both cuts of the job are in flight
+                # the pre-renders run beside the other cut's GPU stage without the lock (and hand a held lock back).
+                share = (st in SHARE_GPU_STAGES and cfg.get("premake_share_gpu", True) and par.get("thread") is not None
+                         and par["thread"].is_alive())
+                if share:
+                    if gpu_held:
+                        release_gpu()
+                    log(f"{st}: runs beside this job's other cut without holding the GPU (Remotion pieces)")
+                if not gpu_held and not share:
                     light = (st in GPU_LIGHT and cfg.get("gpu_light_on", True)
                              and (st != "broll" or _conveyed(j, cfg))
                              and (st != "short_fallback" or _director_short(j, cfg)))
@@ -1633,7 +1649,7 @@ class Studio:
                                               on_wait=lambda m: log(f"Waiting: GPU busy ({(m or {}).get('desc') or 'another job'}) before the narration"))
                         finally: par.get("want", set()).discard(_me); gpu_lock.LOCAL_WANT.discard(_me)
                         gpu_held = True
-                        _need_tts(wg, cfg); short.do_voice(j.dir, sp, cfg, wg, log, stop)
+                        _need_tts(wg, cfg); short.do_voice(j.dir, sp, _keep_vs(j, cfg, mode), wg, log, stop)
                         j.mark_done("short_voice")
                 elif st == "short_stock":
                     from . import tts
@@ -1646,12 +1662,12 @@ class Studio:
                             except Exception as e: errs.append(e)
                         th = threading.Thread(target=_stock, daemon=True); th.start()
                         log("Footage and narration run in parallel")
-                        try: short.do_voice(j.dir, sp, cfg, wg, log, stop)
+                        try: short.do_voice(j.dir, sp, _keep_vs(j, cfg, mode), wg, log, stop)
                         finally: th.join()   # never leave footage running into a retry
                         j.mark_done("short_voice")
                         if errs: raise errs[0]
                     else: short.do_stock(j.dir, sp, cfg, log, stop); _plan_long_stock(j, mode, cfg, log, stop)
-                elif st == "short_voice": _need_tts(wg, cfg); short.do_voice(j.dir, sp, cfg, wg, log, stop)
+                elif st == "short_voice": _need_tts(wg, cfg); short.do_voice(j.dir, sp, _keep_vs(j, cfg, mode), wg, log, stop)
                 elif st == "short_fallback":
                     from . import talkinghead
                     if s.get("presenter") and talkinghead.enabled(cfg): talkinghead.early(j.dir, cfg, log)   # first claim on HF GPU time
@@ -1775,6 +1791,13 @@ class Studio:
                         from . import premake; premake.run_long(j.dir, plan, cfg, log, stop)
                 elif st == "assemble":
                     from . import plan_manifest as _pm
+                    if _conveyed(j, cfg):   # owner 01-01: Koda's clips that landed after the walk replace our made pictures
+                        try:
+                            from . import conveyor as _cv
+                            if _cv.koda_swap(cfg, j.dir, plan, log, save=j.save_plan): plan = j.plan()
+                        except Exception as e_:
+                            if str(e_) == "cancelled": raise
+                            log(f"Late Koda swap skipped ({type(e_).__name__}: {str(e_)[:160]})")
                     with _pm.splice_only_assembly():
                         if j.state.get("refresh_fallbacks"):   # Full re-render with "rebuild text-card fallbacks"
                             render.refresh_fallbacks(j.dir, plan, cfg, log, stop); j.save_plan(plan); j.save(refresh_fallbacks=False)
@@ -1978,7 +2001,10 @@ def _pick_voice(j, cfg, meta, text, log):
     resume use the same voice. A job that already has one keeps it."""
     if j.state.get("kokoro_voice"): cfg["kokoro_voice"] = j.state["kokoro_voice"]; return
     from . import tts
-    v = tts.pick_voice(cfg, meta.get("title", ""), text, log)
+    # owner 2027-01-01: "Newsroom F is the only voice natural enough" - one narrator for every video (narrator_fixed);
+    # empty setting = the old per-subject pick
+    v = cfg.get("narrator_fixed", "vs_anchor_f") or tts.pick_voice(cfg, meta.get("title", ""), text, log)
+    if cfg.get("narrator_fixed", "vs_anchor_f"): log(f"Narrator: {tts.VOICE_MENU.get(v, {}).get('profile') or v} (the owner's one narrator)")
     cfg["kokoro_voice"] = v; j.save(kokoro_voice=v)
 
 def _want_wangp(wg, cfg, log):

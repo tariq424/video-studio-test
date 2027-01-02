@@ -50,8 +50,9 @@ Reply with JSON only:
   "interiors": ["what the inside looks like when shown (e.g. 'a Boeing 737 flight deck: two control yokes, not side-sticks')"],
   "places": ["where it happens"],
   "outcome": "what happened in the end, one sentence",
-  "never": ["short phrases for EVENTS or objects a picture must NEVER show because they did not happen, e.g. 'plane crash',
-            'wreckage', 'fire', 'a knife' when no weapon was confirmed, and 'a woman pilot' when both pilots are men.
+  "never": ["short phrases for EVENTS or objects a picture must NEVER show because they did not happen, e.g. for a plane
+            story 'plane crash', 'wreckage' or 'a woman pilot' when both pilots are men; 'a knife' when no weapon was confirmed.
+            Only things THIS story could wrongly be shown with: nothing from another kind of story. An empty list is fine.
             Never a place, building, product or object the story TALKS ABOUT (a data center, a server rack, a factory, a
             phone): pictures that illustrate what the narration discusses are wanted. Never style rules (faces, uniforms,
             angles) and never opinions or unconfirmed claims"]}}"""
@@ -143,7 +144,8 @@ def load(cfg, job, log=print):
                 log(f"  story facts: web check unavailable ({str(e)[:80]}); from the script and source only")
                 j = llm.chat_json("You are a careful fact checker. Reply with JSON only.", ask, max_tokens=1200)
         facts = _clean(j)
-        facts["never"] = never_events(facts.get("never"), script)
+        facts["never"] = never_events(facts.get("never"), script, about=" ".join(
+            [str(source or ""), str(_title(job) or ""), json.dumps({k: v for k, v in facts.items() if k != "never"}, ensure_ascii=False)]))
         facts = real_looks(cfg, facts, log)
     except Exception as e:
         log(f"  story facts: not made ({str(e)[:100]}); pictures use their own line only")
@@ -165,14 +167,31 @@ _STOP = {"a", "an", "the", "any", "of", "or", "and", "its", "their", "with", "fo
          "facility", "facilities", "construction", "scene", "shot", "image", "picture"}
 
 
-def never_events(items, script):
+_WHO = re.compile(r"\b(woman|women|man|men|child\w*|girl|boy|person|people|face)\b", re.I)
+_NEVER_GLUE = {"named", "not", "listed", "any", "other", "real", "wrong", "member", "members", "country", "countries", "one", "two"}
+
+
+def _stem(w):
+    return w[:-1] if len(w) > 4 and w.endswith("s") else w
+
+
+def never_events(items, script, about=""):
     """owner 2026-12-29 (job 20261229_013352, "did it have to come down to CARD?"): the sheet listed "Stargate data center
     facilities", "a data center construction site" and "a DeepSeek R1 server rack" under Never show - the very subjects of
     a video about the Stargate data center deal - and 8 good pictures (Flow's among them) were thrown away for showing a data
     center. 'Never' is for events that did not happen and wrong people; an item with no such word whose subject the narration
     talks about is dropped."""
     out, low = [], str(script or "").lower()
+    ctx = (low + " " + str(about or "").lower()) if (script or about) else ""
     for it in items or []:
+        # owner 2027-01-01 (nickel job): the sheet's examples are all from a plane story, so a mining video got "an aircraft
+        # or airline livery", "a plane crash" and "a named pilot" under Never show, and every picture prompt carried them.
+        # An item about something the story never mentions (no word of its own, besides the event word, anywhere in the
+        # script, source or the rest of the sheet) is off-topic noise: dropped.
+        own = [w for w in re.findall(r"[a-z0-9$]+", it.lower()) if w not in _STOP and len(w) > 2 and not EVENT.fullmatch(w)
+               and w not in _NEVER_GLUE]
+        who = _WHO.search(it)   # who appears (a woman where both were men) is always the story's business
+        if ctx and own and not who and not any(_stem(w) in ctx for w in own): continue
         if EVENT.search(it): out.append(it); continue
         words = [w for w in re.findall(r"[a-z0-9$-]+", it.lower()) if w not in _STOP and len(w) > 2]
         if words and any(w in low for w in words): continue   # the story is about it: illustrating it is fine

@@ -115,6 +115,24 @@ waving podium lectern microphone mic suit suits tie ties stage interview closeup
 _PLACE_BIGRAM = {"new york", "los angeles", "san francisco", "san diego", "las vegas", "el paso", "new hampshire",
                  "new zealand", "united states", "united kingdom", "hong kong", "tel aviv", "south africa", "saudi arabia",
                  "abu dhabi", "kuala lumpur", "buenos aires", "des moines"}
+_NOT_FIRST_NAME = {"so", "but", "and", "or", "yet", "why", "how", "what", "when", "where", "which", "who", "while", "then",
+                   "now", "meanwhile", "still", "even", "also", "just", "only", "here", "there", "this", "that", "these",
+                   "those", "the", "its", "our", "their", "his", "her", "every", "each", "some", "most", "many", "today",
+                   "tonight", "yesterday", "tomorrow", "after", "before", "since", "because", "if", "unless", "though",
+                   "although", "in", "on", "at", "for", "from", "with", "without", "by", "as", "of", "to", "into", "over",
+                   "under", "between", "behind", "beyond", "number", "second", "third", "first", "last", "next", "sure",
+                   "well", "yes", "no", "not", "never", "always", "maybe", "perhaps", "imagine", "remember", "meet",
+                   "welcome", "enter", "cue", "plus", "sorry", "thanks", "okay", "ok", "oh", "wow"}
+_NOT_FIRST = None   # set below
+_COUNTRY_WORDS = {"indonesia", "australia", "brazil", "russia", "canada", "china", "cuba", "philippines", "india", "japan",
+                  "france", "germany", "italy", "spain", "mexico", "iran", "iraq", "israel", "egypt", "turkey", "ukraine",
+                  "america", "britain", "england", "scotland", "ireland", "pakistan", "bangladesh", "vietnam", "thailand",
+                  "malaysia", "korea", "taiwan", "nigeria", "kenya", "ethiopia", "argentina", "chile", "peru", "colombia",
+                  "venezuela", "greece", "poland", "sweden", "norway", "finland", "denmark", "netherlands", "belgium",
+                  "switzerland", "austria", "portugal", "africa", "europe", "asia", "caledonia", "guinea", "zealand",
+                  "arabia", "emirates", "qatar", "kuwait", "oman", "yemen", "syria", "lebanon", "jordan", "afghanistan",
+                  "bermuda", "michigan", "ontario", "texas", "california", "florida", "siberia", "sulawesi", "gansu"}
+_NOT_FIRST = re.compile(r"\b(?:" + "|".join(w.capitalize() for w in sorted(_NOT_FIRST_NAME, key=len, reverse=True)) + r")\b")
 _TITLE_NAME = re.compile(
     r"\b(?:Prime Minister|Vice President|President|Senator|Governor|Mayor|Captain|General|Professor|Doctor|Dr\.?|Minister|Secretary)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)")
 
@@ -138,9 +156,12 @@ def _people_from_prose(text):
     names = [m.group(0) for m in _TITLE_NAME.finditer(text or "")]
     # 2026-12-16: "Paolo Di Lazzaro" came out as "Paolo Di" - a particle (Di, De, Van, von ...) keeps the next word
     for m in re.finditer(r"\b([A-Z][a-z]+(?:-[A-Z][a-z]+)?)\s+((?:(?:[Dd]i|[Dd]e|[Dd]a|[Dd]el|[Dd]ella|[Dd]os|[Vv]an|[Vv]on|[Dd]er|[Dd]en|[Ll]e|[Ll]a|[Dd]u|[Bb]in|[Ii]bn|[Aa]l|[Ee]l|[Tt]er|Mac)\s+){0,2}[A-Z][a-z]+(?:-[A-Z][a-z]+)?)\b",
-                         text or ""):
+                         _NOT_FIRST.sub(lambda w: w.group(0).lower(), text or "")):
         phrase = f"{m.group(1)} {m.group(2)}"
         last = m.group(2).split()[-1]
+        # owner 2027-01-01 (nickel Short): "So Indonesia basically controls..." asked Koda for footage of the person
+        # "So Indonesia". A sentence word (So, But, Why, Meanwhile...) or a country is never part of a person's name.
+        if last.lower() in _COUNTRY_WORDS or m.group(1).lower() in _COUNTRY_WORDS: continue
         if phrase.lower() in _PLACE_BIGRAM or _role_word(m.group(1)) and _role_word(last): continue
         if _role_word(last): continue
         names.append(phrase)
