@@ -61,7 +61,7 @@ def test_the_cut_has_every_frame_and_no_remotion(tmp_path, monkeypatch):
     seg = ffroute.segment(json.loads(json.dumps(_pub(tmp_path / "s")[1])), tmp_path / "s" / "public", 240, 330, tmp_path / "seg.mp4", tmp_path / "w", (W, H))
     fr2 = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames",
                           "-of", "csv=p=0", str(seg)], capture_output=True, text=True).stdout.strip()
-    assert abs(int(fr2) - 90) <= 1
+    assert int(fr2) == 90   # exactly e - a: the editor refuses a segment one frame short
 
 
 def test_overlay_panels_for_every_kind(tmp_path):

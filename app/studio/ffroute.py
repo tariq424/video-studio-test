@@ -243,6 +243,11 @@ def segment(tz, pub, a, e, out, wd, size, log=print):
         got = ffassembly.dress_span(raw, fp, a / ffassembly.FPS, float(fp.get("total") or 0), out, wd / "dress", log, icons=False)
         if Path(got) != Path(out): Path(raw).replace(out)
         else: Path(raw).unlink(missing_ok=True)
+        # exactly e - a frames (the caption pass trims by seconds and can lose the last frame: 642 for 643 on the nickel s1_4)
+        exact = wd / f"ffseg_{a}_{e}_exact.mp4"
+        media.ff("-i", out, "-vf", f"tpad=stop_mode=clone:stop=10,fps={ffassembly.FPS}", "-frames:v", e - a, "-an", "-c:v", "libx264",
+                 "-preset", "veryfast", "-crf", 17, "-pix_fmt", "yuv420p", exact, timeout=900)
+        Path(exact).replace(out)
     finally:
         ffassembly.size(1920, 1080)
     return Path(out)
