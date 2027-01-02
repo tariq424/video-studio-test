@@ -40,7 +40,10 @@ pre{background:var(--inset);border:1px solid var(--line);border-radius:8px;paddi
 .sc-seg.off{opacity:.45;cursor:default}.sc-seg.cur{background:var(--acc);color:#111;font-weight:700}
 .sc-marks{position:relative;height:8px;margin-top:2px}.sc-mk{position:absolute;top:0;height:7px;border-radius:2px;cursor:pointer;min-width:2px}
 .mk-ai{background:#e8912d}.mk-stock{background:#3b82f6}.mk-photo{background:#10b981}.mk-card{background:#9ca3af}.mk-blur{background:#a78bfa}.mk-trip{background:#14b8a6}
-.sc-bns{display:flex;flex-wrap:wrap;gap:3px;margin-top:6px}.sc-bn{padding:2px 6px;font-size:12px;min-width:28px;line-height:16px}
+.sc-bns{display:flex;flex-wrap:wrap;gap:3px;margin-top:6px}
+.sc-ths{display:flex;gap:6px;overflow-x:auto;margin-top:8px;padding-bottom:4px}.sc-th{flex:0 0 auto;width:120px;cursor:pointer;border:2px solid transparent;border-radius:6px;padding:0;background:none;text-align:left;color:inherit}
+.sc-th img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:4px;background:rgba(127,127,127,.15)}.sc-th.short img{aspect-ratio:9/16;width:70px}.sc-th.short{width:74px}
+.sc-th span{display:block;font-size:11px;line-height:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sc-th.cur{border-color:var(--acc)}.sc-bn{padding:2px 6px;font-size:12px;min-width:28px;line-height:16px}
 .sc-bn.cur{background:var(--acc);color:#111;border-color:var(--acc);font-weight:700}.sc-bn.off{opacity:.5}.sc-bn .mk-dot{width:6px;height:6px;margin:0 0 0 2px}
 .sc-wrap{display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap}.sc-main{flex:1 1 420px;min-width:0}
 .sc-lad{max-height:180px;overflow:auto;font-size:12.5px;line-height:1.45;border-left:3px solid #c0392b;background:rgba(192,57,43,.05);border-radius:6px;padding:6px 10px;margin:0 0 8px;box-sizing:border-box}
@@ -588,6 +591,7 @@ function edBar(d){const el=$('edbar');if(!el)return;const v=$('ov');const b=v?ed
 // Short / Explainer selector (edit/target), player scrubber with the beat strip, timestamp, beat at that time, Play / Stop,
 // "Edit this beat" -> edOpen(beat). Stop pauses and keeps the position, so the beat stays selected for editing.
 function fmtTs(x){x=Math.max(0,x||0);return Math.floor(x/60)+':'+(x%60).toFixed(1).padStart(4,'0')}
+let SC_TH_LAST='';
 function scDraw(){const el=$('scrub'),v=$('ov');if(!el||!v)return;const d=ED.last||{},lb=ED.beats.length?ED.beats[ED.beats.length-1]:null,D=(isFinite(v.duration)&&v.duration)||(lb?lb.start+lb.dur:0);
  const outs=d.outputs||[],tgt=d.target||(ED.kind=='short'?'short':'long');
  const has=k=>!outs.length?(k==(ED.kind=='short'?'short':'long')):outs.includes(k);
@@ -605,6 +609,8 @@ function scDraw(){const el=$('scrub'),v=$('ov');if(!el||!v)return;const d=ED.las
    return`<div class="sc-seg ${b.editable?'':'off'}" data-beat="${b.id}" data-testid="scrub-beat-btn" title="Beat ${b.n||''} · ${esc(b.label)} · ${b.id} (${fmtT(b.start)})${(b.stretches||[]).length?' — '+esc(b.stretches.map(stName).join(', ')):''}" style="left:${(b.start/D*100).toFixed(3)}%;width:${(b.dur/D*100).toFixed(3)}%" onclick="scSeek(${(b.start+Math.min(0.5,b.dur/2)).toFixed(2)})">${px>=8*lab.length+4?esc(lab):''}</div>`}).join('')}</div>`;
   h+=`<div class="sc-marks" data-testid="scrub-rung-marks">${ED.beats.flatMap(b=>(b.stretches||[]).map(s=>{const k=stKind(s);return k=='own'?'':`<div class="sc-mk mk-${k}" title="${fmtT(b.start+s.a)}–${fmtT(b.start+s.b)} · ${esc(stName(s))}${s.credit&&s.credit!=s.how?' · '+esc(s.credit):''}" style="left:${((b.start+s.a)/D*100).toFixed(3)}%;width:${(Math.max(0.15,(s.b-s.a))/D*100).toFixed(3)}%" onclick="scSeek(${(b.start+s.a+0.05).toFixed(2)})"></div>`})).join('')}</div>
   <div class="sc-bns" data-testid="scrub-beat-buttons">${ED.beats.map(b=>{const ks=[...new Set((b.stretches||[]).map(stKind).filter(k=>k!='own'))];return`<button class="sec sc-bn ${b.editable?'':'off'}" data-beat="${b.id}" title="${esc(b.label)} · ${b.id} (${fmtT(b.start)})${(b.stretches||[]).length?' — '+esc(b.stretches.map(stName).join(', ')):''}" onclick="scSeek(${(b.start+Math.min(0.5,b.dur/2)).toFixed(2)})">${ED.kind=='short'?esc((b.label||'').replace(/^Beat /,'')):b.n||b.id}${ks.map(k=>`<span class="mk-dot mk-${k}"></span>`).join('')}</button>`}).join('')}</div>
+  <div class="sc-ths" data-testid="scrub-thumbs" aria-label="The finished cut, one picture per beat">${ED.beats.map(b=>{const mid=(b.start+Math.min(b.dur/2,Math.max(0.5,b.dur-0.3))).toFixed(1),cut=ED.kind=='short'?'short':'long';   // owner 2027-01-01: what each beat shows in the finished cut
+   return`<button class="sc-th ${cut=='short'?'short':''}" data-beat="${b.id}" data-testid="scrub-thumb" title="${esc(b.label||'')} · ${b.id} (${fmtT(b.start)})${b.source?'\n'+esc(b.source):''}${b.prompt_by?'\n'+esc(b.prompt_by):''}" onclick="scSeek(${(b.start+Math.min(0.5,b.dur/2)).toFixed(2)})"><img loading="lazy" alt="" src="/api/jobs/${sel}/edit/thumb/${b.id}?t=${mid}&cut=${cut}&v=${hk(v.getAttribute('src')||'')}"><span>${esc(ED.kind=='short'?(b.label||'').replace(/^Beat /,''):String(b.n||b.id))} · ${esc(b.label||'')}</span></button>`}).join('')}</div>
   <div class="sc-key mut"><span class="mk-ai"></span>AI <span class="mk-stock"></span>stock <span class="mk-photo"></span>photo <span class="mk-card"></span>card <span class="mk-trip"></span>your other clips <span class="mk-blur"></span>blur / held frame · unmarked = your footage as filmed</div>`}
  h+=`<div class="row" style="align-items:center;gap:8px;margin-top:6px">
   <button class="sec" data-testid="scrub-play" onclick="$('ov').play()">▶ Play</button><button class="sec" data-testid="scrub-stop" onclick="$('ov').pause()">■ Stop</button>
@@ -664,7 +670,7 @@ function scTick(){const v=$('ov'),r=$('scr_r');if(!v||!r)return;const t=v.curren
  const be=document.getElementById('scr_bb'),bb=document.getElementById('scr_be');if(be){be.textContent=$('scr_b').textContent;bb.disabled=!(b&&b.editable)||!!busy;bb.title=busy?String(busy):b&&b.editable?'Open '+b.label+' in the beat editor':'No editable beat here'}
  if(window.IW)IW.setTitle(b?`${b.label} · info`:'Beat info');
  const e=$('scr_e');e.disabled=!(b&&b.editable)||!!busy||!v.paused;e.title=!v.paused?'Stop the video first':busy?String(busy):'';
- document.querySelectorAll('.sc-seg,.sc-bn').forEach(x=>x.classList.toggle('cur',!!b&&x.dataset.beat==b.id))}
+ document.querySelectorAll('.sc-seg,.sc-bn,.sc-th').forEach(x=>x.classList.toggle('cur',!!b&&x.dataset.beat==b.id));{const c=document.querySelector('.sc-th.cur');if(c&&c.dataset.beat!==SC_TH_LAST){SC_TH_LAST=c.dataset.beat;const r=c.parentElement;r.scrollLeft=c.offsetLeft-r.offsetLeft-r.clientWidth/2+c.clientWidth/2}}}
 function scEdit(){const v=$('ov');if(!v)return;v.pause();const b=edAt(v.currentTime);if(b&&b.editable)openBeat(b.id)}   // the beat editor window (2026-11-20)
 
 async function edTarget(t){try{await rvPost(`/api/jobs/${sel}/edit/target`,{target:t});ED.open=null;lastKey='';loadJobs()}catch(e){alert(e.message)}}

@@ -452,6 +452,37 @@ def _editor_owner(jid, sid):
         return False, f"Waiting: editor in use ({st.get('jid')})"
     return True, st
 
+_THUMB_GATE = __import__("threading").Semaphore(3)
+
+
+@app.get("/api/jobs/<jid>/edit/thumb/<bid>")
+def edit_thumb(jid, bid):
+    """owner 2027-01-01: the scrubber's thumbnail strip - one frame of the FINISHED cut per beat (what the viewer sees there),
+    taken at ?t= seconds from the video the editor has open (Short or Explainer); cached per output file + mtime."""
+    import re as _re, subprocess as _sp
+    from studio import edit
+    j = studio.job(jid)
+    if not _re.fullmatch(r"[a-z0-9_]{1,24}", bid): return jsonify(ok=False, msg="bad beat id"), 400
+    try: t = max(0.0, float(request.args.get("t", "0")))
+    except ValueError: return jsonify(ok=False, msg="bad time"), 400
+    want = request.args.get("cut") or edit.kind(j.dir)
+    src = j.state.get("short_output" if want == "short" else "output") or ""
+    src = Path(src) if Path(src).is_absolute() else Path(j.dir) / src
+    if not src or not src.is_file(): return jsonify(ok=False, msg="no finished video"), 404
+    cache = Path(j.dir) / "edit_thumbs"; cache.mkdir(exist_ok=True)
+    out = cache / f"{'short' if want == 'short' else 'long'}_{int(src.stat().st_mtime)}_{bid}_{int(t * 10)}.jpg"
+    if not out.exists():
+        with _THUMB_GATE:
+            if not out.exists():
+                tmp = out.with_suffix(".part.jpg")
+                _sp.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{t:.2f}", "-i", str(src), "-frames:v", "1",
+                         "-vf", "scale=240:-2", "-q:v", "5", str(tmp)], capture_output=True, timeout=30,
+                        creationflags=getattr(_sp, "CREATE_NO_WINDOW", 0))
+                if tmp.exists() and tmp.stat().st_size: tmp.replace(out)
+    if not out.exists(): return jsonify(ok=False, msg="frame grab failed"), 500
+    r = send_from_directory(str(cache), out.name); r.headers["Cache-Control"] = "max-age=86400"; return r
+
+
 @app.post("/api/jobs/<jid>/edit/target")
 def edit_target(jid):
     """A job with a Short and an explainer: which one the timeline editor works on (short | long)."""
