@@ -48,3 +48,13 @@ def test_long_text_is_left_alone(tmp_path):
     fake = _Fake({"notes": "x"})
     long = "word " * 200
     assert sources.research_brief({}, tmp_path, long, lambda m: None, llm=fake) == long and not fake.calls
+
+
+def test_the_title_is_the_research_subject(tmp_path):   # 01-02 Religions job: notes were visual notes, subject only in the title
+    src, (meta, text) = _load(tmp_path)
+    fake = _Fake({"title": "Semitic languages", "notes": "fact " * 900})
+    title = "Muslim Sharia Law and Traditions and Jewish Talmud Law are very similar"
+    out = sources.research_brief({}, src, text, lambda m: None, llm=fake, title=title)
+    prompt = fake.calls[0][0]
+    assert f"research THIS): {title}" in prompt and DESC in prompt
+    assert out.startswith(f"The subject of this video: {title}")

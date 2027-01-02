@@ -2464,6 +2464,21 @@ def _gpu_taken():
         return False
 
 
+def _landed_still(tmp):
+    """-> the still a maker landed for this walk (landed_still.txt, written by _r_makers), or None."""
+    try:
+        f = Path((Path(tmp) / "landed_still.txt").read_text(encoding="utf-8").strip())
+        return f if f.is_file() else None
+    except OSError:
+        return None
+
+
+def _still_jpg(src, dst):
+    from PIL import Image
+    Path(dst).parent.mkdir(parents=True, exist_ok=True)
+    Image.open(src).convert("RGB").save(dst, quality=92)
+
+
 def chart_beats(plan):
     return [(s, v) for s in plan.get("sections", []) if not s.get("cta") for v in s.get("visuals", [])
             if v.get("type") == "chart" and v.get("chart")]
@@ -2566,12 +2581,17 @@ def chart_pictures(cfg, job, plan, state, log=print, stop=lambda: False):
                 continue
             c["out"] = tmp / f"{rung}.mp4"; c["meta"] = {}; c["deadline"] = end; t0 = time.time()
             res, why = _timed(RUNGS[rung], c, cap, rung)
+            if not res and "animated_still takes it" in str(why):   # owner 2027-01-02: a still the makers landed IS the chart's picture
+                res = _landed_still(c["tmp"])
+                if res: why = f"{why} -> used as the chart's picture"
             tries.append({"rung": rung, "ok": bool(res), "secs": round(time.time() - t0, 1), "why": str(why)[:200],
                           **({"sub": c["meta"]["sub"]} if c["meta"].get("sub") else {})})
             log(f"  {bid} (chart picture): {rung}: {'fired' if res else 'failed'} ({time.time() - t0:.0f}s): {why}")
             if res:
                 pic = _dir(job, "chart_bg") / f"{bid}.jpg"
-                try: _mid_frame(res, pic)
+                try:
+                    if Path(res).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"): _still_jpg(res, pic)
+                    else: _mid_frame(res, pic)
                 except Exception as e: log(f"  {bid} (chart picture): no frame from the {rung} clip ({str(e)[:80]})")
                 if pic.is_file() and pic.stat().st_size > 5000 and not near_black(pic): break
                 if pic.is_file() and near_black(pic):

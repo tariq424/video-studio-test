@@ -106,8 +106,11 @@ def load(src, upload, title, credit, log):
 
 
 SHORT_WORDS = 150
-BRIEF_PROMPT = """The owner described a video they want made. Their description is the whole brief:
+BRIEF_PROMPT = """The owner described a video they want made.
 
+THE SUBJECT OF THE VIDEO (what it is about - research THIS): {subject}
+
+Their notes (instructions, angle and visual notes - follow them, but they do not change the subject):
 ---
 {desc}
 ---
@@ -119,24 +122,25 @@ instruction and angle in the description (tone, audience, what to cover, what to
 visual directions. Reply with JSON only: {{"title": "<short working title>", "notes": "<the notes>"}}"""
 
 
-def research_brief(cfg, src, text, log, stop=None, llm=None):
+def research_brief(cfg, src, text, log, stop=None, llm=None, title=""):
     """A short pasted text (under SHORT_WORDS words) is a description: research it into source notes. The owner's own words stay
     first, so every instruction and visual note in them reaches the script. Never raises: on any failure the text stays as it is."""
     if len(text.split()) >= SHORT_WORDS: return text
     try:
         if llm is None:
             from .llm import LLM
-            with LLM(cfg, log, stop) as l: return research_brief(cfg, src, text, log, stop, l)
+            with LLM(cfg, log, stop) as l: return research_brief(cfg, src, text, log, stop, l, title)
         j = llm.trace("description brief").chat_json("You are a careful researcher. Reply with JSON only.",
-                                                      BRIEF_PROMPT.format(desc=text, words=1200), max_tokens=6000, web=True)
+                                                      BRIEF_PROMPT.format(subject=(title or "").strip() or "(given in the notes below)", desc=text, words=1200), max_tokens=6000, web=True)
         notes = " ".join(str((j or {}).get("notes") or "").split()) if isinstance(j, dict) else ""
         if len(notes.split()) < 80: raise RuntimeError(f"research came back with {len(notes.split())} words")
-        out = "The owner's description of this video (follow it):\n" + text + "\n\nResearched source notes:\n" + notes
+        head = f"The subject of this video: {title.strip()}\n\n" if (title or "").strip() else ""
+        out = head + "The owner's description of this video (follow it):\n" + text + "\n\nResearched source notes:\n" + notes
         (Path(src) / "transcript.txt").write_text(out, encoding="utf-8")
         mp = Path(src) / "meta.json"
         try:
             m = json.loads(mp.read_text(encoding="utf-8"))
-            if m.get("title") in ("", "Pasted notes", "Notes") and (j.get("title") or "").strip(): m["title"] = str(j["title"]).strip()[:90]
+            if m.get("title") in ("", "Pasted notes", "Notes") and not (title or "").strip() and (j.get("title") or "").strip(): m["title"] = str(j["title"]).strip()[:90]
             m["researched_brief"] = True; mp.write_text(json.dumps(m, indent=1), encoding="utf-8")
         except Exception: pass
         log(f"  description researched into {len(notes.split())} words of source notes (your words kept first)")
