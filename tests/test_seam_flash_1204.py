@@ -8,9 +8,10 @@ from studio import edit, source_visuals as sv
 def test_dissolve_starts_cover_every_crossfaded_shot():
     props = {"beats": [{"start": 10.0, "dur": 9.0, "bgs": [{"from": 0}, {"from": 3.0}, {"from": 5.0, "cut": True}, {"from": 7.0, "user": True}]}]}
     # 10.0 s: the beat's first shot dissolves over the previous beat (Teaser.tsx SeamIn, owner 2026-12-05); 13.0 s: within the beat
-    # every shot change dissolves (double exposure, 2026-12-05): 10.0 s beat seam, 13.0 s, 15.0 s (a cut); 17.0 s is your file
-    assert edit.dissolve_starts(props) == {300, 390, 450}
-    assert edit.dissolve_starts(props, {12}) == {12, 300, 390, 450}
+    # every shot change dissolves (double exposure, 2026-12-05): 10.0 s beat seam, 13.0 s, 15.0 s (a cut); 17.0 s, your file,
+    # too since 2027-01-01 (owner: "smooth transition between snippets")
+    assert edit.dissolve_starts(props) == {300, 390, 450, 510}
+    assert edit.dissolve_starts(props, {12}) == {12, 300, 390, 450, 510}
     first = {"beats": [{"start": 0.0, "dur": 4.0, "bgs": [{"from": 0}]}]}
     assert edit.dissolve_starts(first) == set()            # the video's very first frame has nothing to dissolve from
 

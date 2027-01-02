@@ -89,8 +89,9 @@ export const Teaser: React.FC<TeaserProps> = ({ audio, total, tag, beats, progre
           0.35 s on top of the previous beat's last shot, which is still playing underneath (the 0.4 s overlap above), so there
           is no dip to black and no hard jump. Your own files and deliberate hard cuts still cut. */}
       {shots.map((x, k) => {
-        // every shot change dissolves (beat to beat and within a beat); only the video's first shot and your own files cut
-        const seam = x.start > 0 && !(x.bg as any).user;
+        // every shot change dissolves (beat to beat and within a beat, cuts too); only the video's very first shot doesn't
+        // owner 2027-01-01 ("it should be smooth transition between snippets"): supplied clips (Koda's stock, your files) dissolve too
+        const seam = x.start > 0;
         return (
           <Sequence key={"bg" + k} from={fr(x.start)} durationInFrames={fr(x.dur + OVERLAP_S + ((x.bg as any).framed ? 0.1 : 0))} premountFor={fps}>
             {seam ? <SeamIn kind={seamStyle(x.bi, x.i, k, seams === "varied")} dir={k % 2 ? -1 : 1}><Shot bg={x.bg} dur={x.dur} seed={x.seed} /></SeamIn>

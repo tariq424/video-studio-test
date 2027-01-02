@@ -98,9 +98,9 @@ def test_24fps_source_is_blended_up_to_30_not_repeated(tmp_path):
 
 def test_beats_dissolve_into_each_other():
     t = (ROOT / "remotion" / "src" / "Teaser.tsx").read_text(encoding="utf-8")
-    assert "SeamIn" in t and "SEAM_DISSOLVE_S = 0.9" in t and "OVERLAP_S = 1.0" in t and "const seam = x.start > 0 && !(x.bg as any).user" in t
+    assert "SeamIn" in t and "SEAM_DISSOLVE_S = 0.9" in t and "OVERLAP_S = 1.0" in t and "const seam = x.start > 0;" in t   # 2027-01-01: supplied clips dissolve too
     e = (ROOT / "app" / "studio" / "edit.py").read_text(encoding="utf-8")
-    assert 'if not bg.get("user") and st > 0:' in e   # a splice re-renders the seam after it
+    assert '        if st > 0:   # every shot change' in e   # a splice re-renders the seam after it (supplied clips too)
 
 
 def test_explainer_clips_play_at_real_speed():

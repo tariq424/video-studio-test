@@ -55,6 +55,25 @@ def is_user(item):
     """Your own file (supplied to a beat, or one of your clips): fit-and-render, no interpretation."""
     return bool(item.get("user") or item.get("own_n") or (item.get("clip") or {}).get("own"))
 
+PINGPONG_MAX_S = 12.0           # longer clips are not reversed (ffmpeg's reverse holds the whole clip in memory)
+
+def pingpong(sd, item):
+    """-> (relative path, usable seconds) of the clip played forward then backward, made once next to the clip; None if it
+    can't be made. Its last frame is its first, so a Loop over it never jumps."""
+    src = src_path(sd, item)
+    if not src or not src.is_file(): return None
+    try:
+        if media.dur(src) > PINGPONG_MAX_S: return None
+        out = src.with_name(src.stem + "_pp.mp4")
+        if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
+            tmp = out.with_name(out.stem + ".part.mp4")
+            media.ff("-i", src, "-filter_complex", "[0:v]split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0,format=yuv420p[v]",
+                     "-map", "[v]", "-an", "-c:v", "libx264", "-crf", 18, "-bf", 0, "-g", 30, tmp, timeout=600)
+            tmp.replace(out)
+        return str(out.relative_to(Path(sd))).replace("\\", "/"), round(max(0.2, media.dur(out) - 0.1), 3)
+    except Exception:
+        return None
+
 def user_layout(sd, items, d, mode="auto"):
     """Fit-and-render for your own media: mechanical fitting only, never a substitute or an AI still.
     Footage plays at real speed (1.0x), sped up or slowed by up to 1.5x, trimmed, cut into 2-3 chunks (hard cuts), looped or held
@@ -106,9 +125,16 @@ def user_layout(sd, items, d, mode="auto"):
             if i == last and extra > 0.05: pr["freezeAt"] = round(alloc[i] - 0.05, 3)
             emit(i, pr, alloc[i] + (extra if i == last else 0))
     elif mode == "loop":
+        # owner 2027-01-01 ("a jerky snap each time a video with camera moves is replayed"): a plain loop restarts at frame 0,
+        # so a camera move jumps from its end back to its start. The last clip slows to 1/1.5x and plays forward-and-back
+        # (ping-pong) - the picture never jumps; a clip too long to reverse in memory holds its last frame (with drift) instead.
         for i in range(len(items)):
             pr = {"rate": 1.0}
-            if i == last: pr["loop"] = round(lens[i], 3)
+            if i == last:
+                pp = pingpong(sd, items[i])
+                if pp:
+                    k = round(1 / USER_MAX, 4); pr = {"rate": k, "pingpong": pp[0], "loop": round(pp[1] / k, 3)}
+                else: pr["freezeAt"] = round(lens[i] - 0.05, 3)
             emit(i, pr, lens[i] + (max(0.0, delta) if i == last else 0))
     else:   # freeze
         mode = "freeze"
@@ -231,11 +257,14 @@ def to_bg(sd, item, props, start, story_subjects=False, dest=None, used=None):
     else:
         bg = {"type": "graphic", "g": item["g"]}
         if item.get("tag"): bg["tag"] = item["tag"]   # ILLUSTRATION / SILHOUETTE
-    if is_user(item):   # fit-and-render: no motion added (unless you asked for it), hard cuts, labelled as yours
+    if is_user(item):   # fit-and-render: no motion added (unless you asked for it), labelled as yours (dissolves in since 2027-01-01)
         bg["user"] = True
         if item.get("move"): bg["still"] = False
         if t in ("video", "stock"): bg["tag"] = item.get("tag") or "YOUR FOOTAGE"; bg.setdefault("rate", 1.0)
         elif t == "image": bg["tag"] = item.get("tag") or "FILE"
+    props = dict(props)
+    if props.get("pingpong") and t == "video": bg["src"] = media_path(props.pop("pingpong"), "fb")   # the forward-and-back copy
+    props.pop("pingpong", None)
     bg.update(props); bg["from"] = round(start, 3)
     return bg
 
@@ -1043,13 +1072,13 @@ def _tl_props(job, k, sd, bid, lay, dest, tz=None, swap_only=False):
 
 def dissolve_starts(props, framed=()):
     """Frames at which a shot crossfades over the one before it (Background.tsx / Teaser.tsx SeamIn: every shot but the very
-    first, a user file or a hard cut fades in over 0.35 s - a beat's first shot too, since 2026-12-05), plus framed shots. A splice ending there must also re-render that shot, or its first frames
+    first (user files and cuts too, 2027-01-01) fades in over 0.9 s - a beat's first shot too, since 2026-12-05), plus framed shots. A splice ending there must also re-render that shot, or its first frames
     still dissolve from the OLD picture - which then flashes on screen for a moment."""
     from .camera_moves import _shots
     out = set(framed)
     for b, bg, st, _ in _shots(props):
         # owner 2026-12-05: a beat's first shot now dissolves in too (Teaser.tsx SeamIn), so it counts as well
-        if not bg.get("user") and st > 0:   # every shot change is a double exposure now (cuts too, 2026-12-05)
+        if st > 0:   # every shot change is a double exposure now (cuts too 2026-12-05; supplied clips too 2027-01-01)
             out.add(max(1, math.floor(st * FPS_S + 0.5)))
     return out
 
