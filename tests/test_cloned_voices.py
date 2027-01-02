@@ -12,10 +12,10 @@ APP = Path(__file__).resolve().parents[1] / "app"
 
 def test_engines_are_local_and_sized_by_their_own_pace():
     for e in ("my_original", "my_american"):
-        cfg = {"tts_engine": e}
+        cfg = {"tts_engine": e, "voicestudio_off": False}
         assert tts.engine(cfg) == e and tts.is_local(cfg)
         assert tts.wpm(cfg) == tts.CLONED[e]["wpm"]
-    assert tts.wpm({"tts_engine": "my_original", "my_original_wpm": 120}) == 120
+    assert tts.wpm({"tts_engine": "my_original", "my_original_wpm": 120, "voicestudio_off": False}) == 120
     assert tts.engine({"tts_engine": "nonsense"}) == "kokoro"
     assert tts.engine({"tts_engine": "wanGP"}) == "kokoro"
 
@@ -25,13 +25,13 @@ def test_a_failed_own_voice_never_falls_back_to_another_voice(monkeypatch):
     monkeypatch.setattr(tts, "cloned_batch", boom)
     monkeypatch.setattr(tts, "kokoro_batch", lambda *a, **k: pytest.fail("Kokoro must not read an own-voice job"))
     with pytest.raises(RuntimeError, match="VoiceStudio down"):
-        tts.try_kokoro({"tts_engine": "my_original", "tts_fallback": True}, [("hi", "x.wav")], print, "t", lambda: False)
+        tts.try_kokoro({"tts_engine": "my_original", "tts_fallback": True, "voicestudio_off": False}, [("hi", "x.wav")], print, "t", lambda: False)
 
 
 def test_own_voice_routes_to_the_cloned_batch(monkeypatch):
     seen = []
     monkeypatch.setattr(tts, "cloned_batch", lambda cfg, items, *a, **k: seen.append(tts.engine(cfg)))
-    assert tts.try_kokoro({"tts_engine": "my_american"}, [("hi", "x.wav")], print, "t", lambda: False)
+    assert tts.try_kokoro({"tts_engine": "my_american", "voicestudio_off": False}, [("hi", "x.wav")], print, "t", lambda: False)
     assert seen == ["my_american"]
 
 
@@ -71,3 +71,7 @@ def test_unknown_words_get_a_pronunciation_offline():
     import cloned_voice_worker as w
     phones = w._LetterToSound(npz)("humanoid")
     assert phones[:3] == ["HH", "Y", "UW1"] and all(p in w._LetterToSound.PH for p in phones)
+
+
+def test_by_default_own_voices_are_read_by_kokoro():   # owner 2027-01-02: "no need for voice studio anymore"
+    assert tts.engine({"tts_engine": "my_original"}) == "kokoro" and tts.engine({"tts_engine": "my_american"}) == "kokoro"

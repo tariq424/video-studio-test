@@ -1575,6 +1575,7 @@ class Studio:
                 if not s.get("url"):
                     up = j.dir / "src" / s["upload"] if s.get("upload") else None
                     meta, text = sources.load(j.dir / "src", up, s.get("src_title", ""), s.get("src_credit", ""), log)
+                    if not (up and sources.has_video(up)): text = sources.research_brief(cfg, j.dir / "src", text, log, stop)
                     if up and up.suffix.lower() in (".mov", ".mp4", ".m4v", ".mkv"):   # your own footage: colour it with where it was filmed
                         from . import place
                         pc = place.colour(cfg, up, j.dir / "src", log)

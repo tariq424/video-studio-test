@@ -87,7 +87,9 @@ def load(src, upload, title, credit, log):
         text = (src / "pasted.txt").read_text(encoding="utf-8"); kind = "text"
     text = re.sub(r"[ \t]+", " ", text).strip()
     # owner, 2026-11-20: "for my own videos don't impose the word limit" - his footage carries the video; research fills the length
-    if len(text.split()) < 150 and not own: raise RuntimeError(f"The {kind} has only {len(text.split())} words; need at least 150 to make a video.")
+    # owner 2027-01-02: "there should be no such limits on text" - a short text is a description of the video: the pipeline
+    # researches it into a full source brief (research_brief), and the writer's length research fills the rest
+    if len(text.split()) < 150 and not own: log(f"  the {kind} has {len(text.split())} words: treated as a description, research writes the source")
     if len(text.split()) < 150 and own: log(f"  your video has {len(text.split())} spoken words: your footage carries it, research fills the length")
     name = upload.stem.replace("_", " ") if upload else "Pasted notes"
     # owner, 2026-11-19: an audio made with NotebookLM is the owner's own work; naming the tool makes viewers think it is AI
@@ -101,3 +103,45 @@ def load(src, upload, title, credit, log):
     (src / "transcript.txt").write_text(text, encoding="utf-8")
     log(f"Source: {kind}, {len(text.split())} words, titled '{meta['title']}'")
     return meta, text
+
+
+SHORT_WORDS = 150
+BRIEF_PROMPT = """The owner described a video they want made. Their description is the whole brief:
+
+---
+{desc}
+---
+
+Research the subject on the web and write the SOURCE NOTES a scriptwriter will build the video from: about {words} words of
+plain factual prose in short paragraphs - what it is, the background, the key facts, numbers and dates, real examples, common
+misconceptions, and what is surprising about it. Only real, checkable facts; say where a figure comes from. Follow every
+instruction and angle in the description (tone, audience, what to cover, what to avoid). Do not write narration, scenes or
+visual directions. Reply with JSON only: {{"title": "<short working title>", "notes": "<the notes>"}}"""
+
+
+def research_brief(cfg, src, text, log, stop=None, llm=None):
+    """A short pasted text (under SHORT_WORDS words) is a description: research it into source notes. The owner's own words stay
+    first, so every instruction and visual note in them reaches the script. Never raises: on any failure the text stays as it is."""
+    if len(text.split()) >= SHORT_WORDS: return text
+    try:
+        if llm is None:
+            from .llm import LLM
+            with LLM(cfg, log, stop) as l: return research_brief(cfg, src, text, log, stop, l)
+        j = llm.trace("description brief").chat_json("You are a careful researcher. Reply with JSON only.",
+                                                      BRIEF_PROMPT.format(desc=text, words=1200), max_tokens=6000, web=True)
+        notes = " ".join(str((j or {}).get("notes") or "").split()) if isinstance(j, dict) else ""
+        if len(notes.split()) < 80: raise RuntimeError(f"research came back with {len(notes.split())} words")
+        out = "The owner's description of this video (follow it):\n" + text + "\n\nResearched source notes:\n" + notes
+        (Path(src) / "transcript.txt").write_text(out, encoding="utf-8")
+        mp = Path(src) / "meta.json"
+        try:
+            m = json.loads(mp.read_text(encoding="utf-8"))
+            if m.get("title") in ("", "Pasted notes", "Notes") and (j.get("title") or "").strip(): m["title"] = str(j["title"]).strip()[:90]
+            m["researched_brief"] = True; mp.write_text(json.dumps(m, indent=1), encoding="utf-8")
+        except Exception: pass
+        log(f"  description researched into {len(notes.split())} words of source notes (your words kept first)")
+        return out
+    except Exception as e:
+        if str(e) == "cancelled": raise
+        log(f"  description research failed ({str(e)[:120]}); the script is written from your description, research fills the length")
+        return text
