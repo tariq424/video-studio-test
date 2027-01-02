@@ -170,15 +170,16 @@ def test_the_voice_model_is_kept_for_the_next_cut_then_unloaded(monkeypatch):
     time.sleep(0.4); assert done == [1]          # it never came: unloaded
 
 
-def test_every_video_gets_the_newsroom_f_narrator(tmp_path):
+def test_narrator_fixed_pins_one_voice_when_set(tmp_path):
+    # 2027-01-01 the owner pinned Newsroom Anchor F; 2027-01-02 reversed ("no need for voice studio anymore"): the per-subject
+    # Kokoro pick is back (test_canned_voices_0102), and narrator_fixed still pins one voice when it is set
     from app.studio import pipeline
     class J:
         state = {}
         def save(self, **k): self.state.update(k)
-    j = J(); cfg = {}
+    j = J(); cfg = {"narrator_fixed": "af_heart"}
     pipeline._pick_voice(j, cfg, {"title": "Ancient war history"}, "a grave epic story", lambda m: None)
-    assert cfg["kokoro_voice"] == "vs_anchor_f" and j.state["kokoro_voice"] == "vs_anchor_f"
-    assert tts.VOICE_MENU["vs_anchor_f"]["profile"] == "Newsroom Anchor F"
+    assert cfg["kokoro_voice"] == "af_heart" and j.state["kokoro_voice"] == "af_heart"
 
 
 def test_voicestudio_is_closed_only_when_studio_opened_it(monkeypatch):

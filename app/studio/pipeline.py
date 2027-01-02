@@ -2001,10 +2001,10 @@ def _pick_voice(j, cfg, meta, text, log):
     resume use the same voice. A job that already has one keeps it."""
     if j.state.get("kokoro_voice"): cfg["kokoro_voice"] = j.state["kokoro_voice"]; return
     from . import tts
-    # owner 2027-01-01: "Newsroom F is the only voice natural enough" - one narrator for every video (narrator_fixed);
-    # empty setting = the old per-subject pick
-    v = cfg.get("narrator_fixed", "vs_anchor_f") or tts.pick_voice(cfg, meta.get("title", ""), text, log)
-    if cfg.get("narrator_fixed", "vs_anchor_f"): log(f"Narrator: {tts.VOICE_MENU.get(v, {}).get('profile') or v} (the owner's one narrator)")
+    # owner 2027-01-02: "those voices are fine and can be used as canned voices as appropriate. no need for voice studio
+    # anymore" - the per-subject pick among the ready-made Kokoro voices again (narrator_fixed, empty by default, pins one)
+    v = cfg.get("narrator_fixed") or tts.pick_voice(cfg, meta.get("title", ""), text, log)
+    if cfg.get("narrator_fixed"): log(f"Narrator: {v} (narrator_fixed)")
     cfg["kokoro_voice"] = v; j.save(kokoro_voice=v)
 
 def _want_wangp(wg, cfg, log):

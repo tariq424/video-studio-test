@@ -75,7 +75,7 @@ def pick_voice(cfg, title, text, log=print):
     """-> a VOICE_MENU id for this job's subject (voice_by_subject, default on), or the configured kokoro_voice. Never raises."""
     base = cfg.get("kokoro_voice") or DEFAULT_VOICE
     if not cfg.get("voice_by_subject", True) or engine(cfg) != "kokoro": return base
-    allowed = [v for v in (cfg.get("voice_menu") or list(VOICE_MENU)) if v in VOICE_MENU]
+    allowed = [v for v in (cfg.get("voice_menu") or list(VOICE_MENU)) if v in VOICE_MENU and not (vs_off(cfg) and VOICE_MENU[v].get("profile"))]
     if not allowed: return base
     menu = "\n".join(f'- {v}: {VOICE_MENU[v]["sound"]}; suits {VOICE_MENU[v]["for"]}' for v in allowed)
     try:
@@ -94,9 +94,15 @@ def pick_voice(cfg, title, text, log=print):
     return base
 
 
+def vs_off(cfg):
+    """owner 2027-01-02: "no need for voice studio anymore" - narration uses the ready-made Kokoro voices only; a VoiceStudio
+    narrator (an older job's, or "My Voice") is read by its Kokoro stand-in. voicestudio_off: false brings VoiceStudio back."""
+    return bool(cfg.get("voicestudio_off", True))
+
+
 def engine(cfg):
     selected = str(cfg.get("tts_engine", "kokoro")).strip().lower()
-    if selected in ("my_original", "my_american"):
+    if selected in ("my_original", "my_american") and not vs_off(cfg):
         return selected
     return "kokoro"   # wanGP and any unknown value use Kokoro -> Piper -> edge-tts (never WanGP narration)
 
@@ -177,7 +183,7 @@ def try_narration(cfg, items, log, tag, stop, job_dir=None):
     try:
         if engine(cfg) in ("my_original", "my_american"):
             cloned_batch(cfg, items, log, tag, stop)
-        elif (VOICE_MENU.get(cfg.get("kokoro_voice") or "") or {}).get("profile"):
+        elif (VOICE_MENU.get(cfg.get("kokoro_voice") or "") or {}).get("profile") and not vs_off(cfg):
             studio_voice_batch(cfg, items, log, tag, stop)
         else:
             kokoro_batch(cfg, items, log, tag, stop)
