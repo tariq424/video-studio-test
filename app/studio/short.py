@@ -1896,6 +1896,8 @@ def do_render(job, plan, cfg, meta, log, stop):
         try:
             t_a = time.time()
             sdata, snocap, _, _ = drawn_setup(job, cfg, log, stop)
+            from . import ffroute
+            if not ffroute.remotion_on(cfg): ffroute.flatten(sdata, job / "short" / "public", log, (1080, 1920), cfg, stop)   # cached in planning
             joined = ffassembly.assemble(job, sdata, snocap, total, ffassembly.from_plan(sdata, job / "short" / "_predrawn", log), log,
                                          stop, pub=job / "short" / "public", wd=job / "short" / "_assembly", frame=(1080, 1920))
             shutil.copy2(joined, tmp); chunked = True

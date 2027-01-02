@@ -653,6 +653,8 @@ def render(job, plan, cfg, meta, log, stop=lambda: False, out_name=None):
             from . import ffassembly
             t_a = time.time()
             data, nocap, _, _ = drawn_setup(job, cfg, log, stop)
+            from . import ffroute
+            if not ffroute.remotion_on(cfg): ffroute.flatten(data, job / "build" / "public", log, (W, H), cfg, stop)   # cached in planning
             joined = ffassembly.assemble(job, data, nocap, total, ffassembly.from_plan(data, job / "build" / "_predrawn", log),
                                          log, stop, frame=(W, H))
             if final.exists(): final.unlink()

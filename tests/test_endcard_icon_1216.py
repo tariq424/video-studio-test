@@ -195,7 +195,7 @@ class CardResplice(unittest.TestCase):
                  mock.patch.object(E, "_seg_kf", return_value="0"), mock.patch.object(E, "_splice"), \
                  mock.patch.object(E, "_stamp_keyframes"), mock.patch.object(media, "ff", side_effect=lambda *a: ff.append(a)), \
                  mock.patch.object(review, "files_url", return_value="http://127.0.0.1:42020/files/j/build/public"):
-                R._resplice(Path(d), "long", Path(d) / "x.mp4", data, [(300, 480)], {}, lambda m: None, fade_end=True)
+                R._resplice(Path(d), "long", Path(d) / "x.mp4", data, [(300, 480)], {"remotion_enabled": True}, lambda m: None, fade_end=True)   # the Remotion route (off by default since 2027-01-02)
         self.assertTrue(seen["props"]["beats"][0]["bgs"][0]["src"].startswith("http"))
         self.assertEqual(data["beats"][0]["bgs"][0]["src"], "charts/_end_card.jpg")   # the saved timeline stays relative
         self.assertEqual(seen["frames"], (300, 479))

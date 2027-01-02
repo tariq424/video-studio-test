@@ -1709,7 +1709,8 @@ def apply_many(job, edits, cfg, log, label="batch"):
                     if nxt is not None and nxt > e: e = nxt
                 got[bid] = (a, e)
         cdir = job / ("short" if k == "short" else "build") / "_chunks"
-        if cfg.get("repair_by_clips", True) and any(cdir.glob("p*_*.mp4")):
+        from . import ffroute as _ffr
+        if cfg.get("repair_by_clips", True) and _ffr.remotion_on(cfg) and any(cdir.glob("p*_*.mp4")):   # (Remotion clips only)
             # owner 2026-12-08: a repair swaps beat clips - only the clips whose shots changed are rendered again (the same
             # renderer and fingerprints as the full render), then FFmpeg joins every clip again. No splice.
             (pub / "teaser.json").write_text(json.dumps(tz, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -1726,6 +1727,8 @@ def apply_many(job, edits, cfg, log, label="batch"):
         ph = hashlib.sha1(json.dumps(props, sort_keys=True, default=str).encode()).hexdigest()
         # owner 2026-12-08 ("3 hours is too much"): one Remotion process left the PC idle (CPU ~25 %, GPU ~4 %, 3.2 frames/s),
         # so slots render batch_parallel at a time, each with fewer workers and a smaller frame cache so RAM stays safe
+        from . import ffroute
+        ff_route = not ffroute.remotion_on(cfg)
         par = max(1, int(cfg.get("batch_parallel", 2))) if not clip_route else 0
         rcfg = dict(cfg, short_concurrency=cfg.get("batch_workers_each", 3), render_frame_cache_gb=cfg.get("batch_cache_gb_each", 1)) if par > 1 else cfg
         lock, done = threading.Lock(), {}
@@ -1735,13 +1738,17 @@ def apply_many(job, edits, cfg, log, label="batch"):
             tr = time.time(); key = f"{ph}:{bid}:{a}:{e}"
             if man.get(seg.name) == key and seg.exists() and _nframes(seg) == e - a:
                 log(f"  {bid}: reused the {e - a} frames already rendered"); return n, (a, e, seg, hd / f"old_{n}.mp4")
-            _render(job, "Teaser", props, raw, rcfg, log, frames=(a, e - 1), scale=1.0, audio=False)
+            if ff_route:   # owner 2027-01-02 FFmpeg-first: the beat's frames cut by FFmpeg, no Remotion
+                from . import ffroute
+                ffroute.segment(tz, pub, a, e, raw, ed / f"ff_{n}", _tl_size(tz, k), log)
+            else:
+                _render(job, "Teaser", props, raw, rcfg, log, frames=(a, e - 1), scale=1.0, audio=False)
             media.ff("-i", raw, "-an", *ENC_S, "-frames:v", e - a, "-force_key_frames", _seg_kf(job, k, a, e), "-forced-idr", 1, seg)
             raw.unlink(missing_ok=True)
             if _nframes(seg) != e - a: raise RuntimeError(f"rendered {_nframes(seg)} frames for {bid}, expected {e - a}")
             with lock:
                 man[seg.name] = key; man_p.write_text(json.dumps(man), encoding="utf-8")
-            log(f"  {bid}: rendered {e - a} frames in {time.time() - tr:.0f}s")
+            log(f"  {bid}: rendered {e - a} frames in {time.time() - tr:.0f}s ({'ffmpeg' if ff_route else 'remotion'})")
             return n, (a, e, seg, hd / f"old_{n}.mp4")
 
         if not clip_route:
@@ -1798,6 +1805,12 @@ def apply_many(job, edits, cfg, log, label="batch"):
 def _apply_short(job, bid, sd, lay, cfg, log, hd=None):
     return _apply_timeline(job, "short", bid, sd, lay, cfg, log, hd)
 
+def _tl_size(tz, k):
+    """(w, h) of a Remotion timeline: its own w/h, else the Short is 1080x1920 and the explainer 1920x1080."""
+    if tz.get("w") and tz.get("h"): return int(tz["w"]), int(tz["h"])
+    return (1080, 1920) if k == "short" else (1920, 1080)
+
+
 def _apply_timeline(job, k, bid, sd, lay, cfg, log, hd):
     """Short beat / explainer slot: render its frames with the new backgrounds, splice them in, save the timeline. -> undo meta"""
     from .pipeline import Job
@@ -1832,7 +1845,14 @@ def _apply_timeline(job, k, bid, sd, lay, cfg, log, hd):
             log(f"  renderer: remotion ({why})")
     except Exception as ex:
         log(f"  ffmpeg splice failed ({str(ex)[:160]}); falling back to Remotion"); fs_ok = False
-    if not fs_ok: renderer = "remotion"; seg = ed / "seg.mp4"
+    if not fs_ok:
+        from . import ffroute
+        if not ffroute.remotion_on(cfg):   # owner 2027-01-02 FFmpeg-first: drawn beats too, never Remotion
+            t_ff = time.time(); seg = ed / "seg.mp4"
+            ffroute.segment(tz, pub, a, e, raw, ed / "ff", _tl_size(tz, k), log)
+            media.ff("-i", raw, "-an", *ENC_S, "-frames:v", n, "-force_key_frames", _seg_kf(job, k, a, e), "-forced-idr", 1, seg)
+            fs_ok = True; renderer = "ffmpeg-route"; log(f"  renderer: ffmpeg route (Remotion off), {time.time() - t_ff:.0f}s")
+        else: renderer = "remotion"; seg = ed / "seg.mp4"
     if fs_ok: pass
     elif cfg.get("edit_reuse_next_shot", True) and e0 < cut < e:
         _render(job, "Teaser", props, raw, cfg, log, frames=(a, cut - 1), scale=1.0, audio=False)

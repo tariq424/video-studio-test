@@ -70,7 +70,10 @@ def run_long(job, plan, cfg, log, stop=lambda: False):
         from . import ffassembly
         data, _, total, render = explainer.drawn_setup(job, cfg, log, stop)
         ffassembly.size(explainer.W, explainer.H)
-        ffassembly.predraw(data, total, render, job / "build" / "_predrawn", log)
+        from . import ffroute
+        if not ffroute.remotion_on(cfg):   # owner 2027-01-02: FFmpeg-first - the stills' moves and cards made now, no Remotion
+            ffroute.flatten(data, pub, log, (explainer.W, explainer.H), cfg, stop)
+        else: ffassembly.predraw(data, total, render, job / "build" / "_predrawn", log)
     made = files(job) - before
     tl = json.loads((pub / "teaser.json").read_text(encoding="utf-8"))
     man = _write(job, job / "build", plan, tl, made, time.time() - t0, "long")
@@ -91,7 +94,10 @@ def run_short(job, plan, cfg, log, stop=lambda: False):
         from . import ffassembly
         data, _, total, render = short.drawn_setup(job, cfg, log, stop)
         ffassembly.size(1080, 1920)
-        try: ffassembly.predraw(data, total, render, job / "short" / "_predrawn", log)
+        from . import ffroute
+        try:
+            if not ffroute.remotion_on(cfg): ffroute.flatten(data, pub, log, (1080, 1920), cfg, stop)   # FFmpeg-first (2027-01-02)
+            else: ffassembly.predraw(data, total, render, job / "short" / "_predrawn", log)
         finally: ffassembly.size(1920, 1080)
     made = files(job) - before
     tl = json.loads((pub / "teaser.json").read_text(encoding="utf-8"))

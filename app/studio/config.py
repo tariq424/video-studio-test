@@ -266,6 +266,7 @@ DEFAULTS = {
     "seconds_per_visual": 7,
     "motion_share": 0.10,
     "still_model": "flux2_klein_9b",
+    "remotion_enabled": False,        # owner spec 2027-01-02 "FFmpeg-first rendering": Remotion (a headless Chrome per piece) is off; stills, charts, cards, overlays and assembly are FFmpeg (ffroute.py). True = the old drawn pieces, for exceptional scenes only
     "long_assembly": "ffmpeg",        # owner 2026-12-10: ffmpeg = FFmpeg cuts plain stretches, Remotion draws only cards/windows it must (ffassembly.py); remotion = the old whole-video render
     "long_renderer": "remotion",      # explainer: remotion (one timeline, the Short's captions) | ffmpeg (old stitcher; used when the presenter is on)
     "cloud_on": True,                 # visual ladder: cloud stills before WanGP (only if a provider is listed below)

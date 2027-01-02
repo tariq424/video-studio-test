@@ -61,7 +61,9 @@ def drawn_bg(bg):
 
 
 def drawn_ranges(data, total):
-    """[(a, b)] seconds Remotion must draw, padded and merged."""
+    """[(a, b)] seconds Remotion must draw, padded and merged. A timeline the FFmpeg route flattened (ffroute.flatten, Remotion
+    off - the default since 2027-01-02) has none: FFmpeg cuts every frame."""
+    if data.get("_ff"): return []
     rs = []
     for b in data.get("beats") or []:
         st = float(b["start"])
@@ -149,6 +151,8 @@ def _shot_filter(bg, t0, t1, idx):
         return ["-loop", "1", "-t", f"{L + 1:.3f}", "-i"], chain
     rate = float(bg.get("rate") or 0.85); st = float(bg.get("start") or 0)
     fa = bg.get("freezeAt")
+    # owner 2027-01-02 (FFmpeg-first): a looped clip (the forward-and-back copy, edit.pingpong) repeats by stream_loop
+    lp = ["-stream_loop", "-1"] if bg.get("loop") and fa is None else []
     play = L if fa is None else max(0.0, min(L, float(fa) - t0))
     ss = st + max(0.0, min(t0, float(fa) if fa is not None else t0)) * rate
     # a slowed clip (rate < 1) blends neighbouring frames instead of repeating them (repeats read as judder - the smoke scan's
@@ -168,13 +172,13 @@ def _shot_filter(bg, t0, t1, idx):
         chain += (f",split[pa{idx}][pb{idx}];[pa{idx}]scale={int(W * 1.18)}:{int(H * 1.18)}:force_original_aspect_ratio=increase,"
                   f"crop={W}:{H},boxblur=42:2,eq=brightness=-0.3:saturation=1.1[pg{idx}];[pb{idx}]scale={bw - 6}:{bh - 6}:force_original_aspect_ratio=decrease,"
                   f"pad={bw - 6}:{bh - 6}:(ow-iw)/2:(oh-ih)/2:black,pad={bw}:{bh}:3:3:color=0xD9D9D9[pc{idx}];[pg{idx}][pc{idx}]overlay={left}:{top}")
-        return ["-ss", f"{ss:.3f}", "-i"], chain + f",setsar=1,format=yuv420p,fps={FPS},settb=1/30"
+        return lp + ["-ss", f"{ss:.3f}", "-i"], chain + f",setsar=1,format=yuv420p,fps={FPS},settb=1/30"
     if bg.get("fit") == "frame" and not p:   # Background.tsx: the clip whole, over a blurred enlarged copy of itself
         fh = int(W * 9 / 16) // 2 * 2
         chain += (f",split[fa{idx}][fb{idx}];[fa{idx}]scale={int(W * 1.15)}:{int(H * 1.15)}:force_original_aspect_ratio=increase,"
                   f"crop={W}:{H},boxblur=38:2,eq=brightness=-0.25[fg{idx}];[fb{idx}]scale={W}:{fh}:force_original_aspect_ratio=decrease,"
                   f"pad={W}:{fh}:(ow-iw)/2:(oh-ih)/2:black[fc{idx}];[fg{idx}][fc{idx}]overlay=0:(H-h)/2+40")
-        return ["-ss", f"{ss:.3f}", "-i"], chain + f",setsar=1,format=yuv420p,fps={FPS},settb=1/30"
+        return lp + ["-ss", f"{ss:.3f}", "-i"], chain + f",setsar=1,format=yuv420p,fps={FPS},settb=1/30"
     chain += f",scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
     if p:
         s = float(p.get("s") or 1.0); x = float(p.get("x", 0.5)); y = float(p.get("y", 0.5))
@@ -184,7 +188,7 @@ def _shot_filter(bg, t0, t1, idx):
     # FFmpeg 7.1 (the build the studio runs) refuses xfade on an input whose frame rate a portal/framed shot's split+overlay left
     # unset ("current rate of 1/0 is invalid"): every piece of the 2026-12-11 explainer fell back to Remotion (178 min). fps=
     # pins every shot to a constant 30 fps.
-    return ["-ss", f"{ss:.3f}", "-i"], chain
+    return lp + ["-ss", f"{ss:.3f}", "-i"], chain
 
 
 _CUTTER = {}
@@ -280,6 +284,19 @@ def cut_plain(data, pub, f0, f1, out, log=print):
             flt.append(f"[{k_in}:v]format=rgba,scale=w='trunc(iw*min(1,0.6+0.4*max(0,t-{x0:.3f})/0.18)/2)*2':h=-2:eval=frame,"
                        f"fade=t=in:st={max(0.0, x0):.3f}:d=0.12:alpha=1,fade=t=out:st={max(0.0, x1 - 0.15):.3f}:d=0.15:alpha=1[e{k_in}]")
             flt.append(f"[{last}][e{k_in}]overlay=x=W-w-{right}:y={top}+({h0}-h)/2:eval=frame:enable='between(t,{x0:.3f},{x1:.3f})'[o{k_in}]")
+            last = f"o{k_in}"; k_in += 1
+    if data.get("_ff"):   # owner 2027-01-02 (FFmpeg-first): stat / hook / compare / timeline / quote / icons / cta panels
+        from . import ffroute
+        for s0, s1, g in ffroute.overlay_spans(data):
+            x0, x1 = s0 - a, s1 - a
+            if x1 <= 0 or x0 >= b - a: continue
+            png = ffroute.overlay_png(g, W, H, wd)
+            ins += ["-loop", "1", "-t", f"{b - a + 1:.3f}", "-i", str(png)]
+            fades = (f",fade=t=in:st={x0:.3f}:d=0.35:alpha=1" if x0 >= 0 else "") + \
+                    (f",fade=t=out:st={max(0.0, x1 - 0.35):.3f}:d=0.35:alpha=1" if x1 <= b - a else "")   # no fade at a piece join
+            flt.append(f"[{k_in}:v]format=rgba{fades}[g{k_in}]")
+            bottom = 0.73 if H > W else 0.80   # above the captions, below faces (overlays sit low in the frame)
+            flt.append(f"[{last}][g{k_in}]overlay=x=(W-w)/2:y=H*{bottom}-h:enable='between(t,{max(0.0, x0):.3f},{x1:.3f})'[o{k_in}]")
             last = f"o{k_in}"; k_in += 1
     flt.append(f"[{last}]trim=end_frame={nfr},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=2[v]")
     media.ff(*ins, "-filter_complex", ";".join(flt), "-map", "[v]", "-an", "-frames:v", nfr, "-r", FPS,
@@ -535,7 +552,7 @@ def end_fade(data, total, last):
     return f";[{last}]null[v]"
 
 
-def dress_span(clip, data, a, total, out, wd, log=print):
+def dress_span(clip, data, a, total, out, wd, log=print, icons=True):
     """owner 2026-12-29 ("what happened to emoji text?"): a repair clip spliced over [a, a+len] of the finished video covered
     its burned captions, emoji icons, top tag and progress bar (job 20261229_013352 at 1:55, 6:17, 10:13). The clip gets them
     back here, timed as in the full video (the same ASS captions, the same icon PNGs). -> out (the clip itself on failure)."""
@@ -546,7 +563,7 @@ def dress_span(clip, data, a, total, out, wd, log=print):
         ins, flt = ["-i", str(clip)], []
         flt.append(f"[0:v]setpts=PTS+{a:.3f}/TB" + (f",ass='{_ffpath(ass)}'" if n else "") + ",setpts=PTS-STARTPTS,format=yuv420p[c0]")
         last, k = "c0", 1
-        for bt in data.get("beats") or []:
+        for bt in (data.get("beats") or []) if icons else []:   # icons=False: cut_plain already drew them (ffroute.segment)
             for ic in bt.get("icons") or []:
                 x0 = float(bt["start"]) + float(ic["at"]) - a; x1 = x0 + float(ic.get("dur", 1.5))
                 if x1 <= 0 or x0 >= L: continue
