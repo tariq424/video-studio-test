@@ -32,4 +32,4 @@ def test_the_run_window_gets_live_breadcrumbs(tmp_path, monkeypatch):
 def test_the_job_page_opens_it_in_its_own_window():
     # owner 2027-01-02: "this breadcrumbs should be in another pop up window upon demand" (was an iframe in the job page)
     s = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'data-testid="breadcrumbs-open"' in s and "window.open('/breadcrumbs?job='" in s and 'src="/breadcrumbs?job=' not in s
+    assert 'data-testid="breadcrumbs-open"' in s and "window.open('/breadcrumbs?job='" in s and 'src="/breadcrumbs?job=' not in s and 'data-testid="breadcrumbs-open-finished"' in s
